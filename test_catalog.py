@@ -441,6 +441,38 @@ TARGETS: Tuple[TestTarget, ...] = (
             "--dry-run",
         ),
     ),
+    TestTarget(
+        key="app-mqtt-sim-unit",
+        goal="applications",
+        title="标准 MQTT 业务数据模拟器离线单测",
+        description="验证纯标准库 MQTT 3.1.1/5.0 WSS/TCP 客户端及设备管理、VMI、棋牌室三款应用 MQTT 业务数据模拟器闭环与权限反例。",
+        workdir=ROOT_DIR,
+        command=(
+            sys.executable,
+            "-B",
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            "applications/mqtt_sim",
+            "-p",
+            "test_*.py",
+            "-v",
+        ),
+    ),
+    TestTarget(
+        key="app-mqtt-sim-live",
+        goal="applications",
+        title="标准 MQTT 业务数据模拟器计划与 Live 接入入口",
+        description="默认以 plan 运行三款模拟应用的 MQTT 接入契约与 Topic/Assertions 预检；传入 bootstrap-mqtt / replay / live-stream 可执行真实 WSS 接入验证。",
+        workdir=ROOT_DIR,
+        command=(
+            sys.executable,
+            "-B",
+            "applications/mqtt_sim/run_mqtt_sim.py",
+            "plan",
+        ),
+    ),
 )
 
 

@@ -1,0 +1,525 @@
+"""Offline unit tests for stdlib MQTT 3.1.1/5.0 WSS/TCP transport and 3-app business simulator."""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import socket
+import struct
+import sys
+import tempfile
+import threading
+import unittest
+
+MQTT_SIM_DIR = Path(__file__).resolve().parent
+if str(MQTT_SIM_DIR) not in sys.path:
+    sys.path.insert(0, str(MQTT_SIM_DIR))
+
+import run_mqtt_sim as cli
+import scenarios
+import transport as tr
+
+
+class _MockBroker:
+    """Minimal dual-protocol (MQTT 3.1.1/5.0) & dual-transport (TCP + WebSocket) mock Gateway+Broker."""
+
+    def __init__(self, *, use_ws: bool = False) -> None:
+        self.use_ws = use_ws
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(16)
+        self.port = self.sock.getsockname()[1]
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._accept_loop, daemon=True)
+        self._lock = threading.RLock()
+        self._conns: set[socket.socket] = set()
+        self._subs: dict[str, list[tuple[Any, str]]] = {}
+        self._next_id = 100
+        self._seen_corr: dict[bytes, dict[str, Any]] = {}
+        self._alarms: list[dict[str, Any]] = []
+        self._alerts: list[dict[str, Any]] = []
+        self._occupancies: list[dict[str, Any]] = []
+        self._order_events: list[dict[str, Any]] = []
+        self.recorded_publishes: list[tuple[str, str, dict[str, Any]]] = []
+
+    def start(self) -> "_MockBroker":
+        self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        self._stop.set()
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+        with self._lock:
+            conns = list(self._conns)
+        for conn in conns:
+            try:
+                conn.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                conn.close()
+            except OSError:
+                pass
+        self._thread.join(timeout=2.0)
+
+    def _accept_loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                break
+            with self._lock:
+                self._conns.add(conn)
+            t = threading.Thread(target=self._serve_client, args=(conn,), daemon=True)
+            t.start()
+
+    def _next_entity_id(self) -> int:
+        with self._lock:
+            val = self._next_id
+            self._next_id += 1
+            return val
+
+    def _serve_client(self, conn: socket.socket) -> None:
+        try:
+            stream = _MockWSConn(conn) if self.use_ws else _MockTCPConn(conn)
+            if self.use_ws:
+                stream.handshake()
+            ptype, _, body = self._read_packet(stream)
+            if ptype != 1:
+                return
+            _, pos = tr.decode_utf8(body, 0)  # "MQTT"
+            level = body[pos]
+            proto = "5.0" if level == 5 else "3.1.1"
+            pos += 4  # level + flags + keepalive
+            if proto == "5.0":
+                _, pos = tr.decode_varint_from_buffer(body, pos)
+            client_id, pos = tr.decode_utf8(body, pos)
+            username, pos = tr.decode_utf8(body, pos)
+            password, _ = tr.decode_utf8(body, pos)
+            if ":" not in username or not password:
+                connack = bytes([0x20, 0x03, 0x00, 0x86 if proto == "5.0" else 0x04, 0x00]) if proto == "5.0" else bytes([0x20, 0x02, 0x00, 0x04])
+                stream.send(connack)
+                return
+            if proto == "5.0":
+                stream.send(bytes([0x20, 0x03, 0x00, 0x00, 0x00]))
+            else:
+                stream.send(bytes([0x20, 0x02, 0x00, 0x00]))
+
+            while not self._stop.is_set():
+                ptype, flags, body = self._read_packet(stream)
+                if ptype == 8:  # SUBSCRIBE
+                    pid = struct.unpack_from("!H", body, 0)[0]
+                    pos = 2
+                    if proto == "5.0":
+                        _, pos = tr.decode_properties(body, pos)
+                    granted: list[int] = []
+                    while pos < len(body):
+                        topic, pos = tr.decode_utf8(body, pos)
+                        qos = body[pos]
+                        pos += 1
+                        with self._lock:
+                            self._subs.setdefault(topic, []).append((stream, proto))
+                        granted.append(min(qos, 1))
+                    if proto == "5.0":
+                        suback = struct.pack("!HB", pid, 0) + bytes(granted)
+                    else:
+                        suback = struct.pack("!H", pid) + bytes(granted)
+                    stream.send(bytes([0x90]) + tr.encode_varint(len(suback)) + suback)
+                elif ptype == 3:  # PUBLISH
+                    qos = (flags >> 1) & 0x03
+                    topic, pos = tr.decode_utf8(body, 0)
+                    pid = 0
+                    if qos > 0:
+                        pid = struct.unpack_from("!H", body, pos)[0]
+                        pos += 2
+                    props: dict[str, Any] = {}
+                    if proto == "5.0":
+                        props, pos = tr.decode_properties(body, pos)
+                    payload = json.loads(body[pos:].decode("utf-8"))
+                    if qos == 1:
+                        stream.send(tr.encode_puback_packet(pid))
+                    self.recorded_publishes.append((proto, topic, payload))
+                    self._dispatch(stream, client_id, proto, topic, payload, props)
+                elif ptype == 12:  # PINGREQ
+                    stream.send(b"\xD0\x00")
+                elif ptype == 14:  # DISCONNECT
+                    break
+        except (EOFError, OSError):
+            pass
+        finally:
+            with self._lock:
+                self._conns.discard(conn)
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def _read_packet(self, stream: Any) -> tuple[int, int, bytes]:
+        first = stream.recv_exact(1)[0]
+        ptype = (first >> 4) & 0x0F
+        flags = first & 0x0F
+        mult = 1
+        rem = 0
+        while True:
+            b = stream.recv_exact(1)[0]
+            rem += (b & 0x7F) * mult
+            if (b & 0x80) == 0:
+                break
+            mult *= 128
+        body = stream.recv_exact(rem) if rem > 0 else b""
+        return ptype, flags, body
+
+    def _publish_to(self, target_stream: Any, target_proto: str, topic: str, obj: dict[str, Any], corr: bytes | None = None) -> None:
+        raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        pkt = tr.encode_publish_packet(
+            topic=topic, payload=raw, qos=0, protocol=target_proto,
+            correlation_data=corr if target_proto == "5.0" else None,
+        )
+        try:
+            target_stream.send(pkt)
+        except OSError:
+            pass
+
+    def _broadcast_event(self, topic: str, obj: dict[str, Any]) -> None:
+        with self._lock:
+            targets = list(self._subs.get(topic, []))
+        for s, p in targets:
+            self._publish_to(s, p, topic, obj)
+
+    def _dispatch(self, stream: Any, client_id: str, proto: str, topic: str, payload: dict[str, Any], props: dict[str, Any]) -> None:
+        reply_topic = props.get("response_topic") if (proto == "5.0" and props.get("response_topic")) else f"replies/{client_id}"
+        corr = props.get("correlation_data") if proto == "5.0" else None
+
+        if topic.endswith("/device/query"):
+            receipt = {"status": "succeeded", "operation": "query", "entity": "/deviceManagement/device",
+                       "values": [{"id": 101, "code": "DEV-001", "lifecycleStatus": "running"}]}
+        elif topic.endswith("/telemetry/create"):
+            if corr and corr in self._seen_corr:
+                receipt = self._seen_corr[corr]
+            else:
+                rid = self._next_entity_id()
+                is_spike = float(payload.get("temperature") or 0) >= 85 or float(payload.get("vibration") or 0) >= 7
+                effects = 1 if is_spike else 0
+                if is_spike:
+                    with self._lock:
+                        self._alarms.append({"id": self._next_entity_id(), "device": {"id": payload["device"]["id"]}, "severity": "critical"})
+                receipt = {"status": "accepted" if effects else "succeeded", "operation": "create", "entity": "/deviceManagement/telemetry", "id": str(rid), "version": "1", "effectCount": effects}
+                if corr:
+                    self._seen_corr[corr] = receipt
+                self._broadcast_event("device-management/deviceManagement/telemetry/created", {"id": rid, **payload})
+        elif topic.endswith("/maintenance/create"):
+            rid = self._next_entity_id()
+            receipt = {"status": "succeeded", "operation": "create", "entity": "/deviceManagement/maintenance", "id": str(rid), "version": "1"}
+            self._broadcast_event("device-management/deviceManagement/maintenance/created", {"id": rid, **payload})
+        elif topic.endswith("/alarm/query"):
+            with self._lock:
+                vals = list(self._alarms)
+            receipt = {"status": "succeeded", "operation": "query", "entity": "/deviceManagement/alarm", "values": vals}
+        elif topic.endswith("/alarm/create"):
+            receipt = {"status": "rejected", "operation": "create", "entity": "/deviceManagement/alarm", "errorCode": 403, "error": "capability closed"}
+        elif topic.endswith("/device/action/retire"):
+            receipt = {"status": "rejected", "operation": "action", "entity": "/deviceManagement/device", "action": "retire", "errorCode": 403, "error": "missing action permission"}
+        elif topic.endswith("/goods/query"):
+            receipt = {"status": "succeeded", "operation": "query", "entity": "/vmi/goods",
+                       "values": [{"id": 201, "storeId": {"id": 211}, "productInfoId": {"id": 212}, "status": "on_shelf"}]}
+        elif topic.endswith("/stockin/query"):
+            receipt = {"status": "succeeded", "operation": "query", "entity": "/vmi/stockin", "values": [{"id": 221, "status": "completed"}]}
+        elif topic.endswith("/order/query"):
+            receipt = {"status": "succeeded", "operation": "query", "entity": "/vmi/order",
+                       "values": [{"id": 231, "storeId": {"id": 211}, "status": "pending_payment"}]}
+        elif topic.endswith("/goodsInfo/create"):
+            rid = self._next_entity_id()
+            effects = 1 if int(payload.get("quantity") or 0) >= 100 else 0
+            if effects:
+                with self._lock:
+                    self._alerts.append({"id": self._next_entity_id(), "severity": "warning"})
+            receipt = {"status": "accepted" if effects else "succeeded", "operation": "create", "entity": "/vmi/goodsInfo", "id": str(rid), "version": "1", "effectCount": effects}
+            self._broadcast_event("vmi/vmi/goodsInfo/created", {"id": rid, **payload})
+        elif topic.endswith("/goodsItem/create"):
+            rid = self._next_entity_id()
+            effects = 1 if float(payload.get("subtotal") or 0) >= 1000 else 0
+            if effects:
+                with self._lock:
+                    self._alerts.append({"id": self._next_entity_id(), "severity": "warning"})
+            receipt = {"status": "accepted" if effects else "succeeded", "operation": "create", "entity": "/vmi/goodsItem", "id": str(rid), "version": "1", "effectCount": effects}
+            self._broadcast_event("vmi/vmi/goodsItem/created", {"id": rid, **payload})
+        elif topic.endswith("/inventoryAlert/query"):
+            with self._lock:
+                vals = list(self._alerts)
+            receipt = {"status": "succeeded", "operation": "query", "entity": "/vmi/inventoryAlert", "values": vals}
+        elif topic.endswith("/inventoryAlert/create"):
+            receipt = {"status": "rejected", "operation": "create", "entity": "/vmi/inventoryAlert", "errorCode": 403, "error": "capability closed"}
+        elif topic.endswith("/bookingOrder/query"):
+            receipt = {"status": "succeeded", "operation": "query", "entity": "/chessRoomBooking/bookingOrder",
+                       "values": [{"id": 301, "merchantId": {"id": 311}, "storeId": {"id": 312}, "roomId": {"id": 313},
+                                   "startAt": "2026-12-01 10:00:00.000", "endAt": "2026-12-01 12:00:00.000", "status": "confirmed"}]}
+        elif topic.endswith("/bookingOrder/create"):
+            rid = self._next_entity_id()
+            receipt = {"status": "succeeded", "operation": "create", "entity": "/chessRoomBooking/bookingOrder", "id": str(rid), "version": "1"}
+            self._broadcast_event("chess-room-booking/chessRoomBooking/bookingOrder/created", {"id": rid, **payload})
+        elif topic.endswith("/bookingSample/create"):
+            rid = self._next_entity_id()
+            sk = payload["sampleKey"]
+            with self._lock:
+                self._occupancies.append({"id": self._next_entity_id(), "orderId": payload["orderId"], "sampleKey": f"CRB-S-{sk}"})
+                self._order_events.append({"id": self._next_entity_id(), "orderId": payload["orderId"], "operationId": sk, "sampleKey": f"CRB-S-{sk}"})
+            receipt = {"status": "accepted", "operation": "create", "entity": "/chessRoomBooking/bookingSample", "id": str(rid), "version": "1", "effectCount": 2}
+            self._broadcast_event("chess-room-booking/chessRoomBooking/bookingSample/created", {"id": rid, **payload})
+        elif topic.endswith("/roomOccupancy/query"):
+            with self._lock:
+                vals = list(self._occupancies)
+            receipt = {"status": "succeeded", "operation": "query", "entity": "/chessRoomBooking/roomOccupancy", "values": vals}
+        elif topic.endswith("/orderEvent/query"):
+            with self._lock:
+                vals = list(self._order_events)
+            receipt = {"status": "succeeded", "operation": "query", "entity": "/chessRoomBooking/orderEvent", "values": vals}
+        elif topic.endswith("/roomOccupancy/create"):
+            receipt = {"status": "rejected", "operation": "create", "entity": "/chessRoomBooking/roomOccupancy", "errorCode": 403, "error": "capability closed"}
+        else:
+            receipt = {"status": "rejected", "errorCode": 404, "error": f"unhandled topic {topic}"}
+
+        self._publish_to(stream, proto, reply_topic, receipt, corr)
+
+
+class _MockTCPConn:
+    def __init__(self, sock: socket.socket) -> None:
+        self.sock = sock
+        self._lock = threading.Lock()
+        self._buf = bytearray()
+
+    def send(self, data: bytes) -> None:
+        with self._lock:
+            self.sock.sendall(data)
+
+    def recv_exact(self, n: int) -> bytes:
+        while len(self._buf) < n:
+            chunk = self.sock.recv(max(4096, n - len(self._buf)))
+            if not chunk:
+                raise EOFError("closed")
+            self._buf.extend(chunk)
+        out = bytes(self._buf[:n])
+        del self._buf[:n]
+        return out
+
+
+class _MockWSConn(_MockTCPConn):
+    def __init__(self, sock: socket.socket) -> None:
+        super().__init__(sock)
+        self._ws_payload = bytearray()
+
+    def handshake(self) -> None:
+        raw = bytearray()
+        while b"\r\n\r\n" not in raw:
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise EOFError("ws handshake closed")
+            raw.extend(chunk)
+        sep = raw.index(b"\r\n\r\n")
+        head = raw[:sep].decode("latin-1")
+        if raw[sep + 4 :]:
+            self._buf.extend(raw[sep + 4 :])
+        ws_key = ""
+        for line in head.split("\r\n")[1:]:
+            if line.lower().startswith("sec-websocket-key:"):
+                ws_key = line.split(":", 1)[1].strip()
+        accept = base64.b64encode(hashlib.sha1(ws_key.encode("ascii") + tr.WS_GUID).digest()).decode("ascii")
+        resp = (
+            "HTTP/1.1 101 Switching Protocols\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Accept: {accept}\r\n"
+            "Sec-WebSocket-Protocol: mqtt\r\n\r\n"
+        ).encode("ascii")
+        self.sock.sendall(resp)
+
+    def send(self, data: bytes) -> None:
+        header = bytearray([0x82])
+        n = len(data)
+        if n <= 125:
+            header.append(n)
+        elif n <= 65535:
+            header.append(126)
+            header.extend(struct.pack("!H", n))
+        else:
+            header.append(127)
+            header.extend(struct.pack("!Q", n))
+        with self._lock:
+            self.sock.sendall(bytes(header) + data)
+
+    def recv_exact(self, n: int) -> bytes:
+        while len(self._ws_payload) < n:
+            b1, b2 = super().recv_exact(2)
+            op = b1 & 0x0F
+            masked = (b2 & 0x80) != 0
+            length = b2 & 0x7F
+            if length == 126:
+                length = struct.unpack("!H", super().recv_exact(2))[0]
+            elif length == 127:
+                length = struct.unpack("!Q", super().recv_exact(8))[0]
+            mask = super().recv_exact(4) if masked else b""
+            payload = super().recv_exact(length) if length > 0 else b""
+            if masked:
+                payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+            if op == 0x08:
+                raise EOFError("ws close")
+            if op in (0x00, 0x01, 0x02):
+                self._ws_payload.extend(payload)
+        out = bytes(self._ws_payload[:n])
+        del self._ws_payload[:n]
+        return out
+
+
+class MQTTSimTests(unittest.TestCase):
+    def test_packet_codecs_and_secret_0600_guard(self):
+        self.assertEqual(tr.encode_varint(321), bytes([0xC1, 0x02]))
+        val, pos = tr.decode_varint_from_buffer(bytes([0xC1, 0x02]), 0)
+        self.assertEqual((val, pos), (321, 2))
+
+        pkt = tr.encode_publish_packet(
+            topic="device-management/deviceManagement/telemetry/create",
+            payload=b'{"temperature":42}',
+            qos=1,
+            packet_id=7,
+            protocol="5.0",
+            response_topic="replies/gw/sub",
+            correlation_data=b"corr-1",
+        )
+        # Skip fixed header + varint
+        _, ppos = tr.decode_varint_from_buffer(pkt, 1)
+        topic, ppos = tr.decode_utf8(pkt, ppos)
+        pid = struct.unpack_from("!H", pkt, ppos)[0]
+        ppos += 2
+        props, ppos = tr.decode_properties(pkt, ppos)
+        self.assertEqual(topic, "device-management/deviceManagement/telemetry/create")
+        self.assertEqual(pid, 7)
+        self.assertEqual(props["response_topic"], "replies/gw/sub")
+        self.assertEqual(props["correlation_data"], b"corr-1")
+        self.assertEqual(pkt[ppos:], b'{"temperature":42}')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sec = Path(tmp) / "api-key"
+            sec.write_text("k_test_secret\n", encoding="utf-8")
+            os.chmod(sec, 0o644)
+            with self.assertRaisesRegex(tr.MQTTError, "0600"):
+                tr.read_secret_0600(sec, label="ApiKey")
+            os.chmod(sec, 0o600)
+            self.assertEqual(tr.read_secret_0600(sec, label="ApiKey"), "k_test_secret")
+
+    def test_replay_and_live_stream_across_all_three_apps_over_ws_and_tcp(self):
+        for use_ws in (True, False):
+            broker = _MockBroker(use_ws=use_ws).start()
+            try:
+                scheme = "ws" if use_ws else "mqtt"
+                mqtt_url = f"{scheme}://127.0.0.1:{broker.port}/mqtt" if use_ws else f"{scheme}://127.0.0.1:{broker.port}"
+                with tempfile.TemporaryDirectory() as tmp:
+                    tmp_path = Path(tmp)
+                    sec_dir = tmp_path / "secrets"
+                    sec_dir.mkdir()
+                    for fname in (
+                        "device-management.api-key",
+                        "chess-room-booking.api-key",
+                        "vmi.vmi_inventory_service.api-key",
+                        "vmi.vmi_order_service.api-key",
+                    ):
+                        f = sec_dir / fname
+                        f.write_text("ak_test_key\n", encoding="utf-8")
+                        os.chmod(f, 0o600)
+
+                    api_keys = scenarios.resolve_app_api_keys(apps=list(scenarios.APP_ORDER), state_dir=tmp_path)
+                    out_dir = tmp_path / "report"
+                    summary = scenarios.run_scenarios(
+                        apps=list(scenarios.APP_ORDER),
+                        mode="replay",
+                        cycles=2,
+                        interval_seconds=0.0,
+                        spike_every=2,
+                        namespace="panel",
+                        mqtt_url=mqtt_url,
+                        api_keys_by_app=api_keys,
+                        ca_file=None,
+                        trust_leaf=False,
+                        target_address=None,
+                        timeout=5.0,
+                        output_dir=out_dir,
+                        run_id="unit01",
+                    )
+                    self.assertTrue(summary["passed"])
+                    self.assertEqual(summary["apps"]["device-management"]["derivedAlarmsObserved"], 1)
+                    self.assertEqual(summary["apps"]["device-management"]["idempotentReplaysVerified"], 1)
+                    self.assertEqual(summary["apps"]["device-management"]["negativeProbesPassed"], 2)
+                    self.assertEqual(summary["apps"]["vmi"]["derivedAlertsObserved"], 2)
+                    self.assertEqual(summary["apps"]["chess-room-booking"]["derivedOccupanciesMatched"], 1)
+                    self.assertEqual(summary["apps"]["chess-room-booking"]["derivedOrderEventsMatched"], 1)
+                    self.assertTrue((out_dir / "summary.json").is_file())
+                    self.assertTrue((out_dir / "ledger.jsonl").is_file())
+
+                    stream_summary = scenarios.run_scenarios(
+                        apps=["device-management", "vmi", "chess-room-booking"],
+                        mode="live-stream",
+                        cycles=2,
+                        interval_seconds=0.0,
+                        spike_every=2,
+                        namespace="panel",
+                        mqtt_url=mqtt_url,
+                        api_keys_by_app=api_keys,
+                        ca_file=None,
+                        trust_leaf=False,
+                        target_address=None,
+                        timeout=5.0,
+                        output_dir=tmp_path / "stream-report",
+                        run_id="unit02",
+                    )
+                    self.assertTrue(stream_summary["passed"])
+                    self.assertEqual(stream_summary["apps"]["device-management"]["telemetryCreated"], 2)
+                    self.assertEqual(stream_summary["apps"]["chess-room-booking"]["bookingSamplesCreated"], 2)
+            finally:
+                broker.stop()
+
+    def test_booking_sample_datetime_normalization_and_status_fields(self):
+        base = {
+            "id": 901,
+            "merchantId": {"id": 1},
+            "storeId": {"id": 2},
+            "roomId": {"id": 3},
+            "startAt": "2026-11-01 08:00:00.000",
+            "endAt": "2026-11-01 08:45:00.000",
+        }
+        pending = scenarios._build_booking_sample_from_order(
+            {**base, "status": "pending_confirmation"},
+            "FIXTURE-SAMPLE-TEST-O1",
+            "2026-12-01T14:00:00.000Z",
+        )
+        self.assertEqual(pending["startAt"], "2026-11-01T08:00:00.000Z")
+        self.assertEqual(pending["endAt"], "2026-11-01T08:45:00.000Z")
+        self.assertEqual(pending["holdUntil"], "2026-11-01T07:45:00.000Z")
+        self.assertNotIn("releasedAt", pending)
+
+        completed = scenarios._build_booking_sample_from_order(
+            {**base, "status": "completed"},
+            "FIXTURE-SAMPLE-TEST-O2",
+            "2026-12-01T14:00:00.000Z",
+        )
+        self.assertNotIn("holdUntil", completed)
+        self.assertEqual(completed["releasedAt"], "2026-11-01T08:45:00.000Z")
+        self.assertEqual(completed["releaseReason"], "mqtt-sim-completed")
+
+    def test_offline_plan_cli_prints_valid_json(self):
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = cli.main(["plan", "--namespace", "t001", "--cycles", "4"])
+        self.assertEqual(rc, 0)
+        plan = json.loads(buf.getvalue())
+        self.assertEqual(plan["namespace"], "t001")
+        self.assertEqual(set(plan["apps"].keys()), {"device-management", "vmi", "chess-room-booking"})
+
+
+if __name__ == "__main__":
+    unittest.main()

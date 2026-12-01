@@ -28,11 +28,13 @@ class ExportRemoteSimBundleTests(unittest.TestCase):
             tmp_path = Path(tmp)
             fake_test = tmp_path / "magicTest"
             (fake_test / "applications/live_e2e").mkdir(parents=True)
+            (fake_test / "applications/mqtt_sim").mkdir(parents=True)
             (fake_test / "applications/device-management/tooling/simulator").mkdir(parents=True)
             (fake_test / "applications/device-management/tooling/__pycache__").mkdir(parents=True)
             (fake_test / "applications/device-management/fixtures").mkdir(parents=True)
             (fake_test / "applications/chess-room-booking/tooling").mkdir(parents=True)
             (fake_test / "applications/chess-room-booking/fixtures").mkdir(parents=True)
+            (fake_test / "applications/vmi/tooling").mkdir(parents=True)
             (fake_test / "load").mkdir(parents=True)
             (fake_test / "reports").mkdir(parents=True)
 
@@ -46,6 +48,9 @@ class ExportRemoteSimBundleTests(unittest.TestCase):
             (fake_test / "applications/live_e2e/run_dual_apps_e2e.py").write_text("# runner\n", encoding="utf-8")
             (fake_test / "applications/live_e2e/bootstrap_simulated_apps.py").write_text("# bootstrap\n", encoding="utf-8")
             (fake_test / "applications/live_e2e/test_live_e2e.py").write_text("# secret test\n", encoding="utf-8")
+            (fake_test / "applications/mqtt_sim/run_mqtt_sim.py").write_text("# mqtt runner\n", encoding="utf-8")
+            (fake_test / "applications/mqtt_sim/transport.py").write_text("# mqtt transport\n", encoding="utf-8")
+            (fake_test / "applications/mqtt_sim/test_mqtt_sim.py").write_text("# excluded\n", encoding="utf-8")
             (fake_test / "applications/device-management/README.md").write_text("# dm\n", encoding="utf-8")
             (fake_test / "applications/device-management/tooling/simulator.py").write_text("# sim\n", encoding="utf-8")
             (fake_test / "applications/device-management/tooling/simulator/common.py").write_text("# mod\n", encoding="utf-8")
@@ -57,6 +62,9 @@ class ExportRemoteSimBundleTests(unittest.TestCase):
             (fake_test / "applications/chess-room-booking/README.md").write_text("# crb\n", encoding="utf-8")
             (fake_test / "applications/chess-room-booking/tooling/simulation_tool.py").write_text("# sim\n", encoding="utf-8")
             (fake_test / "applications/chess-room-booking/fixtures/baseline.json").write_text("{}\n", encoding="utf-8")
+            (fake_test / "applications/vmi/README.md").write_text("# vmi\n", encoding="utf-8")
+            (fake_test / "applications/vmi/tooling/sim.py").write_text("# vmi sim\n", encoding="utf-8")
+            (fake_test / "applications/vmi/tooling/test_vmi.py").write_text("# excluded\n", encoding="utf-8")
             (fake_test / "load/__init__.py").write_text("", encoding="utf-8")
             (fake_test / "load/run_load.py").write_text("# load\n", encoding="utf-8")
             (fake_test / "load/apm_client.py").write_text("# apm\n", encoding="utf-8")
@@ -80,13 +88,15 @@ class ExportRemoteSimBundleTests(unittest.TestCase):
                 self.assertIn("magic-sim-bundle/bundle-manifest.json", names)
                 self.assertIn("magic-sim-bundle/README-REMOTE.txt", names)
                 self.assertIn("magic-sim-bundle/magicTest/applications/device-management/tooling/simulator.py", names)
+                self.assertIn("magic-sim-bundle/magicTest/applications/mqtt_sim/run_mqtt_sim.py", names)
+                self.assertIn("magic-sim-bundle/magicTest/applications/mqtt_sim/transport.py", names)
                 self.assertIn("magic-sim-bundle/magicTest/load/run_load.py", names)
                 self.assertIn("magic-sim-bundle/magicTest/load/apm_client.py", names)
                 self.assertIn("magic-sim-bundle/magicPlatform/apps/models/device-management/package/package.zip", names)
                 self.assertIn("magic-sim-bundle/magicPlatform/apps/models/chess-room-booking/package/package.zip", names)
                 self.assertIn("magic-sim-bundle/magicPlatform/scripts/deployment-health.sh", names)
 
-                for forbidden_sub in ("__pycache__", ".pyc", "test_live_e2e.py", "test_simulator.py", "test_load.py", "validate.go.txt", "leaked.key", "/reports/", "unpacked"):
+                for forbidden_sub in ("__pycache__", ".pyc", "test_live_e2e.py", "test_simulator.py", "test_mqtt_sim.py", "test_load.py", "validate.go.txt", "leaked.key", "/reports/", "unpacked"):
                     self.assertFalse(any(forbidden_sub in n for n in names), f"forbidden archive entry matching {forbidden_sub}")
 
                 manifest = json.loads(tf.extractfile("magic-sim-bundle/bundle-manifest.json").read().decode("utf-8"))

@@ -103,6 +103,7 @@ def collect_bundle_entries(magic_test_root: Path, platform_root: Path) -> list[t
         "applications/README.md",
         "applications/platform_paths.py",
         "applications/live_e2e",
+        "applications/mqtt_sim",
         "applications/device-management",
         "applications/chess-room-booking",
         "applications/vmi",
