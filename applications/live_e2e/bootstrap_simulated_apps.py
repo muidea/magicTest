@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bootstrap, provision, seed, and verify simulated apps (device-management & chess-room-booking) against a live magicPlatform."""
+"""Bootstrap, import definitions, provision, seed, and verify simulated apps (device-management, chess-room-booking, vmi) against a live magicPlatform."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -717,6 +717,91 @@ def package_zip_path(platform_root: Path, app_key: str) -> Path:
 
 def package_sha256(zip_path: Path) -> str:
     return "sha256:" + hashlib.sha256(zip_path.read_bytes()).hexdigest()
+
+
+def ensure_definitions(
+    session: HttpSession,
+    platform_root: Path,
+    *,
+    apps: list[str],
+    reuse_existing: bool,
+) -> dict[str, dict[str, Any]]:
+    existing = _list_all_pages(session, "/api/v1/web/proxy/panel/application/definitions/")
+    result: dict[str, dict[str, Any]] = {}
+
+    for app_key in apps:
+        spec = APP_SPECS[app_key]
+        expected_uuid = str(spec["uuid"])
+        expected_name = str(spec["instanceKey"])
+        matched = next((row for row in existing if row.get("uuid") == expected_uuid), None)
+        if matched is None:
+            conflict = next(
+                (row for row in existing if row.get("name") == expected_name and row.get("uuid") != expected_uuid),
+                None,
+            )
+            if conflict is not None:
+                raise BootstrapError(
+                    f"conflicting application definition name={expected_name!r} "
+                    f"(id={conflict.get('id')}, uuid={conflict.get('uuid')!r}, expected uuid={expected_uuid!r})"
+                )
+        if matched is not None:
+            if not reuse_existing:
+                raise SafetyRefusal(
+                    f"application definition for {app_key} (id={matched.get('id')}, uuid={expected_uuid}) already exists; "
+                    "pass --reuse-existing to continue without altering existing definitions"
+                )
+            result[app_key] = {
+                "action": "reused",
+                "definitionId": int(matched["id"]),
+                "uuid": str(matched.get("uuid") or ""),
+                "name": str(matched.get("name") or ""),
+                "showName": str(matched.get("showName") or ""),
+                "catalog": str(matched.get("catalog") or ""),
+                "definitionVersion": int(matched.get("updateTime") or 0),
+            }
+            continue
+
+        pkg_file = package_zip_path(platform_root, app_key)
+        upload_ref = session.upload_file(
+            "/api/v1/web/proxy/files/self/files/upload-references/?purpose=application-model-package",
+            pkg_file,
+        )
+        def_doc = session.proxy_json(
+            "POST",
+            "/api/v1/web/proxy/panel/application/definitions/imports/",
+            payload={"uploadRef": upload_ref},
+        )
+        defn = def_doc.get("value") or {}
+        def_id = int(defn.get("id") or 0)
+        if def_id <= 0 or str(defn.get("uuid") or "") != expected_uuid:
+            raise BootstrapError(
+                f"imported application definition for {app_key} returned invalid metadata: {defn}"
+            )
+        def_version = int(defn.get("updateTime") or 0)
+        preview_doc = session.proxy_json(
+            "POST",
+            f"/api/v1/web/proxy/panel/application/definitions/{def_id}/revisions/preview",
+            payload={"expectedDefinitionVersion": def_version},
+        )
+        preview = preview_doc.get("value") or {}
+        if not preview.get("compatible") or int(preview.get("entityCount") or 0) <= 0:
+            raise BootstrapError(
+                f"imported application definition for {app_key} (id={def_id}) failed revision preview: {preview.get('validationMessages')}"
+            )
+        existing.append(defn)
+        result[app_key] = {
+            "action": "imported",
+            "definitionId": def_id,
+            "uuid": str(defn.get("uuid") or ""),
+            "name": str(defn.get("name") or ""),
+            "showName": str(defn.get("showName") or ""),
+            "catalog": str(defn.get("catalog") or ""),
+            "definitionVersion": def_version,
+            "entityCount": int(preview.get("entityCount") or 0),
+            "previewDigest": str(preview.get("digest") or ""),
+            "compatible": True,
+        }
+    return result
 
 
 def ensure_installations(
@@ -1823,15 +1908,41 @@ def build_dry_run_plan(args: argparse.Namespace, platform_root: Path, apps: list
         "targetAddress": (args.target_address or "").strip() or None,
         "namespace": args.namespace,
         "reuseExisting": bool(args.reuse_existing),
+        "importsOriginalDefinitions": args.command in ("all", "import-definitions", "import-install"),
         "stateDir": str(args.state_dir.expanduser()),
         "apps": app_plans,
         "safetyGuards": [
+            "imports editable original application definitions alongside model packages and refuses existing definitions without --reuse-existing",
             "refuses ready installations without --reuse-existing",
             "creates Portal subscriptions only (never /panel/hub/subscriptions/)",
             "exchanges /oauth/token without cookies",
             "enforces <= 16384 byte action token limit using least-privilege operator account",
         ],
     }
+
+
+def merge_bootstrap_summary(summary_path: Path, current: dict[str, Any]) -> dict[str, Any]:
+    """Merge partial subcommand outputs into an existing matching bootstrap summary."""
+    merged: dict[str, Any] = {}
+    if summary_path.exists():
+        try:
+            existing = json.loads(summary_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            existing = None
+        if (
+            isinstance(existing, dict)
+            and existing.get("baseUrl") == current.get("baseUrl")
+            and existing.get("namespace") == current.get("namespace")
+        ):
+            merged.update(existing)
+    for key, value in current.items():
+        if key in ("definitions", "installations", "portal") and isinstance(value, dict) and isinstance(merged.get(key), dict):
+            combined = dict(merged[key])
+            combined.update(value)
+            merged[key] = combined
+        else:
+            merged[key] = value
+    return merged
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1847,8 +1958,8 @@ def main(argv: list[str] | None = None) -> int:
     common.add_argument("--ca-file", type=Path, default=None, help="TLS CA / leaf certificate file")
     common.add_argument("--trust-leaf", action="store_true", help="Trust --ca-file as a self-signed leaf certificate")
     common.add_argument("--target-address", default=os.environ.get("MAGICTEST_TARGET_ADDRESS") or None, help="Optional target IP/host override while preserving Host and TLS SNI")
-    common.add_argument("--reuse-existing", action="store_true", help="Explicitly allow reusing already-ready installations")
-    common.add_argument("--apps", default="device-management,chess-room-booking", help="Comma-separated simulated app keys")
+    common.add_argument("--reuse-existing", action="store_true", help="Explicitly allow reusing already-ready definitions and installations")
+    common.add_argument("--apps", default="device-management,chess-room-booking,vmi", help="Comma-separated simulated app keys")
     common.add_argument("--cycles", type=int, default=2, help="device-management live-stream cycles (default: 2)")
     common.add_argument("--anchor-utc", default=None, help="Optional UTC anchor ISO timestamp for chess-room-booking")
     common.add_argument("--timeout", type=int, default=30, help="Per-HTTP request timeout in seconds")
@@ -1856,7 +1967,7 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("all", "import-install", "provision-access", "seed-data", "verify"):
+    for name in ("all", "import-definitions", "import-install", "provision-access", "seed-data", "verify"):
         sub.add_parser(name, parents=[common])
 
     args = parser.parse_args(argv)
@@ -1887,10 +1998,18 @@ def main(argv: list[str] | None = None) -> int:
     services_info: dict[str, dict[str, Any]] = {}
     session: HttpSession | None = None
 
-    if args.command in ("all", "import-install", "provision-access"):
+    if args.command in ("all", "import-definitions", "import-install", "provision-access"):
         admin_pw = read_secret_file(args.admin_password_file, "MAGIC_ADMIN_PASSWORD", label="admin password")
         session = HttpSession(base_url, ssl_ctx, use_cookies=True, timeout=args.timeout)
         authenticate_bff_session(session, namespace=args.namespace, account=args.admin_account, password=admin_pw)
+
+    if args.command in ("all", "import-definitions", "import-install") and session is not None:
+        summary["definitions"] = ensure_definitions(
+            session,
+            platform_root,
+            apps=apps,
+            reuse_existing=args.reuse_existing,
+        )
 
     if args.command in ("all", "import-install") and session is not None:
         summary["installations"] = ensure_installations(
@@ -1987,6 +2106,7 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     summary_path = state_dir / "bootstrap-summary.json"
+    summary = merge_bootstrap_summary(summary_path, summary)
     summary_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     os.chmod(summary_path, 0o600)
     print(json.dumps(summary, ensure_ascii=False, indent=2))

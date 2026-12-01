@@ -91,6 +91,13 @@ class _MockHttpHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(json.dumps({"value": {"account": "platform-admin"}}).encode("utf-8"))
             return
+        if parsed.path == "/api/v1/web/proxy/panel/application/definitions/":
+            defs = state.get("definitions", [])
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"values": defs, "pagination": {"total": len(defs), "hasMore": False}}).encode("utf-8"))
+            return
         if parsed.path == "/api/v1/web/proxy/panel/application/installations/":
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -173,6 +180,35 @@ class _MockHttpHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "application/json")
             self.end_headers()
             self.wfile.write(json.dumps({"value": {"uploadRef": "ref-1"}}).encode("utf-8"))
+            return
+
+        if parsed.path == "/api/v1/web/proxy/panel/application/definitions/imports/":
+            imported = state.get("next_imported_definition") or {
+                "id": 91,
+                "uuid": bsa.APP_SPECS["device-management"]["uuid"],
+                "name": "device-management",
+                "showName": "设备管理",
+                "catalog": "模拟应用",
+                "updateTime": 1700000001000,
+            }
+            state.setdefault("definitions", []).append(imported)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"value": imported}).encode("utf-8"))
+            return
+
+        if parsed.path.startswith("/api/v1/web/proxy/panel/application/definitions/") and parsed.path.endswith("/revisions/preview"):
+            state["definition_preview_payload"] = json.loads(body.decode("utf-8"))
+            preview = state.get("definition_preview") or {
+                "compatible": True,
+                "entityCount": 6,
+                "digest": "sha256:defprev1",
+            }
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"value": preview}).encode("utf-8"))
             return
 
         if parsed.path == "/api/v1/web/proxy/panel/application/model-packages/imports/":
@@ -1005,6 +1041,135 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
         self.assertNotIn(disabled_stale, acc_puts[0]["roleTemplateKeys"])
         ep_puts = [p for m, path, p in calls if m == "PUT" and path.endswith("/endpoints/42/role-templates")]
         self.assertEqual(ep_puts, [{"roleTemplateKeys": [new_ep_tpl]}])
+
+    def test_ensure_definitions_imports_validates_preview_and_enforces_reuse_guard(self):
+        self.state["definitions"] = []
+        sess = _PlainHttpSession(self.http_url)
+        platform_root = bsa.resolve_platform_root()
+
+        imported = bsa.ensure_definitions(
+            sess,
+            platform_root,
+            apps=["device-management"],
+            reuse_existing=False,
+        )
+        self.assertEqual(imported["device-management"]["action"], "imported")
+        self.assertEqual(imported["device-management"]["definitionId"], 91)
+        self.assertEqual(imported["device-management"]["entityCount"], 6)
+        self.assertEqual(imported["device-management"]["previewDigest"], "sha256:defprev1")
+        self.assertEqual(self.state["definition_preview_payload"]["expectedDefinitionVersion"], 1700000001000)
+
+        post_paths = [path for method, path, _ in self.state["requests"] if method == "POST"]
+        self.assertEqual(
+            post_paths,
+            [
+                "/api/v1/web/proxy/files/self/files/upload-references/",
+                "/api/v1/web/proxy/panel/application/definitions/imports/",
+                "/api/v1/web/proxy/panel/application/definitions/91/revisions/preview",
+            ],
+        )
+
+        with self.assertRaises(bsa.SafetyRefusal):
+            bsa.ensure_definitions(
+                sess,
+                platform_root,
+                apps=["device-management"],
+                reuse_existing=False,
+            )
+
+        reused = bsa.ensure_definitions(
+            sess,
+            platform_root,
+            apps=["device-management"],
+            reuse_existing=True,
+        )
+        self.assertEqual(reused["device-management"]["action"], "reused")
+        self.assertEqual(reused["device-management"]["definitionId"], 91)
+
+    def test_ensure_definitions_rejects_name_uuid_conflict_and_incompatible_preview(self):
+        sess = _PlainHttpSession(self.http_url)
+        platform_root = bsa.resolve_platform_root()
+
+        self.state["definitions"] = [
+            {"id": 50, "uuid": "different-uuid", "name": "device-management"}
+        ]
+        with self.assertRaisesRegex(bsa.BootstrapError, "conflicting application definition"):
+            bsa.ensure_definitions(
+                sess,
+                platform_root,
+                apps=["device-management"],
+                reuse_existing=True,
+            )
+
+        self.state["definitions"] = []
+        self.state["definition_preview"] = {
+            "compatible": False,
+            "entityCount": 6,
+            "validationMessages": ["entity schema invalid"],
+        }
+        with self.assertRaisesRegex(bsa.BootstrapError, "failed revision preview"):
+            bsa.ensure_definitions(
+                sess,
+                platform_root,
+                apps=["device-management"],
+                reuse_existing=False,
+            )
+
+    def test_dry_run_defaults_to_all_three_apps_and_marks_definition_import(self):
+        import io
+        from contextlib import redirect_stdout
+
+        for cmd, expect_defs in (("all", True), ("import-definitions", True), ("import-install", True), ("verify", False)):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = bsa.main([cmd, "--base-url", "https://panel.example.com", "--dry-run"])
+            self.assertEqual(rc, 0)
+            plan = json.loads(buf.getvalue())
+            self.assertEqual(
+                list(plan["apps"].keys()),
+                ["device-management", "chess-room-booking", "vmi"],
+            )
+            self.assertEqual(plan["importsOriginalDefinitions"], expect_defs)
+
+    def test_merge_bootstrap_summary_preserves_matching_sections_and_resets_on_target_change(self):
+        with tempfile.TemporaryDirectory(prefix="bsa-summary-") as tmp:
+            summary_path = Path(tmp) / "bootstrap-summary.json"
+            existing = {
+                "command": "all",
+                "baseUrl": "https://panel.local.vpc",
+                "namespace": "panel",
+                "installations": {"device-management": {"id": 1}},
+                "portal": {"device-management": {"serviceId": 2}},
+                "crbOperator": {"account": "crb-sim-operator"},
+                "simulation": {"device-management": {"confirmed": 260}},
+            }
+            summary_path.write_text(json.dumps(existing), encoding="utf-8")
+
+            partial = {
+                "command": "import-definitions",
+                "baseUrl": "https://panel.local.vpc",
+                "namespace": "panel",
+                "apps": ["vmi"],
+                "definitions": {"vmi": {"definitionId": 99}},
+            }
+            merged = bsa.merge_bootstrap_summary(summary_path, partial)
+            self.assertEqual(merged["command"], "import-definitions")
+            self.assertEqual(merged["definitions"], {"vmi": {"definitionId": 99}})
+            self.assertEqual(merged["portal"], {"device-management": {"serviceId": 2}})
+            self.assertEqual(merged["crbOperator"], {"account": "crb-sim-operator"})
+            self.assertEqual(merged["simulation"], {"device-management": {"confirmed": 260}})
+
+            different_target = {
+                "command": "import-definitions",
+                "baseUrl": "https://other.example.com",
+                "namespace": "panel",
+                "apps": ["device-management"],
+                "definitions": {"device-management": {"definitionId": 10}},
+            }
+            replaced = bsa.merge_bootstrap_summary(summary_path, different_target)
+            self.assertNotIn("portal", replaced)
+            self.assertNotIn("simulation", replaced)
+            self.assertEqual(replaced["definitions"], {"device-management": {"definitionId": 10}})
 
 
 if __name__ == "__main__":

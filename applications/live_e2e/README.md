@@ -10,9 +10,9 @@
 python3 -B ~/codespace/magicTest/applications/live_e2e/run_dual_apps_e2e.py --dry-run
 ```
 
-## 2. 新环境部署后一键冷启动（导入、开通订阅与造数）
+## 2. 新环境部署后一键冷启动（原始定义导入、安装包导入、开通订阅与造数）
 
-新环境通过 `deployment-health.sh` 就绪后，可使用 [bootstrap_simulated_apps.py](~/codespace/magicTest/applications/live_e2e/bootstrap_simulated_apps.py) 一次性或分步完成官方包导入安装、Portal 订阅与 API Key 开通、棋牌室最小权限账号与 PKCE Action Token 签发、双模拟器造数及只读回读校验：
+新环境通过 `deployment-health.sh` 就绪后，可使用 [bootstrap_simulated_apps.py](~/codespace/magicTest/applications/live_e2e/bootstrap_simulated_apps.py) 一次性或分步完成原始可编辑应用定义导入（`POST /panel/application/definitions/imports/` + 修订预检）、模型包导入安装、Portal 订阅与 API Key 开通、最小权限账号与 PKCE Action Token 签发、模拟器造数及只读回读校验；`--apps` 默认覆盖全部 3 套标准模拟应用（`device-management,chess-room-booking,vmi`），也可通过 `import-definitions` 子命令为既有部署补齐原始应用定义：
 
 ```bash
 # 离线检查与执行计划预览
