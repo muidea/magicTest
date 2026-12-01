@@ -58,7 +58,7 @@ class AcceptanceEvidenceTests(unittest.TestCase):
 
     def test_evidence_and_target_integrity(self):
         mutations = [lambda r: r['results'][0].update(environmentFingerprint='other'),
-                     lambda r: r['environment']['versions'].update(magicPanel='muidea/magicpanel:master'),
+                     lambda r: r['environment']['versions'].update(magicpanel='muidea/magicpanel:master'),
                      lambda r: r.update(catalogDigest='old'),
                      lambda r: r['results'][0].update(method='unit'),
                      lambda r: r['results'][0]['evidence'][0].update(kind='historical'),

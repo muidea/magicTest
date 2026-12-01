@@ -20,7 +20,7 @@ test('audit admission service uses the formal display metadata and external oper
 function topologyFixture(change = c => c) {
   const config = { platformRoot:'/tmp/platform-executor-unit/host/platform', dockerDataRoot:'/tmp/platform-executor-unit/host/docker-data', daemonId:'isolated-original', containerId:'a'.repeat(64) };
   const info = { ID:config.daemonId, DockerRootDir:config.dockerDataRoot, Driver:'overlay2' };
-  const c = change({ Name:'/magicPanel',Id:'b'.repeat(64),Image:'sha256:'+'c'.repeat(64),State:{Running:true,Restarting:false,StartedAt:'2026-11-01T00:00:00Z'},RestartCount:0,Config:{User:'',Env:[]},Mounts:[{Type:'bind',RW:true,Source:config.platformRoot+'/services/data/panel',Destination:'/var/app/data'}] });
+  const c = change({ Name:'/magicpanel',Id:'b'.repeat(64),Image:'sha256:'+'c'.repeat(64),State:{Running:true,Restarting:false,StartedAt:'2026-11-01T00:00:00Z'},RestartCount:0,Config:{User:'',Env:[]},Mounts:[{Type:'bind',RW:true,Source:config.platformRoot+'/services/data/panel',Destination:'/var/app/data'}] });
   const calls = [];
   const run = (binary,args) => { calls.push([binary,args]); return JSON.stringify(args[0]==='info'?info:[c]); };
   return {config,info,c,calls,run};

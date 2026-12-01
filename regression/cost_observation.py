@@ -52,7 +52,7 @@ def topology(config):
     names = config['costObservation']['containers']
     if (not isinstance(names, list) or not 4 <= len(names) <= 16
             or len(set(names)) != len(names)
-            or not {'magicPanel', 'magicbase', 'magiccas', 'postgres'} <= set(names)
+            or not {'magicpanel', 'magicbase', 'magiccas', 'postgres'} <= set(names)
             or any(not isinstance(n, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,100}', n) for n in names)):
         raise ObservationUnavailable('Finite explicit actual observation containers required')
     rows = json.loads(command(['docker', 'inspect', *names]))

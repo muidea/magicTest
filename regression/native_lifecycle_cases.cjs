@@ -219,7 +219,7 @@ async function prepare(h, run = execFileSync) {
   for (const id of ids.filter(id => !before.some(v => v.id === id))) {
     const c = inspect(run, id); r.peers.push({ id: c.Id, value: { binding: peerBinding(c), state: processState(c) } });
   }
-  if (!r.peers.some(v => v.value.binding.name === '/magicPanel')) throw new h.Blocked('Actual unrelated core peer required');
+  if (!r.peers.some(v => v.value.binding.name === '/magicpanel')) throw new h.Blocked('Actual unrelated core peer required');
   h.persist(); return { r, instances, pkg };
 }
 async function execute(h, negative) {

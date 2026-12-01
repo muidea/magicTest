@@ -4,24 +4,24 @@ const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
 const { declarations, validatePhase, runPhase } = require('./cost_observation_cases.cjs');
 function containers() {
-  return ['magicPanel', 'magicbase', 'magiccas', 'postgres'].map((name, i) => ({ name, id: String(i).repeat(64), image: 'sha256:' + 'a'.repeat(64),
-    startedAt: '2026-11-10T00:00:00Z', running: true, switches: { MAGIC_PROFILE_WINDOW: name === 'postgres' ? '' : '1s', MAGIC_PROFILE_SAMPLE_EVERY: name === 'magicPanel' ? '1' : '' } }));
+  return ['magicpanel', 'magicbase', 'magiccas', 'postgres'].map((name, i) => ({ name, id: String(i).repeat(64), image: 'sha256:' + 'a'.repeat(64),
+    startedAt: '2026-11-10T00:00:00Z', running: true, switches: { MAGIC_PROFILE_WINDOW: name === 'postgres' ? '' : '1s', MAGIC_PROFILE_SAMPLE_EVERY: name === 'magicpanel' ? '1' : '' } }));
 }
 function observation(phase = 'read') {
-  const windows = (phase === 'read' ? ['application-stage', 'base-rpc', 'sql-query'] : ['sql-query']).map((category, i) => ({ kind: 'window', container: i === 0 ? 'magicPanel' : 'magicbase', fullyInsidePhase: true,
+  const windows = (phase === 'read' ? ['application-stage', 'base-rpc', 'sql-query'] : ['sql-query']).map((category, i) => ({ kind: 'window', container: i === 0 ? 'magicpanel' : 'magicbase', fullyInsidePhase: true,
     data: { startedAt: new Date((102 + i) * 1000).toISOString(), endedAt: new Date((103 + i) * 1000).toISOString(), boundsMs: [1, 5, 10, 25, 50, 100, 250, 500, 1000, 2000],
       entries: [{ category, operation: 'QueryEntityValue', calls: 1, errors: 0, totalMs: 2, maxMs: 2, buckets: [0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0] }] } }));
   const root = { sampleID: 'ma1-1', operation: 'QueryEntityValue', totalMs: 5, stagesMs: { resolve: 2, value: 2 }, rpc: { 'GET /api/v1/value/query/_': { operation: 'GET /api/v1/value/query/_', calls: 1, errors: 0, totalMs: 3 } } };
-  const events = phase === 'idle' ? windows : [...windows, { container: 'magicPanel', kind: 'sample', data: root },
-    { container: 'magicPanel', kind: 'sample', data: { sampleID: root.sampleID, operation: 'resolveApplicationEntity', totalMs: 3, stagesMs: { binding: 2 } } }];
+  const events = phase === 'idle' ? windows : [...windows, { container: 'magicpanel', kind: 'sample', data: root },
+    { container: 'magicpanel', kind: 'sample', data: { sampleID: root.sampleID, operation: 'resolveApplicationEntity', totalMs: 3, stagesMs: { binding: 2 } } }];
   const coverage = { fullWindows: windows.length, sampleRecords: phase === 'idle' ? 0 : 2 };
   return { kind: 'result', containers: containers(), tools: { collector: 'sha256:' + 'a'.repeat(64), summarizer: 'sha256:' + 'b'.repeat(64) },
     report: { phase, startedAt: 100, finishedAt: 110, errors: [], events, coverage, statementStatisticsAvailable: false, databaseDelta: [{ valid: true }] },
-    summary: { phase, errors: [], coverage, sqlFingerprintAvailable: false, requestSamples: phase === 'idle' ? [] : [{ container: 'magicPanel', sampleID: root.sampleID, rootComplete: true, rootCount: 1, root }] } };
+    summary: { phase, errors: [], coverage, sqlFingerprintAvailable: false, requestSamples: phase === 'idle' ? [] : [{ container: 'magicpanel', sampleID: root.sampleID, rootComplete: true, rootCount: 1, root }] } };
 }
 test('actual declarations reject missing, repeated, disabled, changed or excessive profile controls', () => {
   assert.equal(declarations(containers()), 1);
-  for (const mutate of [r => r.pop(), r => r[1].name = 'magicPanel', r => r[0].running = false, r => r[0].image = 'master',
+  for (const mutate of [r => r.pop(), r => r[1].name = 'magicpanel', r => r[0].running = false, r => r[0].image = 'master',
     r => r[1].switches.MAGIC_PROFILE_WINDOW = '', r => r[1].switches.MAGIC_PROFILE_WINDOW = '60s', r => r[0].switches.MAGIC_PROFILE_SAMPLE_EVERY = '100']) {
     const rows = containers(); mutate(rows); assert.throws(() => declarations(rows));
   }

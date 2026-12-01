@@ -45,7 +45,7 @@ function readControls(h, journal, run = docker) {
 }
 async function createPostgres(h, run = docker, pause = ms => new Promise(resolve => setTimeout(resolve, ms))) {
   const controls = resourceControls(h, run);
-  const panel = inspect(run, 'magicPanel'), networks = Object.entries(panel.NetworkSettings.Networks);
+  const panel = inspect(run, 'magicpanel'), networks = Object.entries(panel.NetworkSettings.Networks);
   if (networks.length !== 1) throw new h.Blocked('Disposable database requires one unambiguous Panel Docker network');
   const [network, info] = networks[0], imageID = run(['image', 'inspect', 'postgres:17.7-alpine3.22', '--format', '{{.Id}}']);
   if (!/^sha256:[a-f0-9]{64}$/.test(imageID) || !/^[a-f0-9]{64}$/.test(info.NetworkID)) throw new h.Blocked('Database fixture requires an existing immutable image and exact network');

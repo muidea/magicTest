@@ -17,7 +17,7 @@ function fixture() {
       return id;
     }
     if (args[0] === 'inspect') {
-      if (args.at(-1) === 'magicPanel') return JSON.stringify({ NetworkSettings: { Networks: { isolated: { NetworkID: networkID } } } });
+      if (args.at(-1) === 'magicpanel') return JSON.stringify({ NetworkSettings: { Networks: { isolated: { NetworkID: networkID } } } });
       assert.equal(args.at(-1), id); assert.equal(removed, false); return JSON.stringify(container);
     }
     if (args[0] === 'start') { assert.equal(args[1], id); container.State.Running = true; return id; }

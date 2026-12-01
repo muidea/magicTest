@@ -10,8 +10,8 @@ const services = '/panel/hub/services/';
 const opts = { encoding: 'utf8', stdio: ['ignore','pipe','pipe'], timeout: 15000, maxBuffer: 2*1024*1024 };
 function topology(config, run = execFileSync) {
   validateIsolation(config, JSON.parse(run('docker', ['info','--format','{{json .}}'], opts)));
-  const rows = JSON.parse(run('docker', ['inspect','magicPanel'], opts)), c = rows[0];
-  if (rows.length !== 1 || c?.Name !== '/magicPanel' || !/^[a-f0-9]{64}$/.test(c.Id || '') || !/^sha256:[a-f0-9]{64}$/.test(c.Image || '') ||
+  const rows = JSON.parse(run('docker', ['inspect','magicpanel'], opts)), c = rows[0];
+  if (rows.length !== 1 || c?.Name !== '/magicpanel' || !/^[a-f0-9]{64}$/.test(c.Id || '') || !/^sha256:[a-f0-9]{64}$/.test(c.Image || '') ||
       !c.State?.Running || c.State.Restarting || !Number.isFinite(Date.parse(c.State.StartedAt)) || !Number.isSafeInteger(c.RestartCount) || c.RestartCount<0) throw Error('Exact running original Panel required');
   const values = (c.Config?.Env || []).filter(v => v.startsWith('MAGIC_DEPLOYMENT_EXECUTOR_RUNTIME_ROOT='));
   if (values.length > 1) throw Error('Ambiguous original Panel runtime root');

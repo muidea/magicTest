@@ -515,7 +515,7 @@ function directoryLayout(h, config, r, view) {
   return roots;
 }
 function coreLayout(h, config, run = execFileSync) {
-  const c = JSON.parse(run('docker', ['inspect', 'magicPanel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }))[0];
+  const c = JSON.parse(run('docker', ['inspect', 'magicpanel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }))[0];
   const projected = c.Mounts.filter(v => ['/var/app/config', '/var/app/data', '/var/app/log', '/var/app/temp', '/var/app/data/deployment-runtime'].includes(v.Destination) || v.Destination.startsWith('/var/app/application-runtime/'))
     .map(v => ({ source: v.Source, target: v.Destination, type: v.Type, writable: v.RW })).sort((a, b) => a.target.localeCompare(b.target));
   for (const [target, source] of [['/var/app/config', 'services/runtime/core/config/magicPanel'], ['/var/app/data', 'services/data/magicPanel'],

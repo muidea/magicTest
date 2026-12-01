@@ -18,7 +18,7 @@ function fixture(t) {
   const configFile = path.join(privateRoot, 'config.json'); fs.writeFileSync(configFile, JSON.stringify(config));
   const h = { admin: { origin: 'https://panel.local.vpc', identity: { namespace: 'panel', account: 'platform-admin' } },
     deliveryFixtureConfig: configFile, Blocked: Error, state: { resources: [] }, persist() {}, observe() {}, check: (m, c) => assert.ok(c, m) };
-  const row = { Id: 'b'.repeat(64), Name: '/magicPanel', Image: 'sha256:' + 'c'.repeat(64), State: { Running: true, Restarting: false, StartedAt: '2026-11-10T00:00:00Z', Pid: 10 },
+  const row = { Id: 'b'.repeat(64), Name: '/magicpanel', Image: 'sha256:' + 'c'.repeat(64), State: { Running: true, Restarting: false, StartedAt: '2026-11-10T00:00:00Z', Pid: 10 },
     Mounts: [], Config: { Env: ['PRIVATE_VALUE=private-env-material'] }, NetworkSettings: { Networks: { ordinary: {} } }, RestartCount: 0 };
   const calls = [], run = (bin, args) => {
     calls.push({ bin, args });

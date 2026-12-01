@@ -82,7 +82,7 @@ async function reconcileOwnerDeletedFile(h, r, proof) {
   const staticSuffix = typeof r.path === 'string' && r.path.slice('/static'.length);
   const root = proof?.rootDirectory;
   const valid = r.visibility === 'public' && r.creation?.outcome === 'confirmed' && r.deletion?.outcome === 'acknowledged' && h.good(r.deletion.response) && matches(r.deletion.response.data.value, r) &&
-    proof?.kind === 'magicfile-static-missing' && proof.sourceContainer === 'magicFile' && proof.fileID === r.id && proof.namespace === r.actorIdentity.namespace && proof.originalPath === r.path &&
+    proof?.kind === 'magicfile-static-missing' && proof.sourceContainer === 'magicfile' && proof.fileID === r.id && proof.namespace === r.actorIdentity.namespace && proof.originalPath === r.path &&
     /^\/static\/share\/[A-Za-z0-9_./-]+$/.test(r.path) && !r.path.includes('..') && typeof root === 'string' && root.startsWith('/') && !root.endsWith('/') && !root.includes('..') && !/[\s"\x00-\x1f]/.test(root) &&
     typeof proof.sourceLine === 'string' && proof.sourceLine.includes('WARN failed to serve static file path=' + staticSuffix + ' err="open ' + root + staticSuffix + ': no such file or directory"') &&
     proof.sourceLogSha256 === hash(Buffer.from(proof.sourceLine));

@@ -109,9 +109,9 @@ class _MockPrometheusServer:
                     return
                 if parsed.path == "/prometheus/api/v1/query":
                     if "container_cpu_usage_seconds_total" in promql:
-                        res = [{"metric": {"name": "magicPanel"}, "value": [1000, "0.25"]}]
+                        res = [{"metric": {"name": "magicpanel"}, "value": [1000, "0.25"]}]
                     elif "container_memory_working_set_bytes" in promql:
-                        res = [{"metric": {"name": "magicPanel"}, "value": [1000, "128.5"]}]
+                        res = [{"metric": {"name": "magicpanel"}, "value": [1000, "128.5"]}]
                     elif "traefik_service_requests_total" in promql:
                         res = [{"metric": {"code": "200"}, "value": [1000, "120"]}]
                     elif "traefik_service_request_duration_seconds_bucket" in promql:

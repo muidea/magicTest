@@ -90,7 +90,7 @@ function materialize(platform, source, destination, mode = 'files', run = execFi
 }
 const digests = (h, directory) => Object.fromEntries(materialNames.map(name => [name, hash(h.fs.readFileSync(h.path.join(directory, name)))]));
 function containerProjection(run = execFileSync) {
-  const rows = JSON.parse(run('docker', ['inspect', 'traefik', 'magicPanel', 'magicGateway', 'magicbase', 'magiccas', 'magicFile', 'magicWebPortal', 'postgres'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
+  const rows = JSON.parse(run('docker', ['inspect', 'traefik', 'magicpanel', 'magicgateway', 'magicbase', 'magiccas', 'magicfile', 'magicwebportal', 'postgres'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
   return rows.map(v => ({ name: v.Name, id: v.Id, image: v.Image, running: v.State.Running, startedAt: v.State.StartedAt,
     mounts: v.Mounts.map(m => ({ source: m.Source, target: m.Destination, type: m.Type, writable: m.RW })) }));
 }

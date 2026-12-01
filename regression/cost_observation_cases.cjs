@@ -12,7 +12,7 @@ const finite = n => typeof n === 'number' && Number.isFinite(n) && n >= 0;
 const count = n => Number.isSafeInteger(n) && n >= 0;
 function declarations(rows) {
   if (!Array.isArray(rows) || rows.length < 4 || rows.length > 16 || new Set(rows.map(v => v.name)).size !== rows.length ||
-      !['magicPanel', 'magicbase', 'magiccas', 'postgres'].every(n => rows.some(v => v.name === n)) ||
+      !['magicpanel', 'magicbase', 'magiccas', 'postgres'].every(n => rows.some(v => v.name === n)) ||
       rows.some(v => !/^[a-f0-9]{64}$/.test(v.id) || !/^sha256:[a-f0-9]{64}$/.test(v.image) || !v.running || !Number.isFinite(Date.parse(v.startedAt))))
     throw Error('Complete actual candidate container identities required');
   const windows = rows.filter(v => v.name !== 'postgres').map(v => {
@@ -20,7 +20,7 @@ function declarations(rows) {
     if (!/^(?:[1-9]|10)s$/.test(text)) throw Error('Enabled bounded 1-10s profile windows required; no automatic reconfiguration');
     return Number(text.slice(0, -1));
   });
-  if (rows.find(v => v.name === 'magicPanel').switches?.MAGIC_PROFILE_SAMPLE_EVERY !== '1')
+  if (rows.find(v => v.name === 'magicpanel').switches?.MAGIC_PROFILE_SAMPLE_EVERY !== '1')
     throw Error('Actual Panel must declare every-request sampling for exact single-request proof');
   return Math.max(...windows);
 }
@@ -43,7 +43,7 @@ function validatePhase(result, phase, request, secrets = []) {
     if (!result.containers.some(c => c.name === e.container) || !['window', 'sample'].includes(e.kind)) throw Error('Unknown observation process or record kind');
     const d = e.data;
     if (e.kind === 'sample') {
-      if (e.container !== 'magicPanel' || !/^[a-z0-9]+-[a-f0-9]+$/.test(d.sampleID) ||
+      if (e.container !== 'magicpanel' || !/^[a-z0-9]+-[a-f0-9]+$/.test(d.sampleID) ||
           !(roots.includes(d.operation) || ['resolveApplicationRuntimes', 'resolveModelStorage', 'resolveModelExecution'].includes(d.operation)) ||
           !finite(d.totalMs) || !d.stagesMs || Object.entries(d.stagesMs).some(([k, v]) => !/^[A-Za-z][A-Za-z0-9]{0,70}$/.test(k) || !finite(v)) ||
           d.eventWaitMs !== undefined && !finite(d.eventWaitMs)) throw Error('Invalid bounded process-local request sample');
@@ -75,7 +75,7 @@ function validatePhase(result, phase, request, secrets = []) {
     throw Error('Complete enabled process windows and real observed categories required');
   if (!same(s.coverage, r.coverage) || r.coverage.fullWindows !== full.length || r.coverage.sampleRecords !== allSamples.length ||
       s.requestSamples?.length !== actualRoots.length || s.requestSamples?.some(v => !v.rootComplete || v.rootCount !== 1 ||
-        v.sampleID !== actualRoots[0]?.data.sampleID || v.container !== 'magicPanel' || !same(v.root, actualRoots[0]?.data)) ||
+        v.sampleID !== actualRoots[0]?.data.sampleID || v.container !== 'magicpanel' || !same(v.root, actualRoots[0]?.data)) ||
       s.sqlFingerprintAvailable !== r.statementStatisticsAvailable)
     throw Error('Formal summary must retain original process-local roots, category coverage and explicit SQL availability');
   return { fullWindows: full.length, root: actualRoots[0], perRequestSQLTrace: false, summedNestedCost: false };

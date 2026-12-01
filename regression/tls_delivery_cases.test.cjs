@@ -74,7 +74,7 @@ test('TLS restoration guard protects original private backups, actor, daemon, pa
   const h = { fs, path, Blocked: Error, admin: { identity: { account: 'original', namespace: 'panel' }, origin: 'https://panel.local.vpc' } };
   try {
     materialize(platform, undefined, managed, 'local-ca'); materialize(platform, managed, backup); materialize(platform, undefined, candidate, 'local-ca');
-    const containers = [{ name: '/traefik', id: 'original-ingress', image: 'original-image', running: true, mounts: [{ source: managed, target: '/etc/traefik/tls', type: 'bind', writable: false }] }, { name: '/magicPanel', id: 'original-core', startedAt: 'original-start', running: true }];
+    const containers = [{ name: '/traefik', id: 'original-ingress', image: 'original-image', running: true, mounts: [{ source: managed, target: '/etc/traefik/tls', type: 'bind', writable: false }] }, { name: '/magicpanel', id: 'original-core', startedAt: 'original-start', running: true }];
     const r = { kind: 'tls-material-restore', actorIdentity: structuredClone(h.admin.identity), origin: h.admin.origin, platformRoot: root, daemonId: 'original-daemon', originalRoot: managed, scratch, backup, candidate,
       originalDigests: digests(h, backup), candidateDigests: digests(h, candidate), containers: structuredClone(containers) };
     const config = { platformRoot: root, daemonId: r.daemonId };
@@ -95,7 +95,7 @@ test('TLS restoration guard protects original private backups, actor, daemon, pa
 
 test('Docker mount and container ordering never changes TLS ownership but actual mount changes do', () => {
   const { canonicalContainers } = require('./tls_delivery_cases.cjs');
-  const rows = [{ name: '/traefik', id: 'original', mounts: [{ source: '/one', target: '/a', writable: false }, { source: '/two', target: '/b', writable: true }] }, { name: '/magicPanel', id: 'core', mounts: [] }];
+  const rows = [{ name: '/traefik', id: 'original', mounts: [{ source: '/one', target: '/a', writable: false }, { source: '/two', target: '/b', writable: true }] }, { name: '/magicpanel', id: 'core', mounts: [] }];
   const reordered = structuredClone(rows).reverse(); reordered[1].mounts.reverse();
   assert.deepEqual(canonicalContainers(rows), canonicalContainers(reordered));
   reordered[1].mounts[0].writable = false;

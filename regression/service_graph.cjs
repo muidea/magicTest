@@ -104,7 +104,7 @@ async function upstream(h) {
   } else if (h.executionMode === 'remote-https') {
     throw new h.Blocked('REMOTE-UPSTREAM-REQUIRED: 跨机外部服务回调需在配置中指定 controlledUpstreamBind 与 controlledUpstreamAdvertise（须由目标机 magicGateway 可达）');
   } else {
-    const networks = JSON.parse(execFileSync('docker', ['inspect', 'magicGateway', '--format', '{{json .NetworkSettings.Networks}}'], { encoding: 'utf8' }));
+    const networks = JSON.parse(execFileSync('docker', ['inspect', 'magicgateway', '--format', '{{json .NetworkSettings.Networks}}'], { encoding: 'utf8' }));
     const gateways = [...new Set(Object.values(networks).map(n => n.Gateway).filter(Boolean))];
     if (gateways.length !== 1) throw new h.Blocked('Controlled upstream requires one actual Gateway Docker bridge address');
     listenHost = gateways[0];

@@ -96,7 +96,7 @@ async function prepare(h, run = execFileSync) {
   const r = { kind: 'deployment-material-probe', phase: 'prepared', privateRoot, root, sources, config: configIdentity(config),
     actorIdentity: structuredClone(h.admin.identity), origin: h.admin.origin, commands: [], tracked: Object.keys(inputs) };
   r.originalFiles = r.expectedFiles = fileFacts(root, r.tracked); r.originalPeers = peers(run);
-  if (!r.originalPeers.some(v => v.name === '/magicPanel')) throw new h.Blocked('Actual unrelated core deployment peer required');
+  if (!r.originalPeers.some(v => v.name === '/magicpanel')) throw new h.Blocked('Actual unrelated core deployment peer required');
   h.state.resources.push(r); h.persist(); validate(h, r, run); return r;
 }
 function unchanged(h, r, run = execFileSync) {

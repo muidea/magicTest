@@ -146,7 +146,7 @@ handlers['F042-002'] = async h => {
   refused(h, await graph.call(h, h.user, f, c.apiKey), 'Exact original Key cannot invoke after acknowledged retirement');
   h.check('Revoked Key never reaches upstream', f.up.requests.length === after);
   const { execFileSync } = require('node:child_process');
-  for (const name of ['magicGateway', 'magicPanel', 'magiccas']) {
+  for (const name of ['magicgateway', 'magicpanel', 'magiccas']) {
     const log = execFileSync('docker', ['logs', '--since', started, name], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
     h.check('Observed service log window contains no full Key: ' + name, !log.includes(c.apiKey));
   }

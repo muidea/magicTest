@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 STATUSES = {'passed', 'failed', 'blocked', 'untested'}
 SUITES = {'standard', 'abnormal', 'special'}
-CORE = ('magicPanel', 'magicWebPortal', 'magiccas', 'magicbase', 'magicGateway', 'magicFile', 'postgres', 'traefik')
+CORE = ('magicpanel', 'magicwebportal', 'magiccas', 'magicbase', 'magicgateway', 'magicfile', 'postgres', 'traefik')
 
 
 def digest(value):

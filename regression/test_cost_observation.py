@@ -22,7 +22,7 @@ class CostObservationTest(unittest.TestCase):
         line = json.dumps({'msg': 'application cost sample', **root, 'password': 'DO-NOT-EXPORT'})
         parsed = collector.parse_log(line)
         self.assertNotIn('DO-NOT-EXPORT', json.dumps(parsed))
-        events = [{'container': 'magicPanel', **parsed}, {'container': 'magicPanel', 'kind': 'sample',
+        events = [{'container': 'magicpanel', **parsed}, {'container': 'magicpanel', 'kind': 'sample',
                    'data': {'sampleID': 'process-1', 'operation': 'resolveApplicationEntity', 'totalMs': 3}}]
         result = summary.request_evidence(events)
         self.assertEqual(result['requestSamples'][0]['rootCount'], 1)
@@ -32,7 +32,7 @@ class CostObservationTest(unittest.TestCase):
     def config(self):
         return {'platformRoot': '/tmp/platform-executor-test/root', 'dockerDataRoot': '/tmp/platform-executor-test/docker-data',
                 'daemonId': 'dedicated', 'containerId': 'a' * 64,
-                'costObservation': {'containers': ['magicPanel', 'magicbase', 'magiccas', 'postgres']}}
+                'costObservation': {'containers': ['magicpanel', 'magicbase', 'magiccas', 'postgres']}}
 
     def inspect(self):
         return [{'Name': '/' + name, 'Id': str(i) * 64, 'Image': 'sha256:' + 'b' * 64,
