@@ -271,23 +271,28 @@ def _query_last_page_or_find(
     timeout: float,
     page_size: int = 100,
     resilient: bool = False,
+    query_filters: dict[str, Any] | None = None,
+    max_pages: int = 50,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
-    """Query page 1 and fall back to trailing pages when accumulated rows exceed page_size."""
+    """Query pages (using total when present or advancing while full) until match_fn hits."""
     reconnects = 0
 
     def _query_page(page_num: int) -> dict[str, Any]:
         nonlocal reconnects
+        payload: dict[str, Any] = {"pageNum": page_num, "pageSize": page_size}
+        if query_filters:
+            payload.update(query_filters)
         if resilient:
             resp_i, rec = _call_and_record_resilient(
                 client, ledger, app=app, role=role,
-                topic=topic, payload={"pageNum": page_num, "pageSize": page_size},
+                topic=topic, payload=payload,
                 expected_statuses=("succeeded",), timeout=timeout,
             )
             reconnects += rec
             return resp_i
         return _call_and_record(
             client, ledger, app=app, role=role,
-            topic=topic, payload={"pageNum": page_num, "pageSize": page_size},
+            topic=topic, payload=payload,
             expected_statuses=("succeeded",), timeout=timeout,
         )
 
@@ -296,19 +301,35 @@ def _query_last_page_or_find(
     matched = match_fn(vals)
     if matched:
         return vals, matched, reconnects
-    total = int((resp.get("pagination") or {}).get("total") or len(vals))
-    total_pages = max(1, math.ceil(total / page_size))
-    seen_pages = {1}
-    for page in (total_pages, total_pages - 1):
-        if page < 2 or page in seen_pages:
-            continue
-        seen_pages.add(page)
+    total_raw = (resp.get("pagination") or {}).get("total")
+    if total_raw is not None:
+        total = int(total_raw)
+        total_pages = max(1, math.ceil(total / page_size))
+        seen_pages = {1}
+        for page in (total_pages, total_pages - 1):
+            if page < 2 or page in seen_pages:
+                continue
+            seen_pages.add(page)
+            resp_p = _query_page(page)
+            p_vals = resp_p.get("values") or []
+            matched = match_fn(p_vals)
+            if matched:
+                return p_vals, matched, reconnects
+        return vals, [], reconnects
+
+    last_vals = vals
+    page = 2
+    while len(last_vals) >= page_size and page <= max_pages:
         resp_p = _query_page(page)
         p_vals = resp_p.get("values") or []
+        if not p_vals:
+            break
+        last_vals = p_vals
         matched = match_fn(p_vals)
         if matched:
             return p_vals, matched, reconnects
-    return vals, [], reconnects
+        page += 1
+    return last_vals, [], reconnects
 
 
 def _open_client(
@@ -1201,6 +1222,8 @@ def _run_chess_room_booking(
         prev_dt: datetime | None = None
         last_sample_key = ""
         last_order_id = 0
+        created_order_ids: set[int] = set()
+        created_sample_keys: set[str] = set()
         base_start = datetime.now(timezone.utc) + timedelta(hours=24)
         idx = 0
         while True:
@@ -1247,6 +1270,7 @@ def _run_chess_room_booking(
             created_order_id = extract_id(order_res.get("id"))
             orders_created += 1
             last_order_id = created_order_id
+            created_order_ids.add(created_order_id)
 
             order_row = {
                 "id": created_order_id,
@@ -1259,6 +1283,7 @@ def _run_chess_room_booking(
             }
             sample_key = f"FIXTURE-SAMPLE-MQTT{safe_run}-C{idx+1}"
             last_sample_key = sample_key
+            created_sample_keys.add(sample_key)
             payload = _build_booking_sample_from_order(order_row, sample_key, stamp)
             if mode == "live-stream":
                 res, rec = _call_and_record_resilient(
@@ -1305,28 +1330,32 @@ def _run_chess_room_booking(
             negative_probes_passed += 1
 
         # Independent readback of dual derived targets via MQTT query
-        deadline = time.monotonic() + min(timeout, 12.0)
+        target_order_ids = created_order_ids if mode == "live-stream" else {last_order_id}
+        target_sample_keys = created_sample_keys if mode == "live-stream" else {last_sample_key}
+        evt_filters = {"operationId": last_sample_key} if mode == "replay" else None
+        deadline = time.monotonic() + max(timeout, 25.0)
         while True:
-            occs, occ_matched, rec1 = _query_last_page_or_find(
-                kiosk, ledger, app="chess-room-booking", role="readback-roomOccupancy",
-                topic=f"{base}/roomOccupancy/query",
-                match_fn=lambda rows: [
-                    o for o in rows
-                    if o.get("orderId") is not None
-                    and extract_id(o.get("orderId")) == last_order_id
-                    and str(o.get("sampleKey") or "").startswith(("CRB-S-", "OCC-", "FIXTURE-SAMPLE-"))
-                ],
-                timeout=timeout,
-                resilient=(mode == "live-stream"),
-            )
             evts, evt_matched, rec2 = _query_last_page_or_find(
                 kiosk, ledger, app="chess-room-booking", role="readback-orderEvent",
                 topic=f"{base}/orderEvent/query",
                 match_fn=lambda rows: [
                     e for e in rows
                     if e.get("orderId") is not None
-                    and extract_id(e.get("orderId")) == last_order_id
-                    and (e.get("operationId") == last_sample_key or e.get("sampleKey") == last_sample_key)
+                    and extract_id(e.get("orderId")) in target_order_ids
+                    and (e.get("operationId") in target_sample_keys or e.get("sampleKey") in target_sample_keys)
+                ],
+                timeout=timeout,
+                resilient=(mode == "live-stream"),
+                query_filters=evt_filters,
+            )
+            occs, occ_matched, rec1 = _query_last_page_or_find(
+                kiosk, ledger, app="chess-room-booking", role="readback-roomOccupancy",
+                topic=f"{base}/roomOccupancy/query",
+                match_fn=lambda rows: [
+                    o for o in rows
+                    if o.get("orderId") is not None
+                    and extract_id(o.get("orderId")) in target_order_ids
+                    and str(o.get("sampleKey") or "").startswith(("CRB-S-", "OCC-", "FIXTURE-SAMPLE-"))
                 ],
                 timeout=timeout,
                 resilient=(mode == "live-stream"),

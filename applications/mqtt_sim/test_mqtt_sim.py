@@ -279,12 +279,21 @@ class _MockBroker:
             self._broadcast_event("chess-room-booking/chessRoomBooking/bookingSample/created", {"id": rid, **payload})
         elif topic.endswith("/roomOccupancy/query"):
             with self._lock:
-                vals = list(self._occupancies)
-            receipt = {"status": "succeeded", "operation": "query", "entity": "/chessRoomBooking/roomOccupancy", "values": vals}
+                all_vals = list(self._occupancies)
+            pnum = max(1, int(payload.get("pageNum") or 1))
+            psize = max(1, int(payload.get("pageSize") or 100))
+            start = (pnum - 1) * psize
+            receipt = {"status": "succeeded", "operation": "query", "entity": "/chessRoomBooking/roomOccupancy", "values": all_vals[start:start + psize]}
         elif topic.endswith("/orderEvent/query"):
             with self._lock:
-                vals = list(self._order_events)
-            receipt = {"status": "succeeded", "operation": "query", "entity": "/chessRoomBooking/orderEvent", "values": vals}
+                all_vals = list(self._order_events)
+            op_id = payload.get("operationId")
+            if op_id:
+                all_vals = [e for e in all_vals if e.get("operationId") == op_id]
+            pnum = max(1, int(payload.get("pageNum") or 1))
+            psize = max(1, int(payload.get("pageSize") or 100))
+            start = (pnum - 1) * psize
+            receipt = {"status": "succeeded", "operation": "query", "entity": "/chessRoomBooking/orderEvent", "values": all_vals[start:start + psize]}
         elif topic.endswith("/roomOccupancy/create"):
             receipt = {"status": "rejected", "operation": "create", "entity": "/chessRoomBooking/roomOccupancy", "errorCode": 403, "error": "capability closed"}
         else:
@@ -602,6 +611,43 @@ class MQTTSimTests(unittest.TestCase):
                 self.assertTrue(client.is_connected)
                 res2 = client.request_model("device-management/deviceManagement/device/query", {"pageSize": 1})
                 self.assertEqual(res2["status"], "succeeded")
+        finally:
+            broker.stop()
+
+    def test_query_last_page_or_find_walks_pages_without_pagination_total(self):
+        broker = _MockBroker(use_ws=True).start()
+        try:
+            with broker._lock:
+                broker._occupancies = [
+                    {"id": 1000 + i, "orderId": {"id": 500 + i}, "sampleKey": f"CRB-S-ROW-{i}"}
+                    for i in range(5)
+                ]
+            mqtt_url = f"ws://127.0.0.1:{broker.port}/mqtt"
+            with tr.MQTTClient(
+                url=mqtt_url,
+                username="panel:page-unit",
+                password="ak_test_key",
+                client_id="page-unit",
+                protocol="5.0",
+                timeout=5.0,
+            ) as client:
+                client.subscribe(["replies/page-unit"], qos=1)
+                ledger = scenarios.LedgerWriter(None)
+                vals, matched, rec = scenarios._query_last_page_or_find(
+                    client,
+                    ledger,
+                    app="chess-room-booking",
+                    role="readback-page-test",
+                    topic="chess-room-booking/chessRoomBooking/roomOccupancy/query",
+                    match_fn=lambda rows: [r for r in rows if r["orderId"]["id"] == 504],
+                    timeout=5.0,
+                    page_size=2,
+                    resilient=True,
+                )
+                self.assertEqual(rec, 0)
+                self.assertEqual(len(matched), 1)
+                self.assertEqual(matched[0]["sampleKey"], "CRB-S-ROW-4")
+                self.assertEqual(len(vals), 1)
         finally:
             broker.stop()
 
