@@ -114,7 +114,10 @@ def _delivery_fixture_blocked(directory, reason, **extra):
 
 
 def _validate_delivery_state(state, fixture_config):
-    if state.get('daemonId') != fixture_config.get('daemonId') or state.get('containerId') != fixture_config.get('containerId'):
+    if fixture_config.get('mode') == 'remote-https':
+        if state.get('mode') != 'remote-https' or state.get('origin') != fixture_config.get('origin'):
+            return 'Original remote delivery fixture origin/mode does not match deliveryFixtureConfig; no automatic initialization or replay'
+    elif state.get('daemonId') != fixture_config.get('daemonId') or state.get('containerId') != fixture_config.get('containerId'):
         return 'Original delivery fixture identity does not match deliveryFixtureConfig; no automatic initialization or replay'
     if any(cmd.get('outcome') == 'unknown' for cmd in state.get('commands', [])):
         return 'Original delivery fixture has unresolved commands; inspect fixture-state.json without replay'
@@ -129,7 +132,10 @@ def _ready_manifest_error(private_root, fixture_config):
     if not manifest_file.is_file() or not members_file.is_file():
         return 'Delivery fixture reached members-ready but fixture-manifest.json or member-credentials.json is missing'
     manifest = json.loads(manifest_file.read_text())
-    if manifest.get('status') != 'published' or manifest.get('daemonId') != fixture_config.get('daemonId'):
+    if fixture_config.get('mode') == 'remote-https':
+        if manifest.get('status') != 'published' or manifest.get('mode') != 'remote-https' or manifest.get('origin') != fixture_config.get('origin'):
+            return 'Remote delivery fixture manifest does not match expected published status or origin'
+    elif manifest.get('status') != 'published' or manifest.get('daemonId') != fixture_config.get('daemonId'):
         return 'Delivery fixture manifest does not match expected published status or daemonId'
     return None
 
@@ -302,8 +308,8 @@ def main():
     for key in ('controlledUpstreamBind', 'controlledUpstreamAdvertise'):
         if key in config and (not isinstance(config[key], str) or not config[key].strip()):
             raise ValueError(f'{key} requires a non-empty endpoint string')
-    if execution_mode == 'remote-https' and (config.get('deliveryFixtureConfig') or config.get('runtimeSnapshotConfig')):
-        raise ValueError('remote-https mode does not support host-local deliveryFixtureConfig or runtimeSnapshotConfig')
+    if execution_mode == 'remote-https' and config.get('runtimeSnapshotConfig'):
+        raise ValueError('remote-https mode does not support host-local runtimeSnapshotConfig')
     if 'fileUploadMaxBytes' in config and (type(config['fileUploadMaxBytes']) is not int or not 1 <= config['fileUploadMaxBytes'] <= 1024 ** 3):
         raise ValueError('fileUploadMaxBytes requires the verified positive deployment content limit within the 1 GiB tool budget')
     if 'databaseFixtureMode' in config and (config['databaseFixtureMode'] not in ['bounded', 'isolated-tmpfs-only'] or config['databaseFixtureMode'] == 'isolated-tmpfs-only' and not config.get('deliveryFixtureConfig')):
@@ -312,6 +318,17 @@ def main():
         raise ValueError('runtimeSnapshotConfig requires a non-empty private file path')
     if 'deliveryFixtureConfig' in config and (not isinstance(config['deliveryFixtureConfig'], str) or not config['deliveryFixtureConfig'].strip()):
         raise ValueError('deliveryFixtureConfig requires a non-empty private file path')
+    include_delivery_fixture = False
+    if config.get('deliveryFixtureConfig'):
+        fixture_cfg_path = Path(config['deliveryFixtureConfig']).expanduser().resolve()
+        if execution_mode == 'remote-https':
+            try:
+                fixture_cfg = json.loads(fixture_cfg_path.read_text())
+            except (OSError, json.JSONDecodeError) as error:
+                raise ValueError(f'Unable to read deliveryFixtureConfig: {error}') from error
+            if fixture_cfg.get('mode') != 'remote-https':
+                raise ValueError('remote-https mode only supports deliveryFixtureConfig with mode "remote-https"')
+        include_delivery_fixture = True
     catalog_path = Path(config.get('catalog', ROOT / 'acceptance/platform-catalog.json')).expanduser().resolve()
     owner = load_owner(catalog_path)
     catalog = json.loads(catalog_path.read_text())
@@ -328,10 +345,12 @@ def main():
         excluded_breakdown = remote_profile.remote_exclusion_breakdown(
             args.suite,
             include_upstream=include_upstream,
+            include_delivery_fixture=include_delivery_fixture,
         )
         excluded_cases = remote_profile.excluded_for_remote(
             args.suite,
             include_upstream=include_upstream,
+            include_delivery_fixture=include_delivery_fixture,
         )
     command = ['node', str(ROOT / 'regression/standard.cjs'), '--catalog', str(catalog_path), '--suite', args.suite,
                '--execution-mode', execution_mode]

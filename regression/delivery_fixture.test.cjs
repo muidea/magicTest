@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const {
-  isIsolatedNestedDaemon, validateIsolation, validateLocalPlatform, validateFixtureConfig, requireIsolatedDaemon, fixtureManifest, dedicatedDeliveryOnly
+  getFixtureMode, isIsolatedNestedDaemon, validateIsolation, validateLocalPlatform, validateRemotePlatform, validateFixtureConfig, requireIsolatedDaemon, fixtureManifest, dedicatedDeliveryOnly
 } = require('./delivery_fixture.cjs');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -58,6 +58,39 @@ test('local-panel mode validates explicit host platform bounds and remains rejec
     fs.writeFileSync(cfgFile, JSON.stringify(localCfg));
     const h = { fs, deliveryFixtureConfig: cfgFile, Blocked: Error };
     assert.throws(() => requireIsolatedDaemon(h, 'DELIVERY-FIXTURE: nested required', () => JSON.stringify(localInfo)), /DELIVERY-FIXTURE: nested required/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+test('remote-https mode validates HTTPS origin and privateRoot without local docker/platformRoot and is rejected by requireIsolatedDaemon', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'magictest-remote-fixture-'));
+  try {
+    const priv = path.join(dir, 'private-fixture'), creds = path.join(dir, 'credentials.json');
+    fs.writeFileSync(creds, JSON.stringify({ origin: 'https://panel.local.vpc', account: 'platform-admin', password: 'secret' }));
+    const remoteCfg = {
+      mode: 'remote-https',
+      origin: 'https://panel.local.vpc',
+      targetAddress: '192.168.13.47',
+      credentialsFile: creds,
+      privateRoot: priv,
+    };
+    assert.equal(getFixtureMode(remoteCfg), 'remote-https');
+    assert.equal(isIsolatedNestedDaemon(remoteCfg), false);
+    validateRemotePlatform(remoteCfg);
+    validateFixtureConfig(remoteCfg, null);
+    const manifest = fixtureManifest({ application: {}, revision: {}, package: {} }, remoteCfg);
+    assert.equal(manifest.fixtureScope, 'remote https platform');
+    assert.equal(manifest.mode, 'remote-https');
+    assert.equal(manifest.origin, 'https://panel.local.vpc');
+    assert.equal('daemonId' in manifest, false);
+    assert.throws(() => validateRemotePlatform({ ...remoteCfg, origin: 'http://panel.local.vpc' }), /canonical HTTPS origin/);
+    assert.throws(() => validateRemotePlatform({ ...remoteCfg, targetAddress: '  ' }), /targetAddress/);
+    assert.throws(() => validateRemotePlatform({ ...remoteCfg, privateRoot: path.join(__dirname, 'priv') }), /outside repository/);
+    assert.throws(() => validateRemotePlatform({ ...remoteCfg, privateRoot: path.join(os.homedir(), 'codespace/priv') }), /outside repository/);
+    const cfgFile = path.join(dir, 'remote-fixture.json');
+    fs.writeFileSync(cfgFile, JSON.stringify(remoteCfg));
+    const h = { fs, deliveryFixtureConfig: cfgFile, Blocked: Error };
+    assert.throws(() => requireIsolatedDaemon(h, 'DELIVERY-FIXTURE: nested required', () => { throw Error('docker must not run'); }), /DELIVERY-FIXTURE: nested required/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

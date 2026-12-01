@@ -8,14 +8,20 @@ const digest = bytes => 'sha256:' + crypto.createHash('sha256').update(bytes).di
 async function fixture(h) {
   if (!h.deliveryFixtureConfig) throw new h.Blocked('DELIVERY-FIXTURE: dedicated isolated deployment and published public-owner fixture are required');
   const config = JSON.parse(h.fs.readFileSync(h.deliveryFixtureConfig));
-  validateFixtureConfig(config, JSON.parse(execFileSync('docker', ['info', '--format', '{{json .}}'], { encoding: 'utf8' })));
+  const isRemote = config.mode === 'remote-https';
+  const info = isRemote ? null : JSON.parse(execFileSync('docker', ['info', '--format', '{{json .}}'], { encoding: 'utf8' }));
+  validateFixtureConfig(config, info);
   const manifestPath = h.path.join(config.privateRoot, 'fixture-manifest.json'), bytes = h.fs.readFileSync(manifestPath), manifest = JSON.parse(bytes);
-  if (manifest.daemonId !== config.daemonId || manifest.status !== 'published' || h.admin.origin !== 'https://panel.local.vpc' ||
+  const identityMismatch = isRemote
+    ? (manifest.mode !== 'remote-https' || manifest.origin !== config.origin || h.admin.origin !== config.origin)
+    : (manifest.daemonId !== config.daemonId || h.admin.origin !== 'https://panel.local.vpc');
+  if (identityMismatch || manifest.status !== 'published' ||
       h.admin.identity.account !== 'platform-admin' || h.admin.identity.namespace !== 'panel') throw new h.Blocked('Exact isolated fixture daemon and original author are required');
   const revisionRoute = '/panel/application/definitions/' + manifest.application.id + '/revisions/' + manifest.revision.id;
   h.check('Independent published fixture revision exactly matches immutable input', same((await h.ok(h.admin, 'GET', revisionRoute)).value, manifest.revision));
   h.check('Independent fixture package exactly matches immutable input', same((await h.ok(h.admin, 'GET', '/panel/application/model-packages/' + manifest.package.id)).value, manifest.package));
-  h.observe({ kind: 'external-published-fixture', manifestDigest: digest(bytes), daemonId: config.daemonId,
+  h.observe({ kind: 'external-published-fixture', manifestDigest: digest(bytes),
+    ...(isRemote ? { mode: config.mode, origin: config.origin } : { daemonId: config.daemonId }),
     applicationId: manifest.application.id, revisionId: manifest.revision.id, packageId: manifest.package.id,
     disposition: 'Original published fixture retained privately in dedicated deployment; current-run commands must restore their own changes. Not a deletion proof.' });
   return manifest;

@@ -303,6 +303,46 @@ class ReportGatesTest(unittest.TestCase):
             self.assertEqual(preflight['status'], 'blocked')
             self.assertIn('publish failed', preflight['reason'])
 
+    def test_remote_delivery_fixture_validates_mode_and_origin_without_daemon_id(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            priv = root / 'remote-fixture-state'
+            priv.mkdir()
+            fixture_cfg = root / 'delivery-fixture-remote.json'
+            fixture_cfg.write_text(json.dumps({
+                'mode': 'remote-https',
+                'origin': 'https://panel.example.com',
+                'privateRoot': str(priv),
+            }))
+            (priv / 'fixture-state.json').write_text(json.dumps({
+                'mode': 'remote-https',
+                'origin': 'https://panel.example.com',
+                'stage': 'members-ready',
+                'commands': [],
+                'originalCasForms': [],
+            }))
+            (priv / 'fixture-manifest.json').write_text(json.dumps({
+                'status': 'published',
+                'mode': 'remote-https',
+                'origin': 'https://panel.example.com',
+            }))
+            (priv / 'member-credentials.json').write_text(json.dumps({'manager': {'account': 'rg-mgr'}}))
+            evidence_dir = root / 'evidence-ok'
+            evidence_dir.mkdir()
+            self.assertTrue(run_standard.ensure_delivery_fixture(fixture_cfg, evidence_dir))
+            preflight = json.loads((evidence_dir / 'delivery-fixture-preflight.json').read_text())
+            self.assertEqual(preflight['status'], 'ready')
+
+            (priv / 'fixture-manifest.json').write_text(json.dumps({
+                'status': 'published',
+                'mode': 'remote-https',
+                'origin': 'https://other.example.com',
+            }))
+            evidence_bad = root / 'evidence-bad'
+            evidence_bad.mkdir()
+            self.assertFalse(run_standard.ensure_delivery_fixture(fixture_cfg, evidence_bad))
+            self.assertEqual(json.loads((evidence_bad / 'preflight.json').read_text())['status'], 'blocked')
+
     def _prepare_runs_tree(self, root):
         acceptance_dir = root / 'acceptance'
         acceptance_dir.mkdir(parents=True, exist_ok=True)
@@ -499,6 +539,7 @@ class ReportGatesTest(unittest.TestCase):
             remote_profile.HOST_COUPLED_STANDARD_CASES,
             remote_profile.DELIVERY_FIXTURE_STANDARD_CASES,
             remote_profile.UPSTREAM_CALLBACK_STANDARD_CASES,
+            remote_profile.UPSTREAM_AND_DELIVERY_FIXTURE_STANDARD_CASES,
         ]
         abn_groups = [
             remote_profile.HOST_COUPLED_ABNORMAL_CASES,
@@ -530,7 +571,10 @@ class ReportGatesTest(unittest.TestCase):
             self.assertIn('F059-001', excluded)
             self.assertIn('F047-001', excluded)
             self.assertIn('F039-001', excluded)
+            self.assertIn('F040-002', excluded)
             self.assertIn('F006-001', excluded)
+            self.assertIn('F019-002', excluded)
+            self.assertNotIn('F021-001', excluded)
 
             config.write_text(json.dumps({
                 'executionMode': 'remote-https',
@@ -545,13 +589,61 @@ class ReportGatesTest(unittest.TestCase):
             excluded_with_up = command[command.index('--exclude') + 1].split(',')
             self.assertIn('F059-001', excluded_with_up)
             self.assertIn('F006-001', excluded_with_up)
-            self.assertNotIn('F039-001', excluded_with_up)
+            self.assertIn('F039-001', excluded_with_up)
+            self.assertNotIn('F040-002', excluded_with_up)
 
+            fixture_cfg = root / 'remote-fixture.json'
+            fixture_cfg.write_text(json.dumps({
+                'mode': 'remote-https',
+                'origin': 'https://panel.example.com',
+                'privateRoot': str(root / 'fixture-state'),
+            }))
+            config.write_text(json.dumps({
+                'executionMode': 'remote-https',
+                'targetAddress': '10.20.30.40',
+                'deliveryFixtureConfig': str(fixture_cfg),
+            }))
+            with mock.patch.object(sys, 'argv', ['run_standard.py', '--config', str(config), '--dry-run']), \
+                    mock.patch.object(run_standard.subprocess, 'run', return_value=mock.Mock(returncode=0)) as driver:
+                self.assertEqual(run_standard.main(), 0)
+            excluded_with_fixture = driver.call_args.args[0][driver.call_args.args[0].index('--exclude') + 1].split(',')
+            self.assertIn('F059-001', excluded_with_fixture)
+            self.assertIn('F040-002', excluded_with_fixture)
+            self.assertIn('F039-001', excluded_with_fixture)
+            self.assertNotIn('F006-001', excluded_with_fixture)
+            self.assertNotIn('F019-002', excluded_with_fixture)
+
+            config.write_text(json.dumps({
+                'executionMode': 'remote-https',
+                'targetAddress': '10.20.30.40',
+                'deliveryFixtureConfig': str(fixture_cfg),
+                'controlledUpstreamBind': '0.0.0.0:0',
+                'controlledUpstreamAdvertise': 'http://10.20.30.10',
+            }))
+            with mock.patch.object(sys, 'argv', ['run_standard.py', '--config', str(config), '--dry-run']), \
+                    mock.patch.object(run_standard.subprocess, 'run', return_value=mock.Mock(returncode=0)) as driver:
+                self.assertEqual(run_standard.main(), 0)
+            excluded_with_both = driver.call_args.args[0][driver.call_args.args[0].index('--exclude') + 1].split(',')
+            self.assertEqual(excluded_with_both, sorted(['F021-003', 'F022-001', 'F022-002', 'F023-001', 'F023-003', 'F024-001', 'F026-002', 'F030-001', 'F031-001', 'F033-002', 'F042-002', 'F047-001', 'F047-002', 'F059-001']))
+
+            fixture_cfg.write_text(json.dumps({'mode': 'local-panel', 'origin': 'https://panel.example.com'}))
+            with mock.patch.object(sys, 'argv', ['run_standard.py', '--config', str(config), '--dry-run']):
+                with self.assertRaisesRegex(ValueError, 'mode "remote-https"'):
+                    run_standard.main()
+
+            config.write_text(json.dumps({
+                'executionMode': 'remote-https',
+                'targetAddress': '10.20.30.40',
+                'controlledUpstreamBind': '0.0.0.0:0',
+                'controlledUpstreamAdvertise': 'http://10.20.30.10',
+            }))
             with mock.patch.object(sys, 'argv', ['run_standard.py', '--config', str(config), '--suite', 'abnormal', '--dry-run']), \
                     mock.patch.object(run_standard.subprocess, 'run', return_value=mock.Mock(returncode=0)) as driver:
                 self.assertEqual(run_standard.main(), 0)
             abn_excluded = driver.call_args.args[0][driver.call_args.args[0].index('--exclude') + 1].split(',')
             self.assertIn('F010-005', abn_excluded)
+            self.assertIn('F070-003', abn_excluded)
+            self.assertNotIn('F058-002', abn_excluded)
             self.assertNotIn('F049-003', abn_excluded)
 
     def test_remote_https_live_uses_remote_health_and_separates_remote_scope_complete(self):

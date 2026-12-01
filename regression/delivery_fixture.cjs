@@ -12,9 +12,15 @@ const { withOriginalCasForms } = require('./cas_form_transport.cjs');
 const { createResource } = require('./resource_lifecycle.cjs');
 const { sanitize } = require('./evidence_sanitizer.cjs');
 const { PORTAL_BASIC_KEYS } = require('./platform_profiles.cjs');
+const { baseDomainFromOrigin, browserHostResolverArgs } = require('./remote_target.cjs');
 
+function getFixtureMode(config) {
+  if (config?.mode === 'remote-https') return 'remote-https';
+  if (config?.mode === 'local-panel') return 'local-panel';
+  return 'isolated-daemon';
+}
 function isIsolatedNestedDaemon(config) {
-  return config?.mode !== 'local-panel';
+  return getFixtureMode(config) === 'isolated-daemon';
 }
 function validateIsolation(config, info, hostname = os.hostname()) {
   const root = config.platformRoot, data = config.dockerDataRoot;
@@ -25,13 +31,23 @@ function validateIsolation(config, info, hostname = os.hostname()) {
     throw Error('Dedicated nested daemon and original owned root are required');
   }
 }
-function validateLocalPlatform(config, info) {
-  if (config?.mode !== 'local-panel') throw Error('Expected explicit local-panel fixture mode');
+function validateCommonFixtureFields(config, label, forbiddenRoots, rootDescription) {
   let parsedOrigin;
   try { parsedOrigin = new URL(config.origin); } catch {}
   if (!parsedOrigin || parsedOrigin.protocol !== 'https:' || config.origin !== parsedOrigin.origin) {
-    throw Error('Local platform fixture requires canonical HTTPS origin');
+    throw Error(`${label} requires canonical HTTPS origin`);
   }
+  if (!config.credentialsFile || path.resolve(config.credentialsFile) !== config.credentialsFile || !fs.existsSync(config.credentialsFile)) {
+    throw Error(`${label} requires existing credentialsFile`);
+  }
+  const privateRoot = config.privateRoot;
+  if (!privateRoot || path.resolve(privateRoot) !== privateRoot ||
+      forbiddenRoots.some(dir => privateRoot === dir || privateRoot.startsWith(dir + '/'))) {
+    throw Error(`${label} requires independent privateRoot outside ${rootDescription}`);
+  }
+}
+function validateLocalPlatform(config, info) {
+  if (config?.mode !== 'local-panel') throw Error('Expected explicit local-panel fixture mode');
   const root = config.platformRoot;
   if (!root || path.resolve(root) !== root || !fs.existsSync(path.join(root, 'services/.env'))) {
     throw Error('Local platform fixture requires existing platformRoot');
@@ -39,19 +55,32 @@ function validateLocalPlatform(config, info) {
   if (!info?.ID || config.daemonId !== info.ID) {
     throw Error('Local platform fixture daemonId must match current Docker daemon');
   }
-  if (!config.credentialsFile || path.resolve(config.credentialsFile) !== config.credentialsFile || !fs.existsSync(config.credentialsFile)) {
-    throw Error('Local platform fixture requires existing credentialsFile');
-  }
-  const privateRoot = config.privateRoot;
   const home = os.homedir();
-  const forbidden = [root, path.join(home, 'codespace'), path.join(home, 'dataspace')];
-  if (!privateRoot || path.resolve(privateRoot) !== privateRoot ||
-      forbidden.some(dir => privateRoot === dir || privateRoot.startsWith(dir + '/'))) {
-    throw Error('Local platform fixture requires independent privateRoot outside platformRoot, codespace and dataspace');
+  validateCommonFixtureFields(
+    config,
+    'Local platform fixture',
+    [root, path.join(home, 'codespace'), path.join(home, 'dataspace')],
+    'platformRoot, codespace and dataspace',
+  );
+}
+function validateRemotePlatform(config) {
+  if (config?.mode !== 'remote-https') throw Error('Expected explicit remote-https fixture mode');
+  if ('targetAddress' in config && config.targetAddress !== undefined &&
+      (typeof config.targetAddress !== 'string' || !config.targetAddress.trim())) {
+    throw Error('Remote platform fixture targetAddress requires a non-empty host or IP string');
   }
+  const home = os.homedir();
+  validateCommonFixtureFields(
+    config,
+    'Remote platform fixture',
+    [path.resolve(__dirname, '..'), path.join(home, 'codespace'), path.join(home, 'dataspace')],
+    'repository, codespace and dataspace',
+  );
 }
 function validateFixtureConfig(config, info, hostname = os.hostname()) {
-  if (!isIsolatedNestedDaemon(config)) return validateLocalPlatform(config, info);
+  const mode = getFixtureMode(config);
+  if (mode === 'remote-https') return validateRemotePlatform(config);
+  if (mode === 'local-panel') return validateLocalPlatform(config, info);
   return validateIsolation(config, info, hostname);
 }
 function requireIsolatedDaemon(h, reason = 'DELIVERY-FIXTURE: dedicated nested daemon isolation is required', run = execFileSync) {
@@ -79,8 +108,13 @@ function persistFile(file, value) {
   try { fs.fsyncSync(directory); } finally { fs.closeSync(directory); }
 }
 function fixtureManifest(state, config) {
-  return { status: 'published', fixtureScope: isIsolatedNestedDaemon(config) ? 'dedicated isolated daemon' : 'local host platform',
-    ...(isIsolatedNestedDaemon(config) ? {} : { mode: config.mode }), daemonId: config.daemonId,
+  const mode = getFixtureMode(config);
+  const fixtureScope = mode === 'isolated-daemon' ? 'dedicated isolated daemon'
+    : mode === 'remote-https' ? 'remote https platform' : 'local host platform';
+  const identity = mode === 'remote-https'
+    ? { mode: config.mode, origin: config.origin }
+    : { ...(mode === 'local-panel' ? { mode: config.mode } : {}), daemonId: config.daemonId };
+  return { status: 'published', fixtureScope, ...identity,
     application: state.application, revision: state.revision, package: state.package,
     installations: state.installations || [], deploymentRequests: state.deploymentRequests || [],
     members: Object.fromEntries(Object.entries(state.members || {}).map(([key, value]) => [key, { account: value.account, id: value.id, namespace: 'panel', access: value.access }])),
@@ -91,17 +125,24 @@ async function main() {
   if (!configFile || !['bootstrap', 'resume-bootstrap', 'publish', 'install', 'resume-install', 'members', 'cleanup-local'].includes(action)) throw Error('Expected private config and bootstrap, resume-bootstrap, publish, install, resume-install, members or cleanup-local');
   const bootstrap = ['bootstrap', 'resume-bootstrap'].includes(action);
   const config = JSON.parse(fs.readFileSync(configFile));
-  const isolated = isIsolatedNestedDaemon(config);
-  validateFixtureConfig(config, JSON.parse(execFileSync('docker', ['info', '--format', '{{json .}}'], { encoding: 'utf8' })));
+  const mode = getFixtureMode(config), isolated = mode === 'isolated-daemon';
+  const info = mode === 'remote-https' ? null : JSON.parse(execFileSync('docker', ['info', '--format', '{{json .}}'], { encoding: 'utf8' }));
+  validateFixtureConfig(config, info);
   const root = path.resolve(__dirname, '..'), privateRoot = config.privateRoot;
   if (isolated && (!privateRoot?.startsWith(path.dirname(config.platformRoot) + '/') ||
       privateRoot === config.platformRoot || privateRoot.startsWith(config.platformRoot + '/'))) throw Error('Independent owned private fixture directory required');
   fs.mkdirSync(privateRoot, { recursive: true, mode: 0o700 });
   const file = path.join(privateRoot, 'fixture-state.json');
+  const identityFields = mode === 'remote-https'
+    ? { mode: config.mode, origin: config.origin }
+    : { daemonId: config.daemonId, containerId: config.containerId };
   const state = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file)) : {
     prefix: 'rg' + crypto.randomBytes(4).toString('hex'), commands: [], resources: [], originalCasForms: [],
-    daemonId: config.daemonId, containerId: config.containerId, stage: 'new', assertions: [], observations: [] };
-  if (state.daemonId !== config.daemonId || state.containerId !== config.containerId ||
+    ...identityFields, stage: 'new', assertions: [], observations: [] };
+  const identityMismatch = mode === 'remote-https'
+    ? (state.mode !== config.mode || state.origin !== config.origin)
+    : (state.daemonId !== config.daemonId || state.containerId !== config.containerId);
+  if (identityMismatch ||
       state.commands.some(c => c.outcome === 'unknown') || state.originalCasForms.some(c => ['sending', 'unknown', 'response-not-delivered'].includes(c.phase))) throw Error('Original fixture identity or command remains unresolved; no replay');
   const persist = () => persistFile(file, state); persist();
   if (action === 'resume-bootstrap' && !resumeBootstrapAllowed(state)) throw Error('Bootstrap resume requires exact original pre-command state; no CAS form or password-change replay');
@@ -109,12 +150,16 @@ async function main() {
     state.assertions.push({ message, passed: !!condition, details: sanitize(details) }); persist();
     if (!condition) throw Error(message);
   };
+  const origin = config.origin || 'https://panel.local.vpc';
+  if (config.targetAddress) {
+    process.env.MAGICTEST_TARGET_ADDRESS = String(config.targetAddress).trim();
+    process.env.MAGICTEST_BASE_DOMAIN = baseDomainFromOrigin(origin);
+  }
   const { chromium } = require('./playwright.cjs');
   const browser = await chromium.launch({ executablePath: config.chrome || (fs.existsSync('/usr/bin/chromium-browser') ? '/usr/bin/chromium-browser' : chromium.executablePath()), headless: true,
-    args: ['--no-sandbox', '--disable-dev-shm-usage', '--no-proxy-server', '--host-resolver-rules=MAP *.local.vpc 127.0.0.1'] });
+    args: ['--no-sandbox', '--disable-dev-shm-usage', '--no-proxy-server', ...browserHostResolverArgs(origin, config.targetAddress)] });
   try {
     const context = await browser.newContext({ ignoreHTTPSErrors: true });
-    const origin = config.origin || 'https://panel.local.vpc';
     const localCreds = isolated ? null : JSON.parse(fs.readFileSync(config.credentialsFile));
     if (localCreds && (localCreds.origin !== origin || !localCreds.account || !localCreds.password)) {
       throw Error('Local platform credentialsFile must match fixture origin and include account and password');
@@ -257,6 +302,7 @@ async function main() {
       check('Installation uses exact original immutable package', same(pkg, state.package));
       let storage = (await ok(actor, 'GET', '/panel/application/installations/storage-options/')).value;
       if (!storage.allocation?.available) {
+        if (mode === 'remote-https') check('Remote platform exposes available automatic storage', false, storage);
         const instances = await h.directory('/panel/operations/database-instances/');
         const existingFoundation = instances.some(v => v.address === 'postgres:5432');
         if (isolated) check('Fresh isolated foundation endpoint is not already registered', !existingFoundation);
@@ -345,4 +391,4 @@ async function main() {
   } finally { await browser.close(); }
 }
 if (require.main === module) main().catch(error => { console.error(JSON.stringify({ status: 'blocked', error: error.name, detail: 'Private exact fixture journal retained; no automatic mutation replay' })); process.exitCode = 2; });
-module.exports = { isIsolatedNestedDaemon, validateIsolation, validateLocalPlatform, validateFixtureConfig, requireIsolatedDaemon, fixtureManifest, dedicatedDeliveryOnly, resumeBootstrapAllowed };
+module.exports = { getFixtureMode, isIsolatedNestedDaemon, validateIsolation, validateLocalPlatform, validateRemotePlatform, validateFixtureConfig, requireIsolatedDaemon, fixtureManifest, dedicatedDeliveryOnly, resumeBootstrapAllowed };
