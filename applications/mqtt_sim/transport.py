@@ -513,6 +513,11 @@ class MQTTClient:
         self._events: deque[MQTTMessage] = deque()
         self._event_cv = threading.Condition(self._event_lock)
         self._fatal_error: Exception | None = None
+        self._subscriptions: list[tuple[list[str], int]] = []
+
+    @property
+    def is_connected(self) -> bool:
+        return self._transport is not None and not self._closed and self._fatal_error is None
 
     def _alloc_pid(self) -> int:
         with self._id_lock:
@@ -722,9 +727,11 @@ class MQTTClient:
                 self._events.append(msg)
                 self._event_cv.notify_all()
 
-    def subscribe(self, topics: list[str], *, qos: int = 1) -> list[int]:
+    def subscribe(self, topics: list[str], *, qos: int = 1, _record: bool = True) -> list[int]:
         if self._transport is None or self._closed:
             raise MQTTError("MQTT client is not connected")
+        if self._fatal_error is not None:
+            raise MQTTError(f"MQTT connection lost before subscribe: {self._fatal_error}")
         pid = self._alloc_pid()
         ev = threading.Event()
         slot: list[list[int] | None] = [None]
@@ -740,6 +747,10 @@ class MQTTClient:
         codes = slot[0] or []
         if len(codes) != len(topics) or any(code >= 0x80 for code in codes):
             raise MQTTError(f"SUBSCRIBE rejected for {topics}: reason_codes={codes}")
+        if _record:
+            entry = (list(topics), qos)
+            if entry not in self._subscriptions:
+                self._subscriptions.append(entry)
         return codes
 
     def publish(
@@ -754,6 +765,8 @@ class MQTTClient:
     ) -> None:
         if self._transport is None or self._closed:
             raise MQTTError("MQTT client is not connected")
+        if self._fatal_error is not None:
+            raise MQTTError(f"MQTT connection lost before publish to {topic}: {self._fatal_error}")
         pid = self._alloc_pid() if qos > 0 else 0
         ev: threading.Event | None = None
         slot: list[int | None] | None = None
@@ -772,7 +785,13 @@ class MQTTClient:
             correlation_data=correlation_data,
             content_type=content_type,
         )
-        self._transport.send_bytes(pkt)
+        try:
+            self._transport.send_bytes(pkt)
+        except OSError as exc:
+            if ev is not None:
+                with self._pending_lock:
+                    self._pending_puback.pop(pid, None)
+            raise MQTTError(f"MQTT publish failed for topic={topic}: {exc}") from exc
         if ev is not None and slot is not None:
             if not ev.wait(self.timeout):
                 with self._pending_lock:
@@ -793,6 +812,8 @@ class MQTTClient:
         timeout: float | None = None,
     ) -> dict[str, Any]:
         """Publish JSON model command (QoS 1) and wait for Gateway's ReplyReceipt on replies/<clientId>."""
+        if self._fatal_error is not None:
+            raise MQTTError(f"MQTT connection lost before request to {topic}: {self._fatal_error}")
         wait_s = self.timeout if timeout is None else timeout
         corr = correlation_data
         if self.protocol == "5.0" and corr is None:
@@ -869,6 +890,25 @@ class MQTTClient:
         else:
             model_segs = segs[1:-1]
         return "/" + "/".join(model_segs)
+
+    def reconnect(self) -> None:
+        """Close the current connection and re-establish session + saved subscriptions."""
+        saved_subs = list(self._subscriptions)
+        self.close()
+        self._fatal_error = None
+        self._closed = False
+        self._reader = None
+        self._pinger = None
+        with self._pending_lock:
+            self._pending_puback.clear()
+            self._pending_suback.clear()
+        with self._reply_lock:
+            self._replies.clear()
+        with self._event_lock:
+            self._events.clear()
+        self.connect()
+        for topics, qos in saved_subs:
+            self.subscribe(topics, qos=qos, _record=False)
 
     def close(self) -> None:
         self._closed = True

@@ -50,12 +50,7 @@ class _MockBroker:
         self._thread.start()
         return self
 
-    def stop(self) -> None:
-        self._stop.set()
-        try:
-            self.sock.close()
-        except OSError:
-            pass
+    def disconnect_all_clients(self) -> None:
         with self._lock:
             conns = list(self._conns)
         for conn in conns:
@@ -67,6 +62,14 @@ class _MockBroker:
                 conn.close()
             except OSError:
                 pass
+
+    def stop(self) -> None:
+        self._stop.set()
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+        self.disconnect_all_clients()
         self._thread.join(timeout=2.0)
 
     def _accept_loop(self) -> None:
@@ -565,6 +568,40 @@ class MQTTSimTests(unittest.TestCase):
                 self.assertEqual(summary["durationSeconds"], 0.8)
                 self.assertGreaterEqual(summary["apps"]["device-management"]["telemetryCreated"], 2)
                 self.assertGreaterEqual(summary["apps"]["chess-room-booking"]["bookingSamplesCreated"], 2)
+        finally:
+            broker.stop()
+
+    def test_disconnect_fails_fast_and_reconnect_restores_subscriptions(self):
+        broker = _MockBroker(use_ws=True).start()
+        try:
+            mqtt_url = f"ws://127.0.0.1:{broker.port}/mqtt"
+            with tr.MQTTClient(
+                url=mqtt_url,
+                username="panel:reconn-unit",
+                password="ak_test_key",
+                client_id="reconn-unit",
+                protocol="5.0",
+                timeout=5.0,
+            ) as client:
+                client.subscribe(["replies/reconn-unit"], qos=1)
+                res1 = client.request_model("device-management/deviceManagement/device/query", {"pageSize": 1})
+                self.assertEqual(res1["status"], "succeeded")
+
+                broker.disconnect_all_clients()
+                deadline = tr.time.monotonic() + 2.0
+                while tr.time.monotonic() < deadline and client.is_connected:
+                    tr.time.sleep(0.02)
+                self.assertFalse(client.is_connected)
+
+                t0 = tr.time.monotonic()
+                with self.assertRaisesRegex(tr.MQTTError, "connection lost"):
+                    client.publish("device-management/deviceManagement/telemetry/create", b"{}", qos=1)
+                self.assertLess(tr.time.monotonic() - t0, 1.0)
+
+                client.reconnect()
+                self.assertTrue(client.is_connected)
+                res2 = client.request_model("device-management/deviceManagement/device/query", {"pageSize": 1})
+                self.assertEqual(res2["status"], "succeeded")
         finally:
             broker.stop()
 

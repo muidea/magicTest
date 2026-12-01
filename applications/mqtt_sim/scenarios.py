@@ -270,17 +270,32 @@ def _query_last_page_or_find(
     match_fn: Callable[[list[dict[str, Any]]], list[dict[str, Any]]],
     timeout: float,
     page_size: int = 100,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    resilient: bool = False,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
     """Query page 1 and fall back to trailing pages when accumulated rows exceed page_size."""
-    resp = _call_and_record(
-        client, ledger, app=app, role=role,
-        topic=topic, payload={"pageNum": 1, "pageSize": page_size},
-        expected_statuses=("succeeded",), timeout=timeout,
-    )
+    reconnects = 0
+
+    def _query_page(page_num: int) -> dict[str, Any]:
+        nonlocal reconnects
+        if resilient:
+            resp_i, rec = _call_and_record_resilient(
+                client, ledger, app=app, role=role,
+                topic=topic, payload={"pageNum": page_num, "pageSize": page_size},
+                expected_statuses=("succeeded",), timeout=timeout,
+            )
+            reconnects += rec
+            return resp_i
+        return _call_and_record(
+            client, ledger, app=app, role=role,
+            topic=topic, payload={"pageNum": page_num, "pageSize": page_size},
+            expected_statuses=("succeeded",), timeout=timeout,
+        )
+
+    resp = _query_page(1)
     vals = resp.get("values") or []
     matched = match_fn(vals)
     if matched:
-        return vals, matched
+        return vals, matched, reconnects
     total = int((resp.get("pagination") or {}).get("total") or len(vals))
     total_pages = max(1, math.ceil(total / page_size))
     seen_pages = {1}
@@ -288,16 +303,12 @@ def _query_last_page_or_find(
         if page < 2 or page in seen_pages:
             continue
         seen_pages.add(page)
-        resp_p = _call_and_record(
-            client, ledger, app=app, role=role,
-            topic=topic, payload={"pageNum": page, "pageSize": page_size},
-            expected_statuses=("succeeded",), timeout=timeout,
-        )
+        resp_p = _query_page(page)
         p_vals = resp_p.get("values") or []
         matched = match_fn(p_vals)
         if matched:
-            return p_vals, matched
-    return vals, []
+            return p_vals, matched, reconnects
+    return vals, [], reconnects
 
 
 def _open_client(
@@ -377,6 +388,50 @@ def _call_and_record(
     return receipt
 
 
+def _ensure_connected(client: MQTTClient) -> bool:
+    """Reconnect if the broker closed an expired or dropped session."""
+    if not client.is_connected:
+        client.reconnect()
+        return True
+    return False
+
+
+def _call_and_record_resilient(
+    client: MQTTClient,
+    ledger: LedgerWriter,
+    *,
+    app: str,
+    role: str,
+    topic: str,
+    payload: dict[str, Any],
+    expected_statuses: tuple[str, ...],
+    correlation_data: bytes | None = None,
+    response_topic: str | None = None,
+    timeout: float | None = None,
+) -> tuple[dict[str, Any], int]:
+    """Execute request_model in live-stream mode, auto-reconnecting on expired MQTT sessions."""
+    reconnects = 1 if _ensure_connected(client) else 0
+    corr = correlation_data
+    if client.protocol == "5.0" and corr is None:
+        corr = secrets.token_hex(8).encode("ascii")
+    try:
+        receipt = _call_and_record(
+            client, ledger, app=app, role=role, topic=topic, payload=payload,
+            expected_statuses=expected_statuses, correlation_data=corr,
+            response_topic=response_topic, timeout=timeout,
+        )
+        return receipt, reconnects
+    except MQTTError:
+        client.reconnect()
+        reconnects += 1
+        receipt = _call_and_record(
+            client, ledger, app=app, role=role, topic=topic, payload=payload,
+            expected_statuses=expected_statuses, correlation_data=corr,
+            response_topic=response_topic, timeout=timeout,
+        )
+        return receipt, reconnects
+
+
 def _run_device_management(
     *,
     mode: str,
@@ -406,6 +461,7 @@ def _run_device_management(
     idempotent_replays = 0
     negative_probes_passed = 0
     derived_alarms_observed = 0
+    reconnects = 0
 
     with _open_client(
         mqtt_url=mqtt_url,
@@ -609,19 +665,22 @@ def _run_device_management(
             prev_dt: datetime | None = None
             idx = 0
             while True:
+                if _ensure_connected(observer):
+                    reconnects += 1
                 sample_dt = _monotonic_utc_now(prev_dt)
                 prev_dt = sample_dt
                 is_spike = spike_every > 0 and ((idx + 1) % spike_every == 0)
                 temp = round(95.0 + rng.uniform(0.0, 4.0), 2) if is_spike else round(48.0 + 10.0 * math.sin(idx * 0.25) + rng.uniform(-1.5, 1.5), 2)
                 vib = round(8.5 + rng.uniform(0.0, 1.5), 2) if is_spike else round(1.5 + rng.uniform(0.0, 1.0), 2)
                 load = round(92.0 + rng.uniform(0.0, 5.0), 2) if is_spike else round(45.0 + rng.uniform(-5.0, 10.0), 2)
-                res = _call_and_record(
+                res, rec = _call_and_record_resilient(
                     gw, ledger, app="device-management", role=f"stream-cycle-{idx+1}",
                     topic=f"{base}/telemetry/create",
                     payload={"device": {"id": device_id}, "sampledAt": utc_iso(sample_dt), "temperature": temp, "vibration": vib, "loadPercent": load},
                     expected_statuses=("accepted",) if is_spike else ("succeeded", "accepted"),
                     timeout=timeout,
                 )
+                reconnects += rec
                 created_telemetry += 1
                 if observer.wait_event(
                     lambda m, rid=str(res.get("id")): m.topic == f"{base}/telemetry/created" and str(m.json().get("id")) == rid,
@@ -638,12 +697,14 @@ def _run_device_management(
                     break
                 idx += 1
 
-            _, matching = _query_last_page_or_find(
+            _, matching, rec = _query_last_page_or_find(
                 gw, ledger, app="device-management", role="readback-alarm",
                 topic=f"{base}/alarm/query",
                 match_fn=lambda rows: [a for a in rows if extract_id(a.get("device")) == device_id],
                 timeout=timeout,
+                resilient=True,
             )
+            reconnects += rec
             derived_alarms_observed = len(matching)
 
     return {
@@ -655,6 +716,7 @@ def _run_device_management(
         "idempotentReplaysVerified": idempotent_replays,
         "negativeProbesPassed": negative_probes_passed,
         "derivedAlarmsObserved": derived_alarms_observed,
+        "reconnects": reconnects,
     }
 
 
@@ -761,6 +823,7 @@ def _run_vmi(
     events_observed = 0
     negative_probes_passed = 0
     alerts_observed = 0
+    reconnects = 0
 
     with _open_client(
         mqtt_url=mqtt_url,
@@ -841,6 +904,8 @@ def _run_vmi(
         prev_dt: datetime | None = None
         idx = 0
         while True:
+            if mode == "live-stream" and _ensure_connected(inv_observer):
+                reconnects += 1
             cycle_dt = _monotonic_utc_now(prev_dt) if mode == "live-stream" else (now + timedelta(seconds=idx * 2 + 1))
             prev_dt = cycle_dt
             stamp = utc_iso(cycle_dt)
@@ -861,11 +926,19 @@ def _run_vmi(
                 }
                 if stockin_id is not None:
                     gi_norm["stockinId"] = {"id": stockin_id}
-                r_norm = _call_and_record(
-                    inv_cli, ledger, app="vmi", role="pda-normal-scan",
-                    topic=f"{base}/goodsInfo/create", payload=gi_norm,
-                    expected_statuses=("succeeded", "accepted"), timeout=timeout,
-                )
+                if mode == "live-stream":
+                    r_norm, rec = _call_and_record_resilient(
+                        inv_cli, ledger, app="vmi", role="pda-normal-scan",
+                        topic=f"{base}/goodsInfo/create", payload=gi_norm,
+                        expected_statuses=("succeeded", "accepted"), timeout=timeout,
+                    )
+                    reconnects += rec
+                else:
+                    r_norm = _call_and_record(
+                        inv_cli, ledger, app="vmi", role="pda-normal-scan",
+                        topic=f"{base}/goodsInfo/create", payload=gi_norm,
+                        expected_statuses=("succeeded", "accepted"), timeout=timeout,
+                    )
                 goods_info_created += 1
                 if inv_observer.wait_event(
                     lambda m, rid=str(r_norm.get("id")): m.topic == f"{base}/goodsInfo/created" and str(m.json().get("id")) == rid,
@@ -890,11 +963,19 @@ def _run_vmi(
                 }
                 if stockin_id is not None:
                     gi_spike["stockinId"] = {"id": stockin_id}
-                r_spike = _call_and_record(
-                    inv_cli, ledger, app="vmi", role="pda-spike-scan",
-                    topic=f"{base}/goodsInfo/create", payload=gi_spike,
-                    expected_statuses=("accepted",), timeout=timeout,
-                )
+                if mode == "live-stream":
+                    r_spike, rec = _call_and_record_resilient(
+                        inv_cli, ledger, app="vmi", role="pda-spike-scan",
+                        topic=f"{base}/goodsInfo/create", payload=gi_spike,
+                        expected_statuses=("accepted",), timeout=timeout,
+                    )
+                    reconnects += rec
+                else:
+                    r_spike = _call_and_record(
+                        inv_cli, ledger, app="vmi", role="pda-spike-scan",
+                        topic=f"{base}/goodsInfo/create", payload=gi_spike,
+                        expected_statuses=("accepted",), timeout=timeout,
+                    )
                 require_cond(int(r_spike.get("effectCount") or 0) >= 1, f"expected VMI goodsInfo alert effectCount >= 1, got {r_spike}")
                 goods_info_created += 1
                 ev_spike = inv_observer.wait_event(
@@ -920,11 +1001,19 @@ def _run_vmi(
                     "updatedAt": stamp,
                     "updatedBy": "vmi:mqtt-pos",
                 }
-                r_item = _call_and_record(
-                    ord_cli, ledger, app="vmi", role="pos-item-create",
-                    topic=f"{base}/goodsItem/create", payload=item_payload,
-                    expected_statuses=("accepted",), timeout=timeout,
-                )
+                if mode == "live-stream":
+                    r_item, rec = _call_and_record_resilient(
+                        ord_cli, ledger, app="vmi", role="pos-item-create",
+                        topic=f"{base}/goodsItem/create", payload=item_payload,
+                        expected_statuses=("accepted",), timeout=timeout,
+                    )
+                    reconnects += rec
+                else:
+                    r_item = _call_and_record(
+                        ord_cli, ledger, app="vmi", role="pos-item-create",
+                        topic=f"{base}/goodsItem/create", payload=item_payload,
+                        expected_statuses=("accepted",), timeout=timeout,
+                    )
                 require_cond(int(r_item.get("effectCount") or 0) >= 1, f"expected VMI goodsItem alert effectCount >= 1, got {r_item}")
                 goods_item_created += 1
                 ev_item = ord_cli.wait_event(
@@ -959,11 +1048,20 @@ def _run_vmi(
 
         deadline = time.monotonic() + min(timeout, 12.0)
         while True:
-            alerts = _call_and_record(
-                inv_cli, ledger, app="vmi", role="readback-inventoryAlert",
-                topic=f"{base}/inventoryAlert/query", payload={"pageSize": 100},
-                expected_statuses=("succeeded",), timeout=timeout,
-            ).get("values") or []
+            if mode == "live-stream":
+                alert_resp, rec = _call_and_record_resilient(
+                    inv_cli, ledger, app="vmi", role="readback-inventoryAlert",
+                    topic=f"{base}/inventoryAlert/query", payload={"pageSize": 100},
+                    expected_statuses=("succeeded",), timeout=timeout,
+                )
+                reconnects += rec
+            else:
+                alert_resp = _call_and_record(
+                    inv_cli, ledger, app="vmi", role="readback-inventoryAlert",
+                    topic=f"{base}/inventoryAlert/query", payload={"pageSize": 100},
+                    expected_statuses=("succeeded",), timeout=timeout,
+                )
+            alerts = alert_resp.get("values") or []
             if alerts or mode != "replay":
                 alerts_observed = len(alerts)
                 break
@@ -981,6 +1079,7 @@ def _run_vmi(
         "outboundEventsObserved": events_observed,
         "negativeProbesPassed": negative_probes_passed,
         "derivedAlertsObserved": alerts_observed,
+        "reconnects": reconnects,
     }
 
 
@@ -1064,6 +1163,7 @@ def _run_chess_room_booking(
     negative_probes_passed = 0
     derived_occupancies = 0
     derived_events = 0
+    reconnects = 0
 
     with _open_client(
         mqtt_url=mqtt_url,
@@ -1104,6 +1204,8 @@ def _run_chess_room_booking(
         base_start = datetime.now(timezone.utc) + timedelta(hours=24)
         idx = 0
         while True:
+            if mode == "live-stream" and _ensure_connected(observer):
+                reconnects += 1
             tpl = orders[idx % len(orders)]
             merchant_id = extract_id(tpl["merchantId"])
             store_id = extract_id(tpl["storeId"])
@@ -1129,11 +1231,19 @@ def _run_chess_room_booking(
                 "updatedAt": stamp,
                 "updatedBy": "crb:mqtt-kiosk",
             }
-            order_res = _call_and_record(
-                kiosk, ledger, app="chess-room-booking", role=f"bookingOrder-create-{idx+1}",
-                topic=f"{base}/bookingOrder/create", payload=order_payload,
-                expected_statuses=("succeeded", "accepted"), timeout=timeout,
-            )
+            if mode == "live-stream":
+                order_res, rec = _call_and_record_resilient(
+                    kiosk, ledger, app="chess-room-booking", role=f"bookingOrder-create-{idx+1}",
+                    topic=f"{base}/bookingOrder/create", payload=order_payload,
+                    expected_statuses=("succeeded", "accepted"), timeout=timeout,
+                )
+                reconnects += rec
+            else:
+                order_res = _call_and_record(
+                    kiosk, ledger, app="chess-room-booking", role=f"bookingOrder-create-{idx+1}",
+                    topic=f"{base}/bookingOrder/create", payload=order_payload,
+                    expected_statuses=("succeeded", "accepted"), timeout=timeout,
+                )
             created_order_id = extract_id(order_res.get("id"))
             orders_created += 1
             last_order_id = created_order_id
@@ -1150,11 +1260,19 @@ def _run_chess_room_booking(
             sample_key = f"FIXTURE-SAMPLE-MQTT{safe_run}-C{idx+1}"
             last_sample_key = sample_key
             payload = _build_booking_sample_from_order(order_row, sample_key, stamp)
-            res = _call_and_record(
-                kiosk, ledger, app="chess-room-booking", role=f"bookingSample-create-{idx+1}",
-                topic=f"{base}/bookingSample/create", payload=payload,
-                expected_statuses=("accepted",), timeout=timeout,
-            )
+            if mode == "live-stream":
+                res, rec = _call_and_record_resilient(
+                    kiosk, ledger, app="chess-room-booking", role=f"bookingSample-create-{idx+1}",
+                    topic=f"{base}/bookingSample/create", payload=payload,
+                    expected_statuses=("accepted",), timeout=timeout,
+                )
+                reconnects += rec
+            else:
+                res = _call_and_record(
+                    kiosk, ledger, app="chess-room-booking", role=f"bookingSample-create-{idx+1}",
+                    topic=f"{base}/bookingSample/create", payload=payload,
+                    expected_statuses=("accepted",), timeout=timeout,
+                )
             require_cond(int(res.get("effectCount") or 0) == 2, f"expected bookingSample dual CreateEffect count=2, got {res}")
             samples_created += 1
             ev = observer.wait_event(
@@ -1189,7 +1307,7 @@ def _run_chess_room_booking(
         # Independent readback of dual derived targets via MQTT query
         deadline = time.monotonic() + min(timeout, 12.0)
         while True:
-            occs, occ_matched = _query_last_page_or_find(
+            occs, occ_matched, rec1 = _query_last_page_or_find(
                 kiosk, ledger, app="chess-room-booking", role="readback-roomOccupancy",
                 topic=f"{base}/roomOccupancy/query",
                 match_fn=lambda rows: [
@@ -1199,8 +1317,9 @@ def _run_chess_room_booking(
                     and str(o.get("sampleKey") or "").startswith(("CRB-S-", "OCC-", "FIXTURE-SAMPLE-"))
                 ],
                 timeout=timeout,
+                resilient=(mode == "live-stream"),
             )
-            evts, evt_matched = _query_last_page_or_find(
+            evts, evt_matched, rec2 = _query_last_page_or_find(
                 kiosk, ledger, app="chess-room-booking", role="readback-orderEvent",
                 topic=f"{base}/orderEvent/query",
                 match_fn=lambda rows: [
@@ -1210,7 +1329,9 @@ def _run_chess_room_booking(
                     and (e.get("operationId") == last_sample_key or e.get("sampleKey") == last_sample_key)
                 ],
                 timeout=timeout,
+                resilient=(mode == "live-stream"),
             )
+            reconnects += rec1 + rec2
             derived_occupancies = len(occ_matched)
             derived_events = len(evt_matched)
             if derived_occupancies >= 1 and derived_events >= 1:
@@ -1230,6 +1351,7 @@ def _run_chess_room_booking(
         "negativeProbesPassed": negative_probes_passed,
         "derivedOccupanciesMatched": derived_occupancies,
         "derivedOrderEventsMatched": derived_events,
+        "reconnects": reconnects,
     }
 
 
