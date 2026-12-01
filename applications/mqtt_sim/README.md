@@ -59,12 +59,14 @@ env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u al
   live-stream \
   --namespace panel \
   --mqtt-url wss://panel.local.vpc/mqtt \
-  --cycles 5 \
-  --interval-seconds 2 \
-  --spike-every 2 \
+  --duration-seconds 1800 \
+  --interval-seconds 5 \
+  --spike-every 6 \
   --ca-file ~/dataspace/magicPlatform/services/secret/tls/ca.crt \
   --state-dir ~/.local/state/magic-sim
 ```
+
+> 可用 `--cycles <N>` 指定固定轮次，或用 `--duration-seconds <秒>` 按挂钟时长并发持续推流（`--duration-seconds > 0` 时覆盖 `--cycles`）。
 
 ## 3. 报告与单元测试
 

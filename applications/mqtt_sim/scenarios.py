@@ -1,14 +1,17 @@
 """Business-aligned MQTT simulation scenarios and assertions for all 3 standard simulated apps."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import json
+import math
 from pathlib import Path
 import random
 import re
 import secrets
+import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
 from transport import MQTTClient, MQTTError, read_secret_0600
 
@@ -207,14 +210,94 @@ class LedgerWriter:
 
     def __init__(self, jsonl_path: Path | None) -> None:
         self.jsonl_path = jsonl_path
+        self._lock = threading.Lock()
+        self.entries: list[dict[str, Any]] = []
         if self.jsonl_path is not None:
             self.jsonl_path.parent.mkdir(parents=True, exist_ok=True)
 
     def record(self, entry: dict[str, Any]) -> None:
-        if self.jsonl_path is None:
-            return
-        with self.jsonl_path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        with self._lock:
+            self.entries.append(entry)
+            if self.jsonl_path is None:
+                return
+            with self.jsonl_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
+def _monotonic_utc_now(prev_dt: datetime | None) -> datetime:
+    now = datetime.now(timezone.utc) - timedelta(seconds=1)
+    if prev_dt is not None and now <= prev_dt:
+        return prev_dt + timedelta(seconds=1)
+    return now
+
+
+def _sleep_until_next_cycle(
+    *,
+    stream_start: float,
+    idx: int,
+    interval_seconds: float,
+    cycles: int,
+    stream_deadline: float | None,
+) -> bool:
+    """Sleep aligned to wall-clock cadence; return True if another cycle should run."""
+    if stream_deadline is not None:
+        if interval_seconds <= 0:
+            return time.monotonic() < stream_deadline
+        next_tick = stream_start + (idx + 1) * interval_seconds
+        if next_tick >= stream_deadline:
+            return False
+        delay = next_tick - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
+        return time.monotonic() < stream_deadline
+    if idx + 1 >= cycles:
+        return False
+    if interval_seconds > 0:
+        next_tick = stream_start + (idx + 1) * interval_seconds
+        delay = next_tick - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
+    return True
+
+
+def _query_last_page_or_find(
+    client: MQTTClient,
+    ledger: LedgerWriter,
+    *,
+    app: str,
+    role: str,
+    topic: str,
+    match_fn: Callable[[list[dict[str, Any]]], list[dict[str, Any]]],
+    timeout: float,
+    page_size: int = 100,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Query page 1 and fall back to trailing pages when accumulated rows exceed page_size."""
+    resp = _call_and_record(
+        client, ledger, app=app, role=role,
+        topic=topic, payload={"pageNum": 1, "pageSize": page_size},
+        expected_statuses=("succeeded",), timeout=timeout,
+    )
+    vals = resp.get("values") or []
+    matched = match_fn(vals)
+    if matched:
+        return vals, matched
+    total = int((resp.get("pagination") or {}).get("total") or len(vals))
+    total_pages = max(1, math.ceil(total / page_size))
+    seen_pages = {1}
+    for page in (total_pages, total_pages - 1):
+        if page < 2 or page in seen_pages:
+            continue
+        seen_pages.add(page)
+        resp_p = _call_and_record(
+            client, ledger, app=app, role=role,
+            topic=topic, payload={"pageNum": page, "pageSize": page_size},
+            expected_statuses=("succeeded",), timeout=timeout,
+        )
+        p_vals = resp_p.get("values") or []
+        matched = match_fn(p_vals)
+        if matched:
+            return p_vals, matched
+    return vals, []
 
 
 def _open_client(
@@ -300,6 +383,7 @@ def _run_device_management(
     cycles: int,
     interval_seconds: float,
     spike_every: int,
+    duration_seconds: float | None = None,
     run_id: str,
     namespace: str,
     mqtt_url: str,
@@ -518,12 +602,17 @@ def _run_device_management(
                     raise ScenarioAssertionError("expected derived alarms in magicBase after threshold telemetry spike")
                 time.sleep(0.5)
         else:
-            # live-stream mode: realistic continuous wave + periodic spikes + inspection report
+            # live-stream mode: realistic bounded sine wave + periodic threshold spikes
             rng = random.Random(run_id)
-            for idx in range(cycles):
-                sample_dt = now + timedelta(seconds=idx * 2)
+            stream_start = time.monotonic()
+            stream_deadline = (stream_start + duration_seconds) if (duration_seconds is not None and duration_seconds > 0) else None
+            prev_dt: datetime | None = None
+            idx = 0
+            while True:
+                sample_dt = _monotonic_utc_now(prev_dt)
+                prev_dt = sample_dt
                 is_spike = spike_every > 0 and ((idx + 1) % spike_every == 0)
-                temp = round(95.0 + rng.uniform(0.0, 4.0), 2) if is_spike else round(40.0 + idx * 0.7 + rng.uniform(-1.5, 1.5), 2)
+                temp = round(95.0 + rng.uniform(0.0, 4.0), 2) if is_spike else round(48.0 + 10.0 * math.sin(idx * 0.25) + rng.uniform(-1.5, 1.5), 2)
                 vib = round(8.5 + rng.uniform(0.0, 1.5), 2) if is_spike else round(1.5 + rng.uniform(0.0, 1.0), 2)
                 load = round(92.0 + rng.uniform(0.0, 5.0), 2) if is_spike else round(45.0 + rng.uniform(-5.0, 10.0), 2)
                 res = _call_and_record(
@@ -539,15 +628,23 @@ def _run_device_management(
                     timeout=min(timeout, 6.0),
                 ) is not None:
                     events_observed += 1
-                if idx + 1 < cycles and interval_seconds > 0:
-                    time.sleep(interval_seconds)
+                if not _sleep_until_next_cycle(
+                    stream_start=stream_start,
+                    idx=idx,
+                    interval_seconds=interval_seconds,
+                    cycles=cycles,
+                    stream_deadline=stream_deadline,
+                ):
+                    break
+                idx += 1
 
-            alarms = _call_and_record(
+            _, matching = _query_last_page_or_find(
                 gw, ledger, app="device-management", role="readback-alarm",
-                topic=f"{base}/alarm/query", payload={"pageSize": 50},
-                expected_statuses=("succeeded",), timeout=timeout,
+                topic=f"{base}/alarm/query",
+                match_fn=lambda rows: [a for a in rows if extract_id(a.get("device")) == device_id],
+                timeout=timeout,
             )
-            derived_alarms_observed = len([a for a in (alarms.get("values") or []) if extract_id(a.get("device")) == device_id])
+            derived_alarms_observed = len(matching)
 
     return {
         "status": "passed",
@@ -640,6 +737,7 @@ def _run_vmi(
     cycles: int,
     interval_seconds: float,
     spike_every: int,
+    duration_seconds: float | None = None,
     run_id: str,
     namespace: str,
     mqtt_url: str,
@@ -738,13 +836,18 @@ def _run_vmi(
         )
 
         # Replay & live-stream both emit goodsInfo + goodsItem streams
-        iterations = 1 if mode == "replay" else cycles
-        for idx in range(iterations):
-            stamp = utc_iso(now + timedelta(seconds=idx * 2 + 1))
+        stream_start = time.monotonic()
+        stream_deadline = (stream_start + duration_seconds) if (mode == "live-stream" and duration_seconds is not None and duration_seconds > 0) else None
+        prev_dt: datetime | None = None
+        idx = 0
+        while True:
+            cycle_dt = _monotonic_utc_now(prev_dt) if mode == "live-stream" else (now + timedelta(seconds=idx * 2 + 1))
+            prev_dt = cycle_dt
+            stamp = utc_iso(cycle_dt)
             # Normal scan line (< 100)
             if mode == "replay" or (spike_every == 0 or (idx + 1) % spike_every != 0):
                 gi_norm: dict[str, Any] = {
-                    "lineNo": f"VMI-MQTT-MV-{run_id.upper()}-{idx:02d}N",
+                    "lineNo": f"VMI-MQTT-MV-{run_id.upper()}-{idx:04d}N",
                     "direction": "in",
                     "storeId": {"id": store_id},
                     "goodsId": {"id": goods_id},
@@ -773,7 +876,7 @@ def _run_vmi(
             # High-quantity movement scan (>= 100 triggers movement-alert CreateEffect)
             if mode == "replay" or (spike_every > 0 and (idx + 1) % spike_every == 0):
                 gi_spike: dict[str, Any] = {
-                    "lineNo": f"VMI-MQTT-MV-{run_id.upper()}-{idx:02d}H",
+                    "lineNo": f"VMI-MQTT-MV-{run_id.upper()}-{idx:04d}H",
                     "direction": "in",
                     "storeId": {"id": store_id},
                     "goodsId": {"id": goods_id},
@@ -805,7 +908,7 @@ def _run_vmi(
 
                 # High-subtotal POS goodsItem (>= 1000 triggers order-item-alert CreateEffect)
                 item_payload = {
-                    "itemCode": f"VMI-MQTT-POS-{run_id.upper()}-{idx:02d}",
+                    "itemCode": f"VMI-MQTT-POS-{run_id.upper()}-{idx:04d}",
                     "orderId": {"id": open_order_id},
                     "storeId": {"id": store_id},
                     "goodsId": {"id": goods_id},
@@ -833,8 +936,17 @@ def _run_vmi(
                 if ev_item is not None:
                     events_observed += 1
 
-            if mode == "live-stream" and idx + 1 < iterations and interval_seconds > 0:
-                time.sleep(interval_seconds)
+            if mode == "replay":
+                break
+            if not _sleep_until_next_cycle(
+                stream_start=stream_start,
+                idx=idx,
+                interval_seconds=interval_seconds,
+                cycles=cycles,
+                stream_deadline=stream_deadline,
+            ):
+                break
+            idx += 1
 
         if mode == "replay":
             _call_and_record(
@@ -849,7 +961,7 @@ def _run_vmi(
         while True:
             alerts = _call_and_record(
                 inv_cli, ledger, app="vmi", role="readback-inventoryAlert",
-                topic=f"{base}/inventoryAlert/query", payload={"pageSize": 50},
+                topic=f"{base}/inventoryAlert/query", payload={"pageSize": 100},
                 expected_statuses=("succeeded",), timeout=timeout,
             ).get("values") or []
             if alerts or mode != "replay":
@@ -930,6 +1042,7 @@ def _run_chess_room_booking(
     mode: str,
     cycles: int,
     interval_seconds: float,
+    duration_seconds: float | None = None,
     run_id: str,
     namespace: str,
     mqtt_url: str,
@@ -983,16 +1096,21 @@ def _run_chess_room_booking(
         require_cond(len(orders) > 0, "no bookingOrder rows found in chess-room-booking; seed master data first")
 
         safe_run = re.sub(r"[^A-Za-z0-9_-]", "", run_id) or "SIM"
-        iterations = 1 if mode == "replay" else cycles
+        stream_start = time.monotonic()
+        stream_deadline = (stream_start + duration_seconds) if (mode == "live-stream" and duration_seconds is not None and duration_seconds > 0) else None
+        prev_dt: datetime | None = None
         last_sample_key = ""
         last_order_id = 0
         base_start = datetime.now(timezone.utc) + timedelta(hours=24)
-        for idx in range(iterations):
+        idx = 0
+        while True:
             tpl = orders[idx % len(orders)]
             merchant_id = extract_id(tpl["merchantId"])
             store_id = extract_id(tpl["storeId"])
             room_id = extract_id(tpl["roomId"])
-            stamp = utc_iso(datetime.now(timezone.utc) - timedelta(seconds=1))
+            stamp_dt = _monotonic_utc_now(prev_dt)
+            prev_dt = stamp_dt
+            stamp = utc_iso(stamp_dt)
             slot_start = utc_iso(base_start + timedelta(hours=idx * 2))
             slot_end = utc_iso(base_start + timedelta(hours=idx * 2, minutes=45))
             order_payload = {
@@ -1047,8 +1165,17 @@ def _run_chess_room_booking(
                 require_cond(ev is not None, "did not observe outbound bookingSample/created event")
             if ev is not None:
                 events_observed += 1
-            if mode == "live-stream" and idx + 1 < iterations and interval_seconds > 0:
-                time.sleep(interval_seconds)
+            if mode == "replay":
+                break
+            if not _sleep_until_next_cycle(
+                stream_start=stream_start,
+                idx=idx,
+                interval_seconds=interval_seconds,
+                cycles=cycles,
+                stream_deadline=stream_deadline,
+            ):
+                break
+            idx += 1
 
         if mode == "replay":
             _call_and_record(
@@ -1062,28 +1189,30 @@ def _run_chess_room_booking(
         # Independent readback of dual derived targets via MQTT query
         deadline = time.monotonic() + min(timeout, 12.0)
         while True:
-            occs = _call_and_record(
+            occs, occ_matched = _query_last_page_or_find(
                 kiosk, ledger, app="chess-room-booking", role="readback-roomOccupancy",
-                topic=f"{base}/roomOccupancy/query", payload={"pageSize": 100},
-                expected_statuses=("succeeded",), timeout=timeout,
-            ).get("values") or []
-            evts = _call_and_record(
+                topic=f"{base}/roomOccupancy/query",
+                match_fn=lambda rows: [
+                    o for o in rows
+                    if o.get("orderId") is not None
+                    and extract_id(o.get("orderId")) == last_order_id
+                    and str(o.get("sampleKey") or "").startswith(("CRB-S-", "OCC-", "FIXTURE-SAMPLE-"))
+                ],
+                timeout=timeout,
+            )
+            evts, evt_matched = _query_last_page_or_find(
                 kiosk, ledger, app="chess-room-booking", role="readback-orderEvent",
-                topic=f"{base}/orderEvent/query", payload={"pageSize": 100},
-                expected_statuses=("succeeded",), timeout=timeout,
-            ).get("values") or []
-            derived_occupancies = len([
-                o for o in occs
-                if o.get("orderId") is not None
-                and extract_id(o.get("orderId")) == last_order_id
-                and str(o.get("sampleKey") or "").startswith(("CRB-S-", "OCC-", "FIXTURE-SAMPLE-"))
-            ])
-            derived_events = len([
-                e for e in evts
-                if e.get("orderId") is not None
-                and extract_id(e.get("orderId")) == last_order_id
-                and (e.get("operationId") == last_sample_key or e.get("sampleKey") == last_sample_key)
-            ])
+                topic=f"{base}/orderEvent/query",
+                match_fn=lambda rows: [
+                    e for e in rows
+                    if e.get("orderId") is not None
+                    and extract_id(e.get("orderId")) == last_order_id
+                    and (e.get("operationId") == last_sample_key or e.get("sampleKey") == last_sample_key)
+                ],
+                timeout=timeout,
+            )
+            derived_occupancies = len(occ_matched)
+            derived_events = len(evt_matched)
             if derived_occupancies >= 1 and derived_events >= 1:
                 break
             if time.monotonic() >= deadline:
@@ -1120,36 +1249,47 @@ def run_scenarios(
     timeout: float,
     output_dir: Path | None,
     run_id: str | None = None,
+    duration_seconds: float | None = None,
 ) -> dict[str, Any]:
     """Execute replay or live-stream MQTT scenarios across selected apps and write report artifacts."""
     rid = run_id or (datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S") + "-" + secrets.token_hex(3))
     ledger_path = (output_dir / "ledger.jsonl") if output_dir is not None else None
     ledger = LedgerWriter(ledger_path)
 
-    results: dict[str, Any] = {}
-    for app in apps:
+    def _run_one(app: str) -> dict[str, Any]:
         keys = api_keys_by_app[app]
         if app == "device-management":
-            results[app] = _run_device_management(
+            return _run_device_management(
                 mode=mode, cycles=cycles, interval_seconds=interval_seconds, spike_every=spike_every,
-                run_id=rid, namespace=namespace, mqtt_url=mqtt_url, api_keys=keys,
-                ca_file=ca_file, trust_leaf=trust_leaf, target_address=target_address,
+                duration_seconds=duration_seconds, run_id=rid, namespace=namespace, mqtt_url=mqtt_url,
+                api_keys=keys, ca_file=ca_file, trust_leaf=trust_leaf, target_address=target_address,
                 timeout=timeout, ledger=ledger,
             )
-        elif app == "vmi":
-            results[app] = _run_vmi(
+        if app == "vmi":
+            return _run_vmi(
                 mode=mode, cycles=cycles, interval_seconds=interval_seconds, spike_every=spike_every,
-                run_id=rid, namespace=namespace, mqtt_url=mqtt_url, api_keys=keys,
-                ca_file=ca_file, trust_leaf=trust_leaf, target_address=target_address,
+                duration_seconds=duration_seconds, run_id=rid, namespace=namespace, mqtt_url=mqtt_url,
+                api_keys=keys, ca_file=ca_file, trust_leaf=trust_leaf, target_address=target_address,
                 timeout=timeout, ledger=ledger,
             )
-        elif app == "chess-room-booking":
-            results[app] = _run_chess_room_booking(
+        if app == "chess-room-booking":
+            return _run_chess_room_booking(
                 mode=mode, cycles=cycles, interval_seconds=interval_seconds,
-                run_id=rid, namespace=namespace, mqtt_url=mqtt_url, api_keys=keys,
-                ca_file=ca_file, trust_leaf=trust_leaf, target_address=target_address,
+                duration_seconds=duration_seconds, run_id=rid, namespace=namespace, mqtt_url=mqtt_url,
+                api_keys=keys, ca_file=ca_file, trust_leaf=trust_leaf, target_address=target_address,
                 timeout=timeout, ledger=ledger,
             )
+        raise ScenarioAssertionError(f"unsupported app: {app}")
+
+    results: dict[str, Any] = {}
+    if mode == "live-stream" and len(apps) > 1:
+        with ThreadPoolExecutor(max_workers=len(apps)) as pool:
+            futs = {app: pool.submit(_run_one, app) for app in apps}
+            for app in apps:
+                results[app] = futs[app].result()
+    else:
+        for app in apps:
+            results[app] = _run_one(app)
 
     summary = {
         "schemaVersion": "magic.mqtt-business-simulator-report/v1",
@@ -1160,6 +1300,8 @@ def run_scenarios(
         "apps": results,
         "passed": all(v.get("status") == "passed" for v in results.values()),
     }
+    if duration_seconds is not None and duration_seconds > 0:
+        summary["durationSeconds"] = duration_seconds
     if output_dir is not None:
         output_dir.mkdir(parents=True, exist_ok=True)
         (output_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

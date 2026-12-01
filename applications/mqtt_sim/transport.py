@@ -498,6 +498,7 @@ class MQTTClient:
 
         self._transport: _TCPByteTransport | _WebSocketByteTransport | None = None
         self._reader: threading.Thread | None = None
+        self._pinger: threading.Thread | None = None
         self._stop = threading.Event()
         self._closed = False
         self._id_lock = threading.Lock()
@@ -627,6 +628,20 @@ class MQTTClient:
         self._closed = False
         self._reader = threading.Thread(target=self._read_loop, name=f"mqtt-reader-{self.client_id}", daemon=True)
         self._reader.start()
+        if self.keepalive > 0:
+            self._pinger = threading.Thread(target=self._ping_loop, name=f"mqtt-pinger-{self.client_id}", daemon=True)
+            self._pinger.start()
+
+    def _ping_loop(self) -> None:
+        interval = max(0.2, self.keepalive / 2.0)
+        while not self._stop.wait(timeout=interval):
+            transport = self._transport
+            if transport is None or self._closed:
+                break
+            try:
+                transport.send_bytes(b"\xC0\x00")
+            except Exception:
+                break
 
     def _read_loop(self) -> None:
         assert self._transport is not None
@@ -867,6 +882,8 @@ class MQTTClient:
             self._transport = None
         if self._reader is not None and self._reader.is_alive():
             self._reader.join(timeout=2.0)
+        if self._pinger is not None and self._pinger.is_alive():
+            self._pinger.join(timeout=2.0)
 
     def __enter__(self) -> "MQTTClient":
         if self._transport is None:

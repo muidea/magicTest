@@ -182,6 +182,7 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--dry-run", action="store_true", help="Print planned workflow without network connections")
         if cmd_name in ("plan", "live-stream"):
             p.add_argument("--cycles", type=int, default=3, help="Number of cycles in live-stream mode (default: 3)")
+            p.add_argument("--duration-seconds", type=float, default=None, help="Wall-clock duration in seconds for live-stream mode (overrides --cycles when > 0)")
             p.add_argument("--interval-seconds", type=float, default=1.0, help="Delay between live-stream cycles")
             p.add_argument("--spike-every", type=int, default=2, help="Emit threshold-breach spike every K cycles")
         if cmd_name == "bootstrap-mqtt":
@@ -242,6 +243,7 @@ def main(argv: list[str] | None = None) -> int:
     if output_dir is None:
         output_dir = MAGICTEST_ROOT / "reports" / "applications" / f"mqtt-sim-{args.command}-{run_id}"
     cycles = getattr(args, "cycles", 1)
+    duration_seconds = getattr(args, "duration_seconds", None)
     interval_seconds = getattr(args, "interval_seconds", 1.0)
     spike_every = getattr(args, "spike_every", 2)
 
@@ -249,6 +251,7 @@ def main(argv: list[str] | None = None) -> int:
         apps=apps,
         mode=args.command,
         cycles=cycles,
+        duration_seconds=duration_seconds,
         interval_seconds=interval_seconds,
         spike_every=spike_every,
         namespace=args.namespace,

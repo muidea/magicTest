@@ -43,6 +43,7 @@ class _MockBroker:
         self._alerts: list[dict[str, Any]] = []
         self._occupancies: list[dict[str, Any]] = []
         self._order_events: list[dict[str, Any]] = []
+        self.ping_count = 0
         self.recorded_publishes: list[tuple[str, str, dict[str, Any]]] = []
 
     def start(self) -> "_MockBroker":
@@ -147,6 +148,8 @@ class _MockBroker:
                     self.recorded_publishes.append((proto, topic, payload))
                     self._dispatch(stream, client_id, proto, topic, payload, props)
                 elif ptype == 12:  # PINGREQ
+                    with self._lock:
+                        self.ping_count += 1
                     stream.send(b"\xD0\x00")
                 elif ptype == 14:  # DISCONNECT
                     break
@@ -508,6 +511,62 @@ class MQTTSimTests(unittest.TestCase):
         self.assertNotIn("holdUntil", completed)
         self.assertEqual(completed["releasedAt"], "2026-11-01T08:45:00.000Z")
         self.assertEqual(completed["releaseReason"], "mqtt-sim-completed")
+
+    def test_keepalive_ping_and_concurrent_duration_live_stream(self):
+        broker = _MockBroker(use_ws=True).start()
+        try:
+            mqtt_url = f"ws://127.0.0.1:{broker.port}/mqtt"
+            with tr.MQTTClient(
+                url=mqtt_url,
+                username="panel:keepalive-unit",
+                password="ak_test_key",
+                client_id="keepalive-unit",
+                protocol="5.0",
+                keepalive=1,
+            ):
+                deadline = tr.time.monotonic() + 2.0
+                while tr.time.monotonic() < deadline and broker.ping_count < 1:
+                    tr.time.sleep(0.05)
+                self.assertGreaterEqual(broker.ping_count, 1)
+
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_path = Path(tmp)
+                sec_dir = tmp_path / "secrets"
+                sec_dir.mkdir()
+                for fname in (
+                    "device-management.api-key",
+                    "chess-room-booking.api-key",
+                    "vmi.vmi_inventory_service.api-key",
+                    "vmi.vmi_order_service.api-key",
+                ):
+                    f = sec_dir / fname
+                    f.write_text("ak_test_key\n", encoding="utf-8")
+                    os.chmod(f, 0o600)
+                api_keys = scenarios.resolve_app_api_keys(apps=list(scenarios.APP_ORDER), state_dir=tmp_path)
+                out_dir = tmp_path / "dur-report"
+                summary = scenarios.run_scenarios(
+                    apps=list(scenarios.APP_ORDER),
+                    mode="live-stream",
+                    cycles=1,
+                    duration_seconds=0.8,
+                    interval_seconds=0.25,
+                    spike_every=2,
+                    namespace="panel",
+                    mqtt_url=mqtt_url,
+                    api_keys_by_app=api_keys,
+                    ca_file=None,
+                    trust_leaf=False,
+                    target_address=None,
+                    timeout=5.0,
+                    output_dir=out_dir,
+                    run_id="dur01",
+                )
+                self.assertTrue(summary["passed"])
+                self.assertEqual(summary["durationSeconds"], 0.8)
+                self.assertGreaterEqual(summary["apps"]["device-management"]["telemetryCreated"], 2)
+                self.assertGreaterEqual(summary["apps"]["chess-room-booking"]["bookingSamplesCreated"], 2)
+        finally:
+            broker.stop()
 
     def test_offline_plan_cli_prints_valid_json(self):
         import contextlib
