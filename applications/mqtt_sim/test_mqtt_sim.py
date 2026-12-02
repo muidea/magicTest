@@ -233,12 +233,12 @@ class _MockBroker:
         elif topic.endswith("/device/action/retire"):
             receipt = {"status": "rejected", "operation": "action", "entity": "/deviceManagement/device", "action": "retire", "errorCode": 403, "error": "missing action permission"}
         elif topic.endswith("/storeInventory/query"):
-            receipt = {"status": "succeeded", "operation": "query", "entity": "/vmi/storeInventory",
+            receipt = {"status": "succeeded", "operation": "query", "entity": "/inventory/storeInventory",
                        "values": [{"id": 201, "storeId": {"id": 211}, "warehouseId": {"id": 213}, "productSpecId": {"id": 212}, "status": "on_shelf"}]}
         elif topic.endswith("/consignmentNote/query"):
-            receipt = {"status": "succeeded", "operation": "query", "entity": "/vmi/consignmentNote", "values": [{"id": 221, "status": "draft"}]}
+            receipt = {"status": "succeeded", "operation": "query", "entity": "/inventory/consignmentNote", "values": [{"id": 221, "status": "draft"}]}
         elif topic.endswith("/replenishmentOrder/query"):
-            receipt = {"status": "succeeded", "operation": "query", "entity": "/vmi/replenishmentOrder",
+            receipt = {"status": "succeeded", "operation": "query", "entity": "/inventory/replenishmentOrder",
                        "values": [{"id": 231, "storeId": {"id": 211}, "status": "pending_approval"}]}
         elif topic.endswith("/stockMovement/create"):
             rid = self._next_entity_id()
@@ -246,22 +246,22 @@ class _MockBroker:
             if effects:
                 with self._lock:
                     self._alerts.append({"id": self._next_entity_id(), "severity": "warning"})
-            receipt = {"status": "accepted" if effects else "succeeded", "operation": "create", "entity": "/vmi/stockMovement", "id": str(rid), "version": "1", "effectCount": effects}
-            self._broadcast_event("vmi/vmi/stockMovement/created", {"id": rid, **payload})
+            receipt = {"status": "accepted" if effects else "succeeded", "operation": "create", "entity": "/inventory/stockMovement", "id": str(rid), "version": "1", "effectCount": effects}
+            self._broadcast_event("vendor-managed-inventory/inventory/stockMovement/created", {"id": rid, **payload})
         elif topic.endswith("/replenishmentLine/create"):
             rid = self._next_entity_id()
             effects = 1 if float(payload.get("subtotal") or 0) >= 1000 else 0
             if effects:
                 with self._lock:
                     self._alerts.append({"id": self._next_entity_id(), "severity": "warning"})
-            receipt = {"status": "accepted" if effects else "succeeded", "operation": "create", "entity": "/vmi/replenishmentLine", "id": str(rid), "version": "1", "effectCount": effects}
-            self._broadcast_event("vmi/vmi/replenishmentLine/created", {"id": rid, **payload})
+            receipt = {"status": "accepted" if effects else "succeeded", "operation": "create", "entity": "/inventory/replenishmentLine", "id": str(rid), "version": "1", "effectCount": effects}
+            self._broadcast_event("vendor-managed-inventory/inventory/replenishmentLine/created", {"id": rid, **payload})
         elif topic.endswith("/inventoryAlert/query"):
             with self._lock:
                 vals = list(self._alerts)
-            receipt = {"status": "succeeded", "operation": "query", "entity": "/vmi/inventoryAlert", "values": vals}
+            receipt = {"status": "succeeded", "operation": "query", "entity": "/inventory/inventoryAlert", "values": vals}
         elif topic.endswith("/inventoryAlert/create"):
-            receipt = {"status": "rejected", "operation": "create", "entity": "/vmi/inventoryAlert", "errorCode": 403, "error": "capability closed"}
+            receipt = {"status": "rejected", "operation": "create", "entity": "/inventory/inventoryAlert", "errorCode": 403, "error": "capability closed"}
         elif topic.endswith("/bookingOrder/query"):
             receipt = {"status": "succeeded", "operation": "query", "entity": "/chessRoomBooking/bookingOrder",
                        "values": [{"id": 301, "merchantId": {"id": 311}, "storeId": {"id": 312}, "roomId": {"id": 313}, "customerId": {"id": 314},
@@ -458,8 +458,8 @@ class MQTTSimTests(unittest.TestCase):
                     for fname in (
                         "device-management.api-key",
                         "chess-room-booking.api-key",
-                        "vmi.vmi_inventory_service.api-key",
-                        "vmi.vmi_replenishment_service.api-key",
+                        "vendor-managed-inventory.store_inventory_service.api-key",
+                        "vendor-managed-inventory.replenishment_order_service.api-key",
                         "member-loyalty.api-key",
                     ):
                         f = sec_dir / fname
@@ -488,7 +488,7 @@ class MQTTSimTests(unittest.TestCase):
                     self.assertEqual(summary["apps"]["device-management"]["derivedAlarmsObserved"], 1)
                     self.assertEqual(summary["apps"]["device-management"]["idempotentReplaysVerified"], 1)
                     self.assertEqual(summary["apps"]["device-management"]["negativeProbesPassed"], 2)
-                    self.assertEqual(summary["apps"]["vmi"]["derivedAlertsObserved"], 2)
+                    self.assertEqual(summary["apps"]["vendor-managed-inventory"]["derivedAlertsObserved"], 2)
                     self.assertEqual(summary["apps"]["chess-room-booking"]["derivedOccupanciesMatched"], 1)
                     self.assertEqual(summary["apps"]["chess-room-booking"]["derivedOrderEventsMatched"], 1)
                     self.assertEqual(summary["apps"]["member-loyalty"]["derivedRewardsObserved"], 1)
@@ -567,8 +567,8 @@ class MQTTSimTests(unittest.TestCase):
                 for fname in (
                     "device-management.api-key",
                     "chess-room-booking.api-key",
-                    "vmi.vmi_inventory_service.api-key",
-                    "vmi.vmi_replenishment_service.api-key",
+                    "vendor-managed-inventory.store_inventory_service.api-key",
+                    "vendor-managed-inventory.replenishment_order_service.api-key",
                     "member-loyalty.api-key",
                 ):
                     f = sec_dir / fname
@@ -680,7 +680,7 @@ class MQTTSimTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         plan = json.loads(buf.getvalue())
         self.assertEqual(plan["namespace"], "t001")
-        self.assertEqual(set(plan["apps"].keys()), {"device-management", "vmi", "chess-room-booking", "member-loyalty"})
+        self.assertEqual(set(plan["apps"].keys()), {"device-management", "vendor-managed-inventory", "chess-room-booking", "member-loyalty"})
 
 
 if __name__ == "__main__":

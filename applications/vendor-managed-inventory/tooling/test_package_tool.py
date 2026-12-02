@@ -7,10 +7,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import package_tool
 
 
-class VmiPackageToolTests(unittest.TestCase):
+class VendorManagedInventoryPackageToolTests(unittest.TestCase):
     def test_validate_source_passes(self):
         profile = package_tool.validate_source()
-        self.assertEqual(profile["key"], "vmi")
+        self.assertEqual(profile["key"], "vendor-managed-inventory")
         self.assertEqual(profile["version"], "0.1.0-dev.1")
 
     def test_check_runs_official_codec(self):

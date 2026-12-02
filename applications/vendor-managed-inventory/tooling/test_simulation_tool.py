@@ -141,7 +141,7 @@ class _MockDomainGatewayHandler(BaseHTTPRequestHandler):
                 self._send_json(401, {"error": {"message": "invalid bearer token"}})
                 return
             qs = parse_qs(parsed.query)
-            if qs.get("application") != ["vmi"] or qs.get("deploymentId") != [MOCK_ACTION_IDENTITY["deploymentId"]]:
+            if qs.get("application") != ["vendor-managed-inventory"] or qs.get("deploymentId") != [MOCK_ACTION_IDENTITY["deploymentId"]]:
                 self._send_json(400, {"error": {"message": f"missing/invalid scope query: {qs}"}})
                 return
             if body.get("identity") != MOCK_ACTION_IDENTITY:
@@ -192,11 +192,11 @@ class _MockDomainGatewayHandler(BaseHTTPRequestHandler):
         self._send_json(404, {"error": {"message": "not found"}})
 
 
-class VmiSimulationToolTests(unittest.TestCase):
+class VendorManagedInventorySimulationToolTests(unittest.TestCase):
     def test_domain_service_partition_matches_model_entities(self):
         simulation_tool.validate_domain_services()
-        self.assertEqual(len(simulation_tool.VMI_DOMAIN_SERVICES), 4)
-        self.assertEqual(len(simulation_tool.VMI_ENTITY_TO_SERVICE_KEY), 12)
+        self.assertEqual(len(simulation_tool.DOMAIN_SERVICES), 4)
+        self.assertEqual(len(simulation_tool.ENTITY_TO_SERVICE_KEY), 12)
 
     def test_plan_determinism_and_reference_order(self):
         first = simulation_tool.simulation_plan("2026-11-01T00:00:00Z", "FIXED1")
@@ -228,9 +228,9 @@ class VmiSimulationToolTests(unittest.TestCase):
 
     def test_multi_service_inspect_run_verify_and_isolation_with_mock_gateway(self):
         state = {
-            "keys": {svc["key"]: f"secret-{svc['domain']}" for svc in simulation_tool.VMI_DOMAIN_SERVICES},
-            "allowed_entities": {svc["key"]: set(svc["entities"]) for svc in simulation_tool.VMI_DOMAIN_SERVICES},
-            "action_token": "tok-vmi-operator",
+            "keys": {svc["key"]: f"secret-{svc['domain']}" for svc in simulation_tool.DOMAIN_SERVICES},
+            "allowed_entities": {svc["key"]: set(svc["entities"]) for svc in simulation_tool.DOMAIN_SERVICES},
+            "action_token": "tok-inventory-operator",
             "records": {},
             "calls": [],
             "action_calls": [],
@@ -243,12 +243,12 @@ class VmiSimulationToolTests(unittest.TestCase):
         base = f"http://127.0.0.1:{server.server_port}"
 
         try:
-            with tempfile.TemporaryDirectory(prefix="vmi-sim-test-") as tmp:
+            with tempfile.TemporaryDirectory(prefix="inventory-sim-test-") as tmp:
                 tmp_path = Path(tmp)
                 sec_dir = tmp_path / "secrets"
                 sec_dir.mkdir(mode=0o700)
                 services_cfg = {}
-                for svc in simulation_tool.VMI_DOMAIN_SERVICES:
+                for svc in simulation_tool.DOMAIN_SERVICES:
                     svc_key = svc["key"]
                     kpath = sec_dir / f"{svc_key}.key"
                     kpath.write_text(state["keys"][svc_key] + "\n", encoding="utf-8")
@@ -277,7 +277,7 @@ class VmiSimulationToolTests(unittest.TestCase):
                     simulation_tool.main(["--service-map", str(smap_path), "--domains", "warehouse", "inspect"]),
                     0,
                 )
-                self.assertEqual(state["calls"], [("GET", "vmi_warehouse_service", "warehouse"), ("GET", "vmi_warehouse_service", "shelf")])
+                self.assertEqual(state["calls"], [("GET", "inventory_warehouse_service", "warehouse"), ("GET", "inventory_warehouse_service", "shelf")])
 
                 state["calls"].clear()
                 self.assertEqual(
@@ -293,7 +293,7 @@ class VmiSimulationToolTests(unittest.TestCase):
                 )
                 post_calls = [c for c in state["calls"] if c[0] == "POST"]
                 self.assertEqual(len(post_calls), 20)
-                self.assertEqual({c[1] for c in post_calls}, {s["key"] for s in simulation_tool.VMI_DOMAIN_SERVICES})
+                self.assertEqual({c[1] for c in post_calls}, {s["key"] for s in simulation_tool.DOMAIN_SERVICES})
                 self.assertEqual(len(state["action_calls"]), 6)
                 cn_row = state["records"]["consignmentNote"][0]
                 self.assertTrue(cn_row["noteNo"].startswith("CN-"))
@@ -309,7 +309,7 @@ class VmiSimulationToolTests(unittest.TestCase):
                         {
                             "key": "store:bad",
                             "entity": "store",
-                            "serviceKey": "vmi_inventory_service",
+                            "serviceKey": "store_inventory_service",
                             "values": {"code": "ST-BAD", "name": "Mismatch", "city": "上海", "warehouseId": {"id": wh_main_id}, "shelfIds": [{"id": 998}]},
                         }
                     ],
@@ -345,10 +345,10 @@ class VmiSimulationToolTests(unittest.TestCase):
                     ]),
                     0,
                 )
-                self.assertIn(("GET", "vmi_warehouse_service", "consignmentNote"), state["calls"])
+                self.assertIn(("GET", "inventory_warehouse_service", "consignmentNote"), state["calls"])
 
                 # If warehouse accidentally leaks consignmentNote (returns 200), verify must fail isolation check.
-                state["allowed_entities"]["vmi_warehouse_service"].add("consignmentNote")
+                state["allowed_entities"]["inventory_warehouse_service"].add("consignmentNote")
                 with self.assertRaisesRegex(simulation_tool.Failure, "domain isolation failed"):
                     simulation_tool.main([
                         "--plan", str(plan_path),
@@ -362,9 +362,9 @@ class VmiSimulationToolTests(unittest.TestCase):
 
     def test_action_http_200_error_envelope_fails_without_recording_journal(self):
         state = {
-            "keys": {svc["key"]: f"secret-{svc['domain']}" for svc in simulation_tool.VMI_DOMAIN_SERVICES},
-            "allowed_entities": {svc["key"]: set(svc["entities"]) for svc in simulation_tool.VMI_DOMAIN_SERVICES},
-            "action_token": "tok-vmi-operator",
+            "keys": {svc["key"]: f"secret-{svc['domain']}" for svc in simulation_tool.DOMAIN_SERVICES},
+            "allowed_entities": {svc["key"]: set(svc["entities"]) for svc in simulation_tool.DOMAIN_SERVICES},
+            "action_token": "tok-inventory-operator",
             "force_action_error": True,
             "records": {},
             "calls": [],
@@ -378,12 +378,12 @@ class VmiSimulationToolTests(unittest.TestCase):
         base = f"http://127.0.0.1:{server.server_port}"
 
         try:
-            with tempfile.TemporaryDirectory(prefix="vmi-sim-err-") as tmp:
+            with tempfile.TemporaryDirectory(prefix="inventory-sim-err-") as tmp:
                 tmp_path = Path(tmp)
                 sec_dir = tmp_path / "secrets"
                 sec_dir.mkdir(mode=0o700)
                 services_cfg = {}
-                for svc in simulation_tool.VMI_DOMAIN_SERVICES:
+                for svc in simulation_tool.DOMAIN_SERVICES:
                     svc_key = svc["key"]
                     kpath = sec_dir / f"{svc_key}.key"
                     kpath.write_text(state["keys"][svc_key] + "\n", encoding="utf-8")

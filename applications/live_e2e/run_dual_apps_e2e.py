@@ -19,7 +19,7 @@ if str(APPLICATIONS_ROOT) not in sys.path:
 
 from platform_paths import resolve_app_model_root, resolve_platform_root
 
-ALL_APPS = ('device-management', 'chess-room-booking', 'vmi', 'member-loyalty')
+ALL_APPS = ('device-management', 'chess-room-booking', 'vendor-managed-inventory', 'member-loyalty')
 
 
 def _load_module(alias: str, path: Path):
@@ -117,15 +117,15 @@ def _preflight_chess_room_booking(model_root: Path) -> dict:
     }
 
 
-def _preflight_vmi(model_root: Path) -> dict:
-    vmi_pkg = _load_module('vmi_package_tool', APPLICATIONS_ROOT / 'vmi/tooling/package_tool.py')
-    vmi_sim = _load_module('vmi_simulation_tool', APPLICATIONS_ROOT / 'vmi/tooling/simulation_tool.py')
+def _preflight_vendor_managed_inventory(model_root: Path) -> dict:
+    vmi_pkg = _load_module('vmi_package_tool', APPLICATIONS_ROOT / 'vendor-managed-inventory/tooling/package_tool.py')
+    vmi_sim = _load_module('vmi_simulation_tool', APPLICATIONS_ROOT / 'vendor-managed-inventory/tooling/simulation_tool.py')
     bundle = verify_package_bundle(model_root)
     profile = vmi_pkg.validate_source(model_root)
     vmi_sim.validate_domain_services(model_root)
     replay_plan = vmi_sim.simulation_plan('2026-11-01T00:00:00Z', 'dryrun-replay', mode='replay')
     return {
-        'app': 'vmi',
+        'app': 'vendor-managed-inventory',
         'bundle': bundle,
         'profileRevision': profile['modelRevision'],
         'domainServices': len(replay_plan['domainServices']),
@@ -160,8 +160,8 @@ def run_dry_run(platform_root: Path, apps: list[str]) -> dict:
             results[app] = _preflight_device_management(model_root)
         elif app == 'chess-room-booking':
             results[app] = _preflight_chess_room_booking(model_root)
-        elif app == 'vmi':
-            results[app] = _preflight_vmi(model_root)
+        elif app == 'vendor-managed-inventory':
+            results[app] = _preflight_vendor_managed_inventory(model_root)
         elif app == 'member-loyalty':
             results[app] = _preflight_member_loyalty(model_root)
         else:
@@ -253,32 +253,32 @@ def run_live(args: argparse.Namespace, platform_root: Path, apps: list[str]) -> 
             'passed': passed,
         }
 
-    if 'vmi' in apps:
-        if not (args.vmi_state_dir and args.vmi_service_map and args.vmi_action_token_file):
+    if 'vendor-managed-inventory' in apps:
+        if not (args.vendor_managed_inventory_state_dir and args.vendor_managed_inventory_service_map and args.vendor_managed_inventory_action_token_file):
             raise ValueError(
-                '--vmi-state-dir, --vmi-service-map, and --vmi-action-token-file are required '
-                'for live vmi verification'
+                '--vendor-managed-inventory-state-dir, --vendor-managed-inventory-service-map, and --vendor-managed-inventory-action-token-file are required '
+                'for live vendor-managed-inventory verification'
             )
-        vmi_sim = APPLICATIONS_ROOT / 'vmi/tooling/simulation_tool.py'
+        vmi_sim = APPLICATIONS_ROOT / 'vendor-managed-inventory/tooling/simulation_tool.py'
         common_flags = [
-            '--mode', args.vmi_mode,
-            '--service-map', str(args.vmi_service_map),
-            '--action-url', args.vmi_action_url,
-            '--state-dir', str(args.vmi_state_dir),
-            '--action-token-file', str(args.vmi_action_token_file),
+            '--mode', args.vendor_managed_inventory_mode,
+            '--service-map', str(args.vendor_managed_inventory_service_map),
+            '--action-url', args.vendor_managed_inventory_action_url,
+            '--state-dir', str(args.vendor_managed_inventory_state_dir),
+            '--action-token-file', str(args.vendor_managed_inventory_action_token_file),
         ]
         if args.ca_file:
             common_flags.extend(['--ca-file', str(args.ca_file)])
         if args.trust_leaf:
             common_flags.append('--trust-leaf')
-        plan_file = Path(args.vmi_state_dir) / 'plan.json'
-        Path(args.vmi_state_dir).mkdir(parents=True, exist_ok=True)
-        plan_res = _run_subprocess([sys.executable, '-I', str(vmi_sim), '--mode', args.vmi_mode, '--output', str(plan_file), 'plan'], MAGIC_TEST_ROOT)
+        plan_file = Path(args.vendor_managed_inventory_state_dir) / 'plan.json'
+        Path(args.vendor_managed_inventory_state_dir).mkdir(parents=True, exist_ok=True)
+        plan_res = _run_subprocess([sys.executable, '-I', str(vmi_sim), '--mode', args.vendor_managed_inventory_mode, '--output', str(plan_file), 'plan'], MAGIC_TEST_ROOT)
         run_res = _run_subprocess([sys.executable, '-I', str(vmi_sim), '--plan', str(plan_file), *common_flags, 'run'], MAGIC_TEST_ROOT) if plan_res['returncode'] == 0 else plan_res
         verify_res = _run_subprocess([sys.executable, '-I', str(vmi_sim), '--plan', str(plan_file), '--wait-seconds', '60', *common_flags, 'verify'], MAGIC_TEST_ROOT) if run_res['returncode'] == 0 else None
         passed = plan_res['returncode'] == 0 and run_res['returncode'] == 0 and (verify_res is None or verify_res['returncode'] == 0)
         overall_passed = overall_passed and passed
-        live_results['vmi'] = {'run': run_res, 'verify': verify_res, 'passed': passed}
+        live_results['vendor-managed-inventory'] = {'run': run_res, 'verify': verify_res, 'passed': passed}
 
     if 'member-loyalty' in apps:
         if not (args.ml_state_dir and args.ml_api_key_file and args.ml_action_token_file):
@@ -340,7 +340,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--platform-root', type=Path, help='path to magicPlatform checkout')
     parser.add_argument('--output-dir', type=Path, help='directory for E2E summary report (never overwrites existing summary)')
-    parser.add_argument('--apps', default=','.join(ALL_APPS), help='comma-separated list from device-management,chess-room-booking,vmi,member-loyalty')
+    parser.add_argument('--apps', default=','.join(ALL_APPS), help='comma-separated list from device-management,chess-room-booking,vendor-managed-inventory,member-loyalty')
     parser.add_argument('--dry-run', action='store_true', help='run offline model/package/fixture preflight without live calls')
     parser.add_argument('--cycles', type=int, default=4, help='simulation cycles for live-stream runs')
     parser.add_argument('--dm-config', type=Path, help='device-management simulator config.json for live run')
@@ -354,11 +354,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--crb-anchor-utc', default=None)
     parser.add_argument('--crb-run-id', default=None)
     parser.add_argument('--crb-wait-seconds', type=int, default=60)
-    parser.add_argument('--vmi-mode', choices=('seed', 'replay', 'live-stream'), default='replay')
-    parser.add_argument('--vmi-service-map', type=Path, help='VMI 4-domain service-map JSON')
-    parser.add_argument('--vmi-action-url', default='https://panel.local.vpc/api/v1/apps/entity/action/execute/')
-    parser.add_argument('--vmi-state-dir', type=Path, help='VMI simulator state directory')
-    parser.add_argument('--vmi-action-token-file', type=Path, help='VMI Apps Bearer token file (0600)')
+    parser.add_argument('--vendor-managed-inventory-mode', choices=('seed', 'replay', 'live-stream'), default='replay')
+    parser.add_argument('--vendor-managed-inventory-service-map', type=Path, help='vendor-managed-inventory 4-domain service-map JSON')
+    parser.add_argument('--vendor-managed-inventory-action-url', default='https://panel.local.vpc/api/v1/apps/entity/action/execute/')
+    parser.add_argument('--vendor-managed-inventory-state-dir', type=Path, help='vendor-managed-inventory simulator state directory')
+    parser.add_argument('--vendor-managed-inventory-action-token-file', type=Path, help='vendor-managed-inventory Apps Bearer token file (0600)')
     parser.add_argument('--ml-mode', choices=('seed', 'replay', 'live-stream'), default='replay')
     parser.add_argument('--ml-gateway-url', default='https://panel.local.vpc/api/v1/gateway/services/member_loyalty_service')
     parser.add_argument('--ml-action-url', default='https://panel.local.vpc/api/v1/apps/entity/action/execute/')

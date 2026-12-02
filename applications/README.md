@@ -4,7 +4,7 @@
 
 - [设备管理验证套件](~/codespace/magicTest/applications/device-management/README.md)
 - [棋牌室预订验证套件](~/codespace/magicTest/applications/chess-room-booking/README.md)
-- [VMI 供应商管理库存验证套件](~/codespace/magicTest/applications/vmi/README.md)
+- [供应商库存与补货管理验证套件](~/codespace/magicTest/applications/vendor-managed-inventory/README.md)
 - [渠道会员积分中心验证套件](~/codespace/magicTest/applications/member-loyalty/README.md)
 - [多应用联合 E2E 验证](~/codespace/magicTest/applications/live_e2e/README.md)
 - [标准 MQTT 业务数据接入模拟器](~/codespace/magicTest/applications/mqtt_sim/README.md)

@@ -15,12 +15,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from platform_paths import resolve_app_model_root, resolve_workspace_root
 
 ROOT = Path(__file__).resolve().parents[1]
-MODEL_ROOT = resolve_app_model_root("vmi")
+MODEL_ROOT = resolve_app_model_root("vendor-managed-inventory")
 WORKSPACE = resolve_workspace_root()
 
 ACTION_KEY_RE = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
 BLOCK_KEY_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9.-]{0,63}$")
-EXPECTED_TEMPLATES = {"vmi-viewer", "warehouse-operator", "store-clerk", "supply-manager", "vmi-ingestor"}
+EXPECTED_TEMPLATES = {"inventory-viewer", "warehouse-operator", "store-clerk", "supply-manager", "inventory-ingestor"}
 
 
 def read_json(path: Path):
@@ -126,7 +126,7 @@ def validate_source(root: Path = MODEL_ROOT):
         raise ValueError("metadata authorization.entityActions does not match sorted entity actions")
     templates = auth.get("templates", [])
     if {t["key"] for t in templates} != EXPECTED_TEMPLATES:
-        raise ValueError("metadata authorization.templates must match 5 VMI templates")
+        raise ValueError("metadata authorization.templates must match 5 inventory templates")
     for template in templates:
         roles = set(template.get("roleKeys", []))
         if template.get("subjectType") == "account":
@@ -162,7 +162,7 @@ def run(mode: str, package: Path | None = None, runner: Path | None = None):
     runner = (runner or WORKSPACE / "magicRunner").expanduser().resolve()
     before = source_fingerprints()
     template = ROOT / "tooling/package_codec_test.go.txt"
-    with tempfile.TemporaryDirectory(prefix="vmi-definition-") as temp:
+    with tempfile.TemporaryDirectory(prefix="vendor-managed-inventory-definition-") as temp:
         temp_path = Path(temp)
         output = temp_path / "result"
         actual = temp_path / "definition_test.go"
@@ -175,15 +175,15 @@ def run(mode: str, package: Path | None = None, runner: Path | None = None):
         env = dict(
             os.environ,
             GOWORK="off",
-            VMI_DEFINITION_ROOT=str(MODEL_ROOT),
-            VMI_TOOLING_ROOT=str(ROOT),
-            VMI_TOOL_OUTPUT=str(output),
-            VMI_TOOL_MODE=mode,
+            INVENTORY_DEFINITION_ROOT=str(MODEL_ROOT),
+            INVENTORY_TOOLING_ROOT=str(ROOT),
+            INVENTORY_TOOL_OUTPUT=str(output),
+            INVENTORY_TOOL_MODE=mode,
         )
         if package:
-            env["VMI_INSPECT_PACKAGE"] = str(package.expanduser().resolve())
+            env["INVENTORY_INSPECT_PACKAGE"] = str(package.expanduser().resolve())
         subprocess.run(
-            ["go", "test", "-overlay", str(overlay), "./internal/modules/kernel/panel/pkg/modelpackage", "-run", "^TestVMIDefinitionTool$", "-count=1", "-v"],
+            ["go", "test", "-overlay", str(overlay), "./internal/modules/kernel/panel/pkg/modelpackage", "-run", "^TestVendorManagedInventoryDefinitionTool$", "-count=1", "-v"],
             cwd=runner,
             env=env,
             check=True,
@@ -216,10 +216,10 @@ def write_bundle(destination: Path, files: dict[str, bytes]):
     checksum = hashlib.sha256((destination / "package.zip").read_bytes()).hexdigest()
     (destination / "SHA256SUMS").write_text(f"{checksum}  package.zip\n", encoding="utf-8")
     (destination / "README.md").write_text(
-        "# VMI 供应商管理库存候选模型包\n\n"
-        "- [package.zip](~/dataspace/magicPlatform/apps/models/vmi/package/package.zip)\n"
-        "- [source-checks.json](~/dataspace/magicPlatform/apps/models/vmi/package/source-checks.json)\n"
-        "- [schema-preflight.json](~/dataspace/magicPlatform/apps/models/vmi/package/schema-preflight.json)\n",
+        "# 供应商库存与补货管理候选模型包\n\n"
+        "- [package.zip](~/dataspace/magicPlatform/apps/models/vendor-managed-inventory/package/package.zip)\n"
+        "- [source-checks.json](~/dataspace/magicPlatform/apps/models/vendor-managed-inventory/package/source-checks.json)\n"
+        "- [schema-preflight.json](~/dataspace/magicPlatform/apps/models/vendor-managed-inventory/package/schema-preflight.json)\n",
         encoding="utf-8",
     )
 

@@ -40,7 +40,7 @@ def main():
         virtual = runner / 'internal/modules/kernel/panel/pkg/common' / ('zz_' + temp.name.replace('-', '_') + '_test.go')
         overlay = temp / 'overlay.json'
         overlay.write_text(json.dumps({'Replace': {str(virtual): str(actual)}}))
-        for app in ('device-management', 'chess-room-booking', 'vmi', 'member-loyalty'):
+        for app in ('device-management', 'chess-room-booking', 'vendor-managed-inventory', 'member-loyalty'):
             output = temp / (app + '.json')
             env = dict(os.environ, GOWORK='off', DEMO_AUTH_ROOT=str(models_root), DEMO_AUTH_APPLICATION=app,
                        DEMO_AUTH_WRITE='1' if args.write else '0', DEMO_AUTH_OUTPUT=str(output))

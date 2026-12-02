@@ -397,10 +397,10 @@ TARGETS: Tuple[TestTarget, ...] = (
         ),
     ),
     TestTarget(
-        key="app-vmi-unit",
+        key="app-vendor-managed-inventory-unit",
         goal="applications",
-        title="VMI 核心供应链离线校验与分域模拟器单测",
-        description="验证 VMI 12 实体/26 页定义、4 个内建功能块、2 个 CreateEffect 与 4 域模拟器回归。",
+        title="供应商库存与补货管理离线校验与分域模拟器单测",
+        description="验证供应商库存与补货管理 12 实体/26 页定义、4 个内建功能块、2 个 CreateEffect 与 4 域模拟器回归。",
         workdir=ROOT_DIR,
         command=(
             sys.executable,
@@ -409,7 +409,7 @@ TARGETS: Tuple[TestTarget, ...] = (
             "unittest",
             "discover",
             "-s",
-            "applications/vmi/tooling",
+            "applications/vendor-managed-inventory/tooling",
             "-p",
             "test_*.py",
             "-v",
@@ -483,7 +483,7 @@ TARGETS: Tuple[TestTarget, ...] = (
         key="app-mqtt-sim-unit",
         goal="applications",
         title="标准 MQTT 业务数据模拟器离线单测",
-        description="验证纯标准库 MQTT 3.1.1/5.0 WSS/TCP 客户端及设备管理、VMI、棋牌室三款应用 MQTT 业务数据模拟器闭环与权限反例。",
+        description="验证纯标准库 MQTT 3.1.1/5.0 WSS/TCP 客户端及设备管理、供应商库存与补货管理、棋牌室预订管理、渠道会员积分中心四款应用 MQTT 业务数据模拟器闭环与权限反例。",
         workdir=ROOT_DIR,
         command=(
             sys.executable,

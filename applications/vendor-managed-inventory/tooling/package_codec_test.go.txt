@@ -22,9 +22,9 @@ import (
 	"github.com/muidea/magicRunner/pkg/definitionjson"
 )
 
-func TestVMIDefinitionTool(t *testing.T) {
-	root, out := os.Getenv("VMI_DEFINITION_ROOT"), os.Getenv("VMI_TOOL_OUTPUT")
-	toolingRoot := os.Getenv("VMI_TOOLING_ROOT")
+func TestVendorManagedInventoryDefinitionTool(t *testing.T) {
+	root, out := os.Getenv("INVENTORY_DEFINITION_ROOT"), os.Getenv("INVENTORY_TOOL_OUTPUT")
+	toolingRoot := os.Getenv("INVENTORY_TOOLING_ROOT")
 	if toolingRoot == "" {
 		toolingRoot = root
 	}
@@ -52,7 +52,7 @@ func TestVMIDefinitionTool(t *testing.T) {
 		OperationID string                  `json:"operationId"`
 	}
 	readFrom(toolingRoot, "tooling/testdata/write-identity.json", &identityFixture)
-	identityProbe := &bc.EntityValueWriteRequest{APIVersion: bc.EntityValueWriteAPIVersion, OperationID: identityFixture.OperationID, Identity: identityFixture.Identity, Entity: "/vmi/warehouse", Operation: "create"}
+	identityProbe := &bc.EntityValueWriteRequest{APIVersion: bc.EntityValueWriteAPIVersion, OperationID: identityFixture.OperationID, Identity: identityFixture.Identity, Entity: "/inventory/warehouse", Operation: "create"}
 	if err := identityProbe.Validate(); err != nil {
 		t.Fatal("simulator identity does not satisfy Base contract", err)
 	}
@@ -182,7 +182,7 @@ func TestVMIDefinitionTool(t *testing.T) {
 		t.Fatalf("expected 5 CAS templates, got %d", len(parsed.Artifact.Application.Authorization.Templates))
 	}
 
-	p := provider.NewRemoteProvider("vmi-definition-offline", nil)
+	p := provider.NewRemoteProvider("vendor-managed-inventory-definition-offline", nil)
 	tableModels := []models.Model{}
 	fieldCount := 0
 	for _, e := range parsed.Artifact.Entities {
@@ -342,7 +342,7 @@ func TestVMIDefinitionTool(t *testing.T) {
 	negativeCases++
 
 	payload := built.Payload
-	if target := os.Getenv("VMI_INSPECT_PACKAGE"); target != "" {
+	if target := os.Getenv("INVENTORY_INSPECT_PACKAGE"); target != "" {
 		payload, err = os.ReadFile(target)
 		if err != nil {
 			t.Fatal(err)
@@ -386,7 +386,7 @@ func TestVMIDefinitionTool(t *testing.T) {
 		t.Fatal(err)
 	}
 	report := map[string]any{
-		"schemaVersion":           "vmi.source-check/v1",
+		"schemaVersion":           "vendor-managed-inventory.source-check/v1",
 		"status":                  "offline-definition-validated",
 		"applicationKey":          application.Name,
 		"applicationUuid":         application.UUID,

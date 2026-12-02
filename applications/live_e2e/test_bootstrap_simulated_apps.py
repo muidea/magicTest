@@ -689,7 +689,7 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
                 if method == "POST" and req_path == "/api/v1/web/proxy/portal/service/subscriptions/":
                     return {"value": {"phase": "complete"}}
                 if method == "POST" and req_path == "/api/v1/web/proxy/portal/service/credentials/":
-                    return {"value": {"endpointId": 301, "apiKey": "dm-key-1"}}
+                    return {"value": {"endpointId": 301, "clientId": "dm-client-1", "apiKey": "dm-key-1"}}
                 if method == "PUT":
                     return {"value": {}}
                 raise AssertionError(f"unexpected call {method} {path}")
@@ -714,19 +714,19 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
             self.assertTrue(bool(svc_payload["description"].strip()))
 
     def test_vmi_app_spec_and_reuse_existing_inspect(self):
-        self.assertIn("vmi", bsa.APP_SPECS)
+        self.assertIn("vendor-managed-inventory", bsa.APP_SPECS)
         self.assertIn("member-loyalty", bsa.APP_SPECS)
         self.assertEqual(
-            bsa.parse_apps("device-management,chess-room-booking,vmi,member-loyalty"),
-            ["device-management", "chess-room-booking", "vmi", "member-loyalty"],
+            bsa.parse_apps("device-management,chess-room-booking,vendor-managed-inventory,member-loyalty"),
+            ["device-management", "chess-room-booking", "vendor-managed-inventory", "member-loyalty"],
         )
 
-        sim_tool_dir = APPLICATIONS_ROOT / "vmi/tooling"
+        sim_tool_dir = APPLICATIONS_ROOT / "vendor-managed-inventory/tooling"
         if str(sim_tool_dir) not in sys.path:
             sys.path.insert(0, str(sim_tool_dir))
         import simulation_tool as vmi_sim
 
-        self.assertEqual(bsa.APP_SPECS["vmi"]["serviceProfiles"], vmi_sim.VMI_DOMAIN_SERVICES)
+        self.assertEqual(bsa.APP_SPECS["vendor-managed-inventory"]["serviceProfiles"], vmi_sim.DOMAIN_SERVICES)
 
         plan = bsa.build_dry_run_plan(
             type("Args", (), {
@@ -738,9 +738,9 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
                 "state_dir": Path("/tmp/bsa-dry-run"),
             })(),
             bsa.resolve_platform_root(),
-            ["vmi", "member-loyalty"],
+            ["vendor-managed-inventory", "member-loyalty"],
         )
-        self.assertEqual(len(plan["apps"]["vmi"]["serviceProfiles"]), 4)
+        self.assertEqual(len(plan["apps"]["vendor-managed-inventory"]["serviceProfiles"]), 4)
         self.assertEqual(plan["apps"]["member-loyalty"]["uuid"], "b411754ba4b45c26bf09d85f4351e43f")
 
         with tempfile.TemporaryDirectory(prefix="bsa-vmi-") as tmp:
@@ -764,7 +764,7 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
                     secrets_dir=secrets_dir,
                     platform_root=bsa.resolve_platform_root(),
                     services_info={},
-                    apps=["vmi"],
+                    apps=["vendor-managed-inventory"],
                     ca_file=None,
                     trust_leaf=False,
                     cycles=1,
@@ -776,17 +776,17 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
 
             self.assertEqual([c[-1] for c in seen_cmds], ["inspect"])
             self.assertIn("--service-map", seen_cmds[0])
-            self.assertEqual(res["vmi"]["status"], "reused_non_empty_readonly_inspected")
-            self.assertEqual(res["vmi"]["inspect"]["totalRecords"], 18)
-            self.assertEqual(len(res["vmi"]["serviceUrls"]), 4)
+            self.assertEqual(res["vendor-managed-inventory"]["status"], "reused_non_empty_readonly_inspected")
+            self.assertEqual(res["vendor-managed-inventory"]["inspect"]["totalRecords"], 18)
+            self.assertEqual(len(res["vendor-managed-inventory"]["serviceUrls"]), 4)
 
     def test_vmi_provisions_four_disjoint_domain_services_and_portal_subscriptions(self):
-        sim_tool_dir = APPLICATIONS_ROOT / "vmi/tooling"
+        sim_tool_dir = APPLICATIONS_ROOT / "vendor-managed-inventory/tooling"
         if str(sim_tool_dir) not in sys.path:
             sys.path.insert(0, str(sim_tool_dir))
         import simulation_tool as vmi_sim
 
-        entities = sorted(vmi_sim.VMI_ENTITY_TO_SERVICE_KEY)
+        entities = sorted(vmi_sim.ENTITY_TO_SERVICE_KEY)
         caps = [
             {
                 "id": 1000 + idx,
@@ -837,13 +837,13 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
                     self._send(200, {
                         "values": [
                             {
-                                "key": "vmi-ingestor",
+                                "key": "inventory-ingestor",
                                 "subjectType": "endpoint",
                                 "status": 2,
                                 "roleRefs": [{"module": "/applications/dep-vmi-1", "key": "application-data-write"}],
                             },
                             {
-                                "key": "vmi-manager",
+                                "key": "supply-manager",
                                 "subjectType": "account",
                                 "status": 2,
                                 "roleRefs": [{"module": "/applications/dep-vmi-1", "key": "application-data-write"}],
@@ -864,7 +864,7 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
                         "value": {
                             "id": 88,
                             "effectiveRoles": [{"module": "/applications/dep-vmi-1", "key": "application-data-write"}],
-                            "templateRefs": [{"key": "vmi-manager"}],
+                            "templateRefs": [{"key": "supply-manager"}],
                         }
                     })
                     return
@@ -896,7 +896,7 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
                     return
                 if path == "/api/v1/web/proxy/portal/service/credentials/":
                     svc_id = int(body["service"])
-                    self._send(200, {"value": {"endpointId": 300 + svc_id, "apiKey": f"vmi-secret-{svc_id}"}})
+                    self._send(200, {"value": {"endpointId": 300 + svc_id, "clientId": f"vmi-client-{svc_id}", "apiKey": f"vmi-secret-{svc_id}"}})
                     return
                 self._send(404, {"error": {"message": f"unexpected POST {path}"}})
 
@@ -928,9 +928,9 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
                     sess,
                     secrets_dir,
                     namespace="panel",
-                    apps=["vmi"],
+                    apps=["vendor-managed-inventory"],
                     installations={
-                        "vmi": {
+                        "vendor-managed-inventory": {
                             "deploymentId": "dep-vmi-1",
                             "runtimeApplicationUuid": "rt-vmi-1",
                         }
@@ -945,7 +945,7 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
                 self.assertEqual(len(all_bound_cap_ids), len(set(all_bound_cap_ids)))
                 self.assertEqual(set(all_bound_cap_ids), {c["id"] for c in caps})
 
-                vmi_info = provisioned["vmi"]
+                vmi_info = provisioned["vendor-managed-inventory"]
                 self.assertEqual(vmi_info["mode"], "domain-services")
                 self.assertEqual(len(vmi_info["services"]), 4)
                 self.assertEqual(len(mock_state["subscribed_service_ids"]), 4)
@@ -953,10 +953,10 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
                 self.assertEqual(len(mock_state["endpoint_role_puts"]), 4)
                 for svc_key, info in vmi_info["services"].items():
                     key_path = Path(info["apiKeyFile"])
-                    self.assertEqual(key_path.name, f"vmi.{svc_key}.api-key")
+                    self.assertEqual(key_path.name, f"vendor-managed-inventory.{svc_key}.api-key")
                     self.assertTrue(key_path.is_file())
                     self.assertEqual(stat.S_IMODE(key_path.stat().st_mode), 0o600)
-                    self.assertEqual(info["endpointTemplateKey"], "vmi-ingestor")
+                    self.assertEqual(info["endpointTemplateKey"], "inventory-ingestor")
         finally:
             server.shutdown()
             server.server_close()
@@ -968,7 +968,7 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
         enabled_other = "app-other-enabled-operator"
         disabled_stale = "app-00c3bc804c879d1bc74601703f001cd2-warehouse-operator"
         new_acc_tpl = f"app-{dep_id}-warehouse-operator"
-        new_ep_tpl = f"app-{dep_id}-vmi-ingestor"
+        new_ep_tpl = f"app-{dep_id}-inventory-ingestor"
         calls: list[tuple[str, str, dict | None]] = []
 
         class _FakeSession:
@@ -1132,7 +1132,7 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
             plan = json.loads(buf.getvalue())
             self.assertEqual(
                 list(plan["apps"].keys()),
-                ["device-management", "chess-room-booking", "vmi", "member-loyalty"],
+                ["device-management", "chess-room-booking", "vendor-managed-inventory", "member-loyalty"],
             )
             self.assertEqual(plan["importsOriginalDefinitions"], expect_defs)
 
@@ -1154,12 +1154,12 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
                 "command": "import-definitions",
                 "baseUrl": "https://panel.local.vpc",
                 "namespace": "panel",
-                "apps": ["vmi"],
-                "definitions": {"vmi": {"definitionId": 99}},
+                "apps": ["vendor-managed-inventory"],
+                "definitions": {"vendor-managed-inventory": {"definitionId": 99}},
             }
             merged = bsa.merge_bootstrap_summary(summary_path, partial)
             self.assertEqual(merged["command"], "import-definitions")
-            self.assertEqual(merged["definitions"], {"vmi": {"definitionId": 99}})
+            self.assertEqual(merged["definitions"], {"vendor-managed-inventory": {"definitionId": 99}})
             self.assertEqual(merged["portal"], {"device-management": {"serviceId": 2}})
             self.assertEqual(merged["crbOperator"], {"account": "crb-sim-operator"})
             self.assertEqual(merged["simulation"], {"device-management": {"confirmed": 260}})

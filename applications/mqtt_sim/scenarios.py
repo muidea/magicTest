@@ -35,7 +35,7 @@ MQTT_APP_SPECS: dict[str, dict[str, Any]] = {
     "vendor-managed-inventory": {
         "showName": "供应商库存与补货管理",
         "instanceKey": "vendor-managed-inventory",
-        "pkgPath": "vendorManagedInventory",
+        "pkgPath": "inventory",
         "serviceKeys": ("store_inventory_service", "replenishment_order_service"),
         "defaultKeyFiles": {
             "inventory": "vendor-managed-inventory.store_inventory_service.api-key",
@@ -821,7 +821,7 @@ def _find_or_open_vmi_order(
     replenishment_client: MQTTClient,
     ledger: LedgerWriter,
 ) -> int:
-    base = "vendor-managed-inventory/vendorManagedInventory"
+    base = "vendor-managed-inventory/inventory"
     orders_res = _call_and_record(
         replenishment_client, ledger, app="vendor-managed-inventory", role="lookup-replenishmentOrder",
         topic=f"{base}/replenishmentOrder/query", payload={"pageSize": 50},
@@ -872,7 +872,7 @@ def _run_vmi(
     timeout: float,
     ledger: LedgerWriter,
 ) -> dict[str, Any]:
-    base = "vendor-managed-inventory/vendorManagedInventory"
+    base = "vendor-managed-inventory/inventory"
     inv_key = api_keys["inventory"]
     rep_key = api_keys["replenishment"]
     inv_user = (client_ids or {}).get("inventory")

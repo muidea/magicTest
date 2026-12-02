@@ -9,7 +9,7 @@
 | 应用 | 入站写 Topic（客户端免租户前缀） | 业务语义 | 出站事件 & 派生闭环 | 安全反例探针 |
 | --- | --- | --- | --- | --- |
 | `device-management` | `device-management/deviceManagement/telemetry/create`<br>`device-management/deviceManagement/maintenance/create` | 传感器遥测曲线/越限尖峰上报（MQTT 5.0 + 3.1.1）；移动巡检维保记录补传 | `telemetry/created`、`maintenance/created`；触发 `telemetry-threshold-alarms` 派生 `alarm`（`alarm/query` 回读确认） | `alarm/create` 被拒、`device/action/retire` 无动作权限被拒 |
-| `vendor-managed-inventory` | `vendor-managed-inventory/vendorManagedInventory/stockMovement/create`<br>`vendor-managed-inventory/vendorManagedInventory/replenishmentLine/create` | 仓库 PDA / RFID 扫码出入库流水（`store_inventory_service`）；门店补货行流（`replenishment_order_service`） | `stockMovement/created`、`replenishmentLine/created`；大额异动分别触发 `movement-alert` 与 `line-alert` 派生 `inventoryAlert` | `inventoryAlert/create` 被拒 |
+| `vendor-managed-inventory` | `vendor-managed-inventory/inventory/stockMovement/create`<br>`vendor-managed-inventory/inventory/replenishmentLine/create` | 仓库 PDA / RFID 扫码出入库流水（`store_inventory_service`）；门店补货行流（`replenishment_order_service`） | `stockMovement/created`、`replenishmentLine/created`；大额异动分别触发 `movement-alert` 与 `line-alert` 派生 `inventoryAlert` | `inventoryAlert/create` 被拒 |
 | `chess-room-booking` | `chess-room-booking/chessRoomBooking/bookingOrder/create`<br>`chess-room-booking/chessRoomBooking/bookingIntake/create` | 自助机 / 多渠道预约单创建与核销接入中继 | `bookingIntake/created`；单条消息双派生 `roomOccupancy` 与 `orderEvent`（`effectCount == 2`） | `roomOccupancy/create` 被拒 |
 | `member-loyalty` | `member-loyalty/memberLoyalty/loyaltyOrderSync/create` | POS / 全渠道订单消费回传流水 | `loyaltyOrderSync/created`；消费 >= 100 触发 `loyalty.calculateReward` 派生 `creditReward` | `creditReward/create` 被拒 |
 

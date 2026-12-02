@@ -25,46 +25,46 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from platform_paths import resolve_app_model_root
 
 ROOT = Path(__file__).resolve().parents[1]
-MODEL_ROOT = resolve_app_model_root("vmi")
-PKG_PREFIX = "vmi"
+MODEL_ROOT = resolve_app_model_root("vendor-managed-inventory")
+PKG_PREFIX = "inventory"
 SERVICE_KEY_RE = re.compile(r"^[a-z][a-z0-9_]{2,63}$")
 
-VMI_DOMAIN_SERVICES: tuple[dict[str, Any], ...] = (
+DOMAIN_SERVICES: tuple[dict[str, Any], ...] = (
     {
-        "key": "vmi_catalog_service",
+        "key": "inventory_catalog_service",
         "domain": "catalog",
-        "showName": "VMI 供应商与商品目录服务",
+        "showName": "供应商与商品目录服务",
         "description": "维护多级供应商体系、标准商品目录、保质效期及 SKU 规格价格",
         "entities": ("supplier", "product", "productSpec"),
     },
     {
-        "key": "vmi_warehouse_service",
+        "key": "inventory_warehouse_service",
         "domain": "warehouse",
-        "showName": "VMI 仓储与货架库位服务",
+        "showName": "仓储与货架库位服务",
         "description": "维护区域中心仓库及温区货架库位容量配置",
         "entities": ("warehouse", "shelf"),
     },
     {
-        "key": "vmi_inventory_service",
+        "key": "store_inventory_service",
         "domain": "inventory",
-        "showName": "VMI 门店库存与出入库告警服务",
+        "showName": "门店库存与出入库告警服务",
         "description": "管理补货门店、在库 SKU 水位、出入库流水及自动派生库存告警",
         "entities": ("store", "storeInventory", "stockMovement", "inventoryAlert"),
     },
     {
-        "key": "vmi_replenishment_service",
+        "key": "replenishment_order_service",
         "domain": "replenishment",
-        "showName": "VMI 调拨通知与补货订单服务",
+        "showName": "调拨通知与补货订单服务",
         "description": "处理调拨通知单（自动编号/累计器/待办）、补货订单审批履约及订单明细",
         "entities": ("consignmentNote", "replenishmentOrder", "replenishmentLine"),
     },
 )
 
-VMI_SERVICE_BY_KEY: dict[str, dict[str, Any]] = {svc["key"]: svc for svc in VMI_DOMAIN_SERVICES}
-VMI_SERVICE_KEY_BY_DOMAIN: dict[str, str] = {svc["domain"]: svc["key"] for svc in VMI_DOMAIN_SERVICES}
-VMI_ENTITY_TO_SERVICE_KEY: dict[str, str] = {
+SERVICE_BY_KEY: dict[str, dict[str, Any]] = {svc["key"]: svc for svc in DOMAIN_SERVICES}
+SERVICE_KEY_BY_DOMAIN: dict[str, str] = {svc["domain"]: svc["key"] for svc in DOMAIN_SERVICES}
+ENTITY_TO_SERVICE_KEY: dict[str, str] = {
     entity: svc["key"]
-    for svc in VMI_DOMAIN_SERVICES
+    for svc in DOMAIN_SERVICES
     for entity in svc["entities"]
 }
 
@@ -79,25 +79,25 @@ def require(ok: bool, message: str) -> None:
 
 
 def service_key_for_entity(entity_name: str) -> str:
-    svc_key = VMI_ENTITY_TO_SERVICE_KEY.get(entity_name)
+    svc_key = ENTITY_TO_SERVICE_KEY.get(entity_name)
     require(svc_key is not None, f"unknown VMI entity for domain routing: {entity_name!r}")
     return str(svc_key)
 
 
 def resolve_domain_filter(raw: str | None) -> tuple[str, ...]:
     if raw is None or not raw.strip():
-        return tuple(svc["key"] for svc in VMI_DOMAIN_SERVICES)
+        return tuple(svc["key"] for svc in DOMAIN_SERVICES)
     tokens = [tok.strip() for tok in raw.split(",") if tok.strip()]
     require(bool(tokens), "empty --domains filter")
     selected_set: set[str] = set()
     for tok in tokens:
-        if tok in VMI_SERVICE_BY_KEY:
+        if tok in SERVICE_BY_KEY:
             selected_set.add(tok)
-        elif tok in VMI_SERVICE_KEY_BY_DOMAIN:
-            selected_set.add(VMI_SERVICE_KEY_BY_DOMAIN[tok])
+        elif tok in SERVICE_KEY_BY_DOMAIN:
+            selected_set.add(SERVICE_KEY_BY_DOMAIN[tok])
         else:
             raise Failure(f"unknown VMI domain or service key: {tok!r}")
-    return tuple(svc["key"] for svc in VMI_DOMAIN_SERVICES if svc["key"] in selected_set)
+    return tuple(svc["key"] for svc in DOMAIN_SERVICES if svc["key"] in selected_set)
 
 
 def validate_domain_services(model_root: Path = MODEL_ROOT) -> None:
@@ -106,7 +106,7 @@ def validate_domain_services(model_root: Path = MODEL_ROOT) -> None:
     require(bool(model_entities), f"no entity definitions found under {entities_dir}")
 
     seen: dict[str, str] = {}
-    for svc in VMI_DOMAIN_SERVICES:
+    for svc in DOMAIN_SERVICES:
         svc_key = str(svc["key"])
         require(bool(SERVICE_KEY_RE.fullmatch(svc_key)), f"invalid service key format: {svc_key!r}")
         for ent in svc["entities"]:
@@ -200,7 +200,7 @@ def simulation_plan(anchor_utc: str | None = None, run_id: str | None = None, mo
     ]
 
     return {
-        "schemaVersion": "vmi.simulation-plan/v1",
+        "schemaVersion": "vendor-managed-inventory.simulation-plan/v1",
         "mode": mode,
         "runId": rid,
         "anchorUtc": iso_utc(anchor),
@@ -212,7 +212,7 @@ def simulation_plan(anchor_utc: str | None = None, run_id: str | None = None, mo
                 "description": svc["description"],
                 "entities": list(svc["entities"]),
             }
-            for svc in VMI_DOMAIN_SERVICES
+            for svc in DOMAIN_SERVICES
         ],
         "creates": creates,
         "actions": actions,
@@ -330,23 +330,23 @@ def load_service_routes(args: argparse.Namespace) -> dict[str, dict[str, str]]:
         require(isinstance(raw_doc, dict) and isinstance(raw_doc.get("services"), dict), "service-map requires object field 'services'")
         routes: dict[str, dict[str, str]] = {}
         for svc_key, cfg in raw_doc["services"].items():
-            require(svc_key in VMI_SERVICE_BY_KEY, f"unknown serviceKey in service-map: {svc_key!r}")
+            require(svc_key in SERVICE_BY_KEY, f"unknown serviceKey in service-map: {svc_key!r}")
             require(isinstance(cfg, dict), f"service-map entry {svc_key!r} must be an object")
             svc_url = str(cfg.get("serviceUrl") or "").strip().rstrip("/")
             require(bool(svc_url), f"service-map entry {svc_key!r} missing serviceUrl")
             key_file = cfg.get("apiKeyFile")
             require(bool(key_file), f"service-map entry {svc_key!r} missing apiKeyFile")
-            api_key = _read_secret(str(key_file), f"VMI_SIM_API_KEY_{svc_key.upper()}", f"ApiKey ({svc_key})")
+            api_key = _read_secret(str(key_file), f"INVENTORY_SIM_API_KEY_{svc_key.upper()}", f"ApiKey ({svc_key})")
             routes[svc_key] = {"serviceUrl": svc_url, "apiKey": api_key}
         require(bool(routes), "service-map services object is empty")
         return routes
 
     base_svc_url = str(args.service_url or "").strip().rstrip("/")
     require(bool(base_svc_url), "missing --service-url or --service-map")
-    api_key = _read_secret(args.api_key_file, "VMI_SIM_API_KEY", "ApiKey")
+    api_key = _read_secret(args.api_key_file, "INVENTORY_SIM_API_KEY", "ApiKey")
     return {
         svc["key"]: {"serviceUrl": base_svc_url, "apiKey": api_key}
-        for svc in VMI_DOMAIN_SERVICES
+        for svc in DOMAIN_SERVICES
     }
 
 
@@ -393,7 +393,7 @@ def inspect_remote(
     selected_services: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     selected = selected_services or tuple(
-        svc["key"] for svc in VMI_DOMAIN_SERVICES if svc["key"] in routes
+        svc["key"] for svc in DOMAIN_SERVICES if svc["key"] in routes
     )
     require(bool(selected), "no services selected for inspection")
     counts: dict[str, int] = {}
@@ -404,7 +404,7 @@ def inspect_remote(
         route = routes[svc_key]
         headers = _gateway_headers(route["apiKey"])
         svc_total = 0
-        for name in VMI_SERVICE_BY_KEY[svc_key]["entities"]:
+        for name in SERVICE_BY_KEY[svc_key]["entities"]:
             _, doc = _http_json(opener, "GET", f"{route['serviceUrl']}/{name}_query?{query_qs}", headers)
             pagination = doc.get("pagination") or {}
             cnt = int(pagination.get("total") if pagination.get("total") is not None else len(doc.get("values") or []))
@@ -481,7 +481,7 @@ def run_plan(args: argparse.Namespace) -> dict[str, Any]:
         svc_key = step.get("serviceKey") or service_key_for_entity(step["entity"])
         require(svc_key in routes, f"missing service route for {svc_key!r}")
 
-    action_token = _read_secret(args.action_token_file, "VMI_SIM_ACTION_TOKEN", "ActionToken")
+    action_token = _read_secret(args.action_token_file, "INVENTORY_SIM_ACTION_TOKEN", "ActionToken")
     state_dir = Path(args.state_dir).expanduser().resolve()
     state_dir.mkdir(parents=True, exist_ok=True)
     journal_path = state_dir / "journal.json"
@@ -514,7 +514,7 @@ def run_plan(args: argparse.Namespace) -> dict[str, Any]:
         require(isinstance(scope, dict) and bool(scope.get("deploymentId")), "missing execution identity from Gateway create receipt")
         norm_scope = _normalize_action_identity(scope)
         sep = "&" if "?" in args.action_url else "?"
-        action_url = f"{args.action_url}{sep}{urlencode({'application': 'vmi', 'deploymentId': norm_scope['deploymentId']})}"
+        action_url = f"{args.action_url}{sep}{urlencode({'application': 'vendor-managed-inventory', 'deploymentId': norm_scope['deploymentId']})}"
         for idx, act in enumerate(actions):
             sig = f"{idx}:{act['targetKey']}:{act['action']}"
             if sig in completed_actions:
@@ -560,12 +560,12 @@ def run_plan(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _check_domain_isolation(routes: dict[str, dict[str, str]], opener) -> dict[str, Any]:
-    if "vmi_warehouse_service" in routes and "vmi_replenishment_service" in routes:
-        probe_svc, foreign_svc = "vmi_warehouse_service", "vmi_replenishment_service"
+    if "inventory_warehouse_service" in routes and "replenishment_order_service" in routes:
+        probe_svc, foreign_svc = "inventory_warehouse_service", "replenishment_order_service"
     else:
-        ordered = [svc["key"] for svc in VMI_DOMAIN_SERVICES if svc["key"] in routes]
+        ordered = [svc["key"] for svc in DOMAIN_SERVICES if svc["key"] in routes]
         probe_svc, foreign_svc = ordered[0], ordered[1]
-    foreign_entity = VMI_SERVICE_BY_KEY[foreign_svc]["entities"][0]
+    foreign_entity = SERVICE_BY_KEY[foreign_svc]["entities"][0]
     probe_route = routes[probe_svc]
     probe_url = f"{probe_route['serviceUrl']}/{foreign_entity}_query?_pageNum=1&_pageSize=1"
     status_code = _http_status(
@@ -593,13 +593,13 @@ def verify_plan(args: argparse.Namespace) -> dict[str, Any]:
         require(svc_key in routes, f"missing service route for selected domain service {svc_key!r}")
 
     opener = _build_opener(args.ca_file, args.trust_leaf)
-    check_alerts = "vmi_inventory_service" in selected
+    check_alerts = "store_inventory_service" in selected
     expected_alerts = 0
     if args.plan is not None:
         plan = strict_json(Path(args.plan).read_text(encoding="utf-8"))
         expected_alerts = int(plan["expectedAlertCount"])
     elif check_alerts:
-        raise Failure("--plan is required when verifying vmi_inventory_service")
+        raise Failure("--plan is required when verifying store_inventory_service")
 
     deadline = time.monotonic() + max(1, int(args.wait_seconds))
     while True:
