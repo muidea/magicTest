@@ -206,6 +206,11 @@ class VendorManagedInventorySimulationToolTests(unittest.TestCase):
         live_a = simulation_tool.simulation_plan(mode="live-stream")
         live_b = simulation_tool.simulation_plan(mode="live-stream")
         self.assertNotEqual(live_a["runId"], live_b["runId"])
+        now_utc = simulation_tool.datetime.now(simulation_tool.timezone.utc)
+        for step in (*live_a["creates"], *live_a["postActionCreates"]):
+            occ = step["values"].get("occurredAt")
+            if occ is not None:
+                self.assertLessEqual(simulation_tool.parse_utc(occ), now_utc)
 
         seen_keys: set[str] = set()
         for step in (*first["creates"], *first["postActionCreates"]):

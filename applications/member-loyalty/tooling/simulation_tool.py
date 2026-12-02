@@ -78,7 +78,7 @@ def strict_json(raw: bytes | str) -> Any:
 
 def parse_utc(raw: str | None) -> datetime:
     if not raw:
-        return datetime.now(timezone.utc).replace(microsecond=0)
+        return datetime.now(timezone.utc).replace(microsecond=0) - timedelta(minutes=20)
     parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
     require(parsed.tzinfo is not None, "explicit timezone required")
     return parsed.astimezone(timezone.utc).replace(microsecond=0)

@@ -154,7 +154,16 @@ def deploy_seed_and_verify(
         except (OSError, json.JSONDecodeError, KeyError):
             vmi_store_codes = []
 
-    if reuse_existing and action in ("seed-data", "all"):
+    journal_path = app_state_dir / "journal.json"
+    preflighted = False
+    if journal_path.is_file():
+        try:
+            journal_doc = json.loads(journal_path.read_text(encoding="utf-8"))
+            preflighted = bool(journal_doc.get("preflight") or journal_doc.get("ids") or journal_doc.get("actions"))
+        except (OSError, json.JSONDecodeError):
+            preflighted = False
+
+    if reuse_existing and action in ("seed-data", "all") and not preflighted:
         inspect_raw = run_subprocess([
             sys.executable, "-B", str(sim_tool),
             "--service-url", svc_url,

@@ -202,7 +202,8 @@ def deploy_seed_and_verify(
     preflighted = False
     if journal_path.is_file():
         try:
-            preflighted = bool(json.loads(journal_path.read_text(encoding="utf-8")).get("preflight"))
+            journal_doc = json.loads(journal_path.read_text(encoding="utf-8"))
+            preflighted = bool(journal_doc.get("preflight") or journal_doc.get("ids") or journal_doc.get("actions"))
         except (OSError, json.JSONDecodeError):
             preflighted = False
 
