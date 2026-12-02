@@ -819,17 +819,11 @@ def ensure_installations(
             for row in existing
             if row.get("applicationUuid") == spec["uuid"] and row.get("instanceKey")
         }
-        instance_key = str(spec["instanceKey"])
-        if instance_key in used_instance_keys:
-            suffix = 2
-            while f"{instance_key}-{suffix}" in used_instance_keys:
-                suffix += 1
-            instance_key = f"{instance_key}-{suffix}"
-
+        base_instance_key = str(spec["instanceKey"])
         req_body: dict[str, Any] = {
             "sourceKind": "model-package",
             "packageId": package_id,
-            "instanceKey": instance_key,
+            "instanceKey": base_instance_key,
             "instanceName": spec["instanceName"],
             "expectedDigest": source_digest,
             "reason": f"bootstrap simulated app {app_key}",
@@ -837,11 +831,29 @@ def ensure_installations(
         if spec["storageRequired"] and (storage_opts.get("allocation") or {}).get("available", True):
             req_body["storageProvisioning"] = {"mode": "allocate"}
 
-        req_doc = session.proxy_json(
-            "POST",
-            "/api/v1/web/proxy/panel/application/deployment-requests/",
-            payload=req_body,
-        )
+        req_doc: dict[str, Any] | None = None
+        suffix = 1
+        while True:
+            candidate_key = base_instance_key if suffix == 1 else f"{base_instance_key}-{suffix}"
+            if candidate_key in used_instance_keys:
+                if suffix >= 20:
+                    raise BootstrapError(f"exhausted instanceKey candidates for {app_key}")
+                suffix += 1
+                continue
+            req_body["instanceKey"] = candidate_key
+            try:
+                req_doc = session.proxy_json(
+                    "POST",
+                    "/api/v1/web/proxy/panel/application/deployment-requests/",
+                    payload=req_body,
+                )
+                break
+            except BootstrapError as exc:
+                if "use a new instanceKey" in str(exc) and suffix < 20:
+                    used_instance_keys.add(candidate_key)
+                    suffix += 1
+                    continue
+                raise
         req_row = req_doc.get("value") or {}
         req_id = int(req_row["id"])
         req_version = int(req_row.get("version") or 1)
