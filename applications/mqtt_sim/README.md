@@ -1,6 +1,6 @@
 # 模拟应用标准 MQTT 业务数据接入模拟器
 
-`mqtt_sim` 作为平台四款标准模拟应用（`device-management`、`vmi`、`chess-room-booking`、`member-loyalty`）的标准 MQTT（3.1.1 与 5.0）业务数据接入验证工具，采用零第三方依赖的纯 Python 3 标准库实现（支持 `wss://<mqttHost>/mqtt` 与 `mqtt://<host>:<port>`），直接复用平台 `magicDataHub -> magicGateway -> magicBase` 链路与 CAS Endpoint ApiKey 实时鉴权。
+`mqtt_sim` 作为平台四款标准模拟应用（`device-management`、`vendor-managed-inventory`、`chess-room-booking`、`member-loyalty`）的标准 MQTT（3.1.1 与 5.0）业务数据接入验证工具，采用零第三方依赖的纯 Python 3 标准库实现（支持 `wss://<mqttHost>/mqtt` 与 `mqtt://<host>:<port>`），直接复用平台 `magicDataHub -> magicGateway -> magicBase` 链路与订阅管理凭据（`<namespace>:<clientId>` + `API Key`）实时鉴权。
 
 ## 1. 应用 MQTT 业务数据对接矩阵
 
@@ -9,7 +9,7 @@
 | 应用 | 入站写 Topic（客户端免租户前缀） | 业务语义 | 出站事件 & 派生闭环 | 安全反例探针 |
 | --- | --- | --- | --- | --- |
 | `device-management` | `device-management/deviceManagement/telemetry/create`<br>`device-management/deviceManagement/maintenance/create` | 传感器遥测曲线/越限尖峰上报（MQTT 5.0 + 3.1.1）；移动巡检维保记录补传 | `telemetry/created`、`maintenance/created`；触发 `telemetry-threshold-alarms` 派生 `alarm`（`alarm/query` 回读确认） | `alarm/create` 被拒、`device/action/retire` 无动作权限被拒 |
-| `vmi` | `vmi/vmi/stockMovement/create`<br>`vmi/vmi/replenishmentLine/create` | 仓库 PDA / RFID 扫码出入库流水（`vmi_inventory_service`）；门店补货行流（`vmi_replenishment_service`） | `stockMovement/created`、`replenishmentLine/created`；大额异动分别触发 `movement-alert` 与 `line-alert` 派生 `inventoryAlert` | `inventoryAlert/create` 被拒 |
+| `vendor-managed-inventory` | `vendor-managed-inventory/vendorManagedInventory/stockMovement/create`<br>`vendor-managed-inventory/vendorManagedInventory/replenishmentLine/create` | 仓库 PDA / RFID 扫码出入库流水（`store_inventory_service`）；门店补货行流（`replenishment_order_service`） | `stockMovement/created`、`replenishmentLine/created`；大额异动分别触发 `movement-alert` 与 `line-alert` 派生 `inventoryAlert` | `inventoryAlert/create` 被拒 |
 | `chess-room-booking` | `chess-room-booking/chessRoomBooking/bookingOrder/create`<br>`chess-room-booking/chessRoomBooking/bookingIntake/create` | 自助机 / 多渠道预约单创建与核销接入中继 | `bookingIntake/created`；单条消息双派生 `roomOccupancy` 与 `orderEvent`（`effectCount == 2`） | `roomOccupancy/create` 被拒 |
 | `member-loyalty` | `member-loyalty/memberLoyalty/loyaltyOrderSync/create` | POS / 全渠道订单消费回传流水 | `loyaltyOrderSync/created`；消费 >= 100 触发 `loyalty.calculateReward` 派生 `creditReward` | `creditReward/create` 被拒 |
 

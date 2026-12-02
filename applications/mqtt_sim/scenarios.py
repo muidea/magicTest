@@ -16,7 +16,7 @@ from typing import Any, Callable
 from transport import MQTTClient, MQTTError, read_secret_0600
 
 
-APP_ORDER = ("device-management", "vmi", "chess-room-booking", "member-loyalty")
+APP_ORDER = ("device-management", "vendor-managed-inventory", "chess-room-booking", "member-loyalty")
 
 # Authoritative MQTT business-data mapping for the 4 platform simulated apps.
 MQTT_APP_SPECS: dict[str, dict[str, Any]] = {
@@ -32,14 +32,14 @@ MQTT_APP_SPECS: dict[str, dict[str, Any]] = {
         },
         "protocols": ["5.0", "3.1.1"],
     },
-    "vmi": {
-        "showName": "VMI 供应商管理库存",
-        "instanceKey": "vmi",
-        "pkgPath": "vmi",
-        "serviceKeys": ("vmi_inventory_service", "vmi_replenishment_service"),
+    "vendor-managed-inventory": {
+        "showName": "供应商库存与补货管理",
+        "instanceKey": "vendor-managed-inventory",
+        "pkgPath": "vendorManagedInventory",
+        "serviceKeys": ("store_inventory_service", "replenishment_order_service"),
         "defaultKeyFiles": {
-            "inventory": "vmi.vmi_inventory_service.api-key",
-            "replenishment": "vmi.vmi_replenishment_service.api-key",
+            "inventory": "vendor-managed-inventory.store_inventory_service.api-key",
+            "replenishment": "vendor-managed-inventory.replenishment_order_service.api-key",
         },
         "suitableData": {
             "stockMovement": "warehouse PDA / RFID scan movement lines + movement-alert CreateEffect",
@@ -141,7 +141,7 @@ def build_offline_plan(
                 "mode": mode,
                 "cycles": cycles,
             }
-        elif app == "vmi":
+        elif app == "vendor-managed-inventory":
             plan_apps[app] = {
                 "serviceKeys": list(spec["serviceKeys"]),
                 "suitableEntities": dict(spec["suitableData"]),
@@ -226,6 +226,47 @@ def resolve_app_api_keys(
                 )
             app_keys[role] = read_secret_0600(path, label=f"{app} {role} ApiKey")
         resolved[app] = app_keys
+    return resolved
+
+
+def resolve_app_client_ids(
+    *,
+    apps: list[str],
+    state_dir: Path,
+    client_id_overrides: dict[str, str] | None = None,
+) -> dict[str, dict[str, str]]:
+    """Load optional subscription clientId bindings from bootstrap-summary.json or overrides."""
+    overrides = client_id_overrides or {}
+    summary: dict[str, Any] = {}
+    summary_path = state_dir / "bootstrap-summary.json"
+    if summary_path.is_file():
+        try:
+            loaded = json.loads(summary_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                summary = loaded
+        except (OSError, json.JSONDecodeError):
+            summary = {}
+    portal_info = summary.get("portal") if isinstance(summary.get("portal"), dict) else {}
+    resolved: dict[str, dict[str, str]] = {}
+    for app in apps:
+        spec = MQTT_APP_SPECS[app]
+        app_cids: dict[str, str] = {}
+        app_portal = portal_info.get(app) if isinstance(portal_info.get(app), dict) else {}
+        vmi_services = app_portal.get("services") if isinstance(app_portal.get("services"), dict) else {}
+        for role in spec["defaultKeyFiles"]:
+            override_key = f"{app}.{role}"
+            cid = str(overrides.get(override_key) or overrides.get(app) or "").strip()
+            if not cid:
+                if app == "vendor-managed-inventory":
+                    svc_key = {"inventory": "store_inventory_service", "replenishment": "replenishment_order_service"}.get(role, role)
+                    svc_meta = vmi_services.get(svc_key) if isinstance(vmi_services.get(svc_key), dict) else {}
+                    cid = str(svc_meta.get("clientId") or "").strip()
+                else:
+                    cid = str(app_portal.get("clientId") or "").strip()
+            if cid:
+                app_cids[role] = cid
+        if app_cids:
+            resolved[app] = app_cids
     return resolved
 
 
@@ -368,10 +409,11 @@ def _open_client(
     target_address: str | None,
     timeout: float,
     subscriptions: list[str],
+    auth_username: str | None = None,
 ) -> MQTTClient:
     clnt = MQTTClient(
         url=mqtt_url,
-        username=f"{namespace}:{client_id}",
+        username=f"{namespace}:{auth_username or client_id}",
         password=api_key,
         client_id=client_id,
         protocol=protocol,
@@ -488,6 +530,7 @@ def _run_device_management(
     namespace: str,
     mqtt_url: str,
     api_keys: dict[str, str],
+    client_ids: dict[str, str] | None = None,
     ca_file: Path | None,
     trust_leaf: bool,
     target_address: str | None,
@@ -495,6 +538,7 @@ def _run_device_management(
     ledger: LedgerWriter,
 ) -> dict[str, Any]:
     api_key = api_keys["primary"]
+    auth_user = (client_ids or {}).get("primary")
     base = "device-management/deviceManagement"
     gw_id = f"dm-mqtt-gw-{run_id}"
     obs_id = f"dm-mqtt-obs-{run_id}"
@@ -513,6 +557,7 @@ def _run_device_management(
         namespace=namespace,
         client_id=obs_id,
         api_key=api_key,
+        auth_username=auth_user,
         protocol="5.0",
         ca_file=ca_file,
         trust_leaf=trust_leaf,
@@ -524,6 +569,7 @@ def _run_device_management(
         namespace=namespace,
         client_id=gw_id,
         api_key=api_key,
+        auth_username=auth_user,
         protocol="5.0",
         ca_file=ca_file,
         trust_leaf=trust_leaf,
@@ -640,6 +686,7 @@ def _run_device_management(
                 namespace=namespace,
                 client_id=v311_id,
                 api_key=api_key,
+                auth_username=auth_user,
                 protocol="3.1.1",
                 ca_file=ca_file,
                 trust_leaf=trust_leaf,
@@ -774,9 +821,9 @@ def _find_or_open_vmi_order(
     replenishment_client: MQTTClient,
     ledger: LedgerWriter,
 ) -> int:
-    base = "vmi/vmi"
+    base = "vendor-managed-inventory/vendorManagedInventory"
     orders_res = _call_and_record(
-        replenishment_client, ledger, app="vmi", role="lookup-replenishmentOrder",
+        replenishment_client, ledger, app="vendor-managed-inventory", role="lookup-replenishmentOrder",
         topic=f"{base}/replenishmentOrder/query", payload={"pageSize": 50},
         expected_statuses=("succeeded",), timeout=timeout,
     )
@@ -792,7 +839,7 @@ def _find_or_open_vmi_order(
         return extract_id(open_order["id"])
 
     created = _call_and_record(
-        replenishment_client, ledger, app="vmi", role="open-replenishmentOrder",
+        replenishment_client, ledger, app="vendor-managed-inventory", role="open-replenishmentOrder",
         topic=f"{base}/replenishmentOrder/create",
         payload={
             "orderNo": f"VMI-MQTT-RO-{run_id.upper()}",
@@ -818,15 +865,18 @@ def _run_vmi(
     namespace: str,
     mqtt_url: str,
     api_keys: dict[str, str],
+    client_ids: dict[str, str] | None = None,
     ca_file: Path | None,
     trust_leaf: bool,
     target_address: str | None,
     timeout: float,
     ledger: LedgerWriter,
 ) -> dict[str, Any]:
-    base = "vmi/vmi"
+    base = "vendor-managed-inventory/vendorManagedInventory"
     inv_key = api_keys["inventory"]
     rep_key = api_keys["replenishment"]
+    inv_user = (client_ids or {}).get("inventory")
+    rep_user = (client_ids or {}).get("replenishment")
 
     inv_id = f"vmi-pda-{run_id}"
     rep_id = f"vmi-pos-{run_id}"
@@ -844,6 +894,7 @@ def _run_vmi(
         namespace=namespace,
         client_id=obs_id,
         api_key=inv_key,
+        auth_username=inv_user,
         protocol="5.0",
         ca_file=ca_file,
         trust_leaf=trust_leaf,
@@ -855,6 +906,7 @@ def _run_vmi(
         namespace=namespace,
         client_id=inv_id,
         api_key=inv_key,
+        auth_username=inv_user,
         protocol="5.0",
         ca_file=ca_file,
         trust_leaf=trust_leaf,
@@ -866,6 +918,7 @@ def _run_vmi(
         namespace=namespace,
         client_id=rep_id,
         api_key=rep_key,
+        auth_username=rep_user,
         protocol="5.0",
         ca_file=ca_file,
         trust_leaf=trust_leaf,
@@ -874,7 +927,7 @@ def _run_vmi(
         subscriptions=[f"replies/{rep_id}", f"{base}/replenishmentLine/created"],
     ) as rep_cli:
         inv_res = _call_and_record(
-            inv_cli, ledger, app="vmi", role="lookup-storeInventory",
+            inv_cli, ledger, app="vendor-managed-inventory", role="lookup-storeInventory",
             topic=f"{base}/storeInventory/query", payload={"pageSize": 50},
             expected_statuses=("succeeded",), timeout=timeout,
         )
@@ -882,14 +935,14 @@ def _run_vmi(
             (g for g in (inv_res.get("values") or []) if str(g.get("status") or "") in ("on_shelf", "low_stock")),
             None,
         )
-        require_cond(inv_row is not None, "no active on_shelf/low_stock storeInventory in VMI; seed master data first")
+        require_cond(inv_row is not None, "no active on_shelf/low_stock storeInventory in vendor-managed-inventory; seed master data first")
         inventory_id = extract_id(inv_row["id"])
         store_id = extract_id(inv_row["storeId"])
         warehouse_id = extract_id(inv_row["warehouseId"])
         product_spec_id = extract_id(inv_row["productSpecId"])
 
         note_res = _call_and_record(
-            rep_cli, ledger, app="vmi", role="lookup-consignmentNote",
+            rep_cli, ledger, app="vendor-managed-inventory", role="lookup-consignmentNote",
             topic=f"{base}/consignmentNote/query", payload={"pageSize": 20},
             expected_statuses=("succeeded",), timeout=timeout,
         )
@@ -933,14 +986,14 @@ def _run_vmi(
                     mv_norm["consignmentNoteId"] = {"id": note_id}
                 if mode == "live-stream":
                     r_norm, rec = _call_and_record_resilient(
-                        inv_cli, ledger, app="vmi", role="pda-normal-scan",
+                        inv_cli, ledger, app="vendor-managed-inventory", role="pda-normal-scan",
                         topic=f"{base}/stockMovement/create", payload=mv_norm,
                         expected_statuses=("succeeded", "accepted"), timeout=timeout,
                     )
                     reconnects += rec
                 else:
                     r_norm = _call_and_record(
-                        inv_cli, ledger, app="vmi", role="pda-normal-scan",
+                        inv_cli, ledger, app="vendor-managed-inventory", role="pda-normal-scan",
                         topic=f"{base}/stockMovement/create", payload=mv_norm,
                         expected_statuses=("succeeded", "accepted"), timeout=timeout,
                     )
@@ -967,18 +1020,18 @@ def _run_vmi(
                     mv_spike["consignmentNoteId"] = {"id": note_id}
                 if mode == "live-stream":
                     r_spike, rec = _call_and_record_resilient(
-                        inv_cli, ledger, app="vmi", role="pda-spike-scan",
+                        inv_cli, ledger, app="vendor-managed-inventory", role="pda-spike-scan",
                         topic=f"{base}/stockMovement/create", payload=mv_spike,
                         expected_statuses=("accepted",), timeout=timeout,
                     )
                     reconnects += rec
                 else:
                     r_spike = _call_and_record(
-                        inv_cli, ledger, app="vmi", role="pda-spike-scan",
+                        inv_cli, ledger, app="vendor-managed-inventory", role="pda-spike-scan",
                         topic=f"{base}/stockMovement/create", payload=mv_spike,
                         expected_statuses=("accepted",), timeout=timeout,
                     )
-                require_cond(int(r_spike.get("effectCount") or 0) >= 1, f"expected VMI stockMovement alert effectCount >= 1, got {r_spike}")
+                require_cond(int(r_spike.get("effectCount") or 0) >= 1, f"expected vendor-managed-inventory stockMovement alert effectCount >= 1, got {r_spike}")
                 movements_created += 1
                 ev_spike = inv_observer.wait_event(
                     lambda m, rid=str(r_spike.get("id")): m.topic == f"{base}/stockMovement/created" and str(m.json().get("id")) == rid,
@@ -1002,18 +1055,18 @@ def _run_vmi(
                 }
                 if mode == "live-stream":
                     r_line, rec = _call_and_record_resilient(
-                        rep_cli, ledger, app="vmi", role="pos-line-create",
+                        rep_cli, ledger, app="vendor-managed-inventory", role="pos-line-create",
                         topic=f"{base}/replenishmentLine/create", payload=line_payload,
                         expected_statuses=("accepted",), timeout=timeout,
                     )
                     reconnects += rec
                 else:
                     r_line = _call_and_record(
-                        rep_cli, ledger, app="vmi", role="pos-line-create",
+                        rep_cli, ledger, app="vendor-managed-inventory", role="pos-line-create",
                         topic=f"{base}/replenishmentLine/create", payload=line_payload,
                         expected_statuses=("accepted",), timeout=timeout,
                     )
-                require_cond(int(r_line.get("effectCount") or 0) >= 1, f"expected VMI replenishmentLine alert effectCount >= 1, got {r_line}")
+                require_cond(int(r_line.get("effectCount") or 0) >= 1, f"expected vendor-managed-inventory replenishmentLine alert effectCount >= 1, got {r_line}")
                 lines_created += 1
                 ev_line = rep_cli.wait_event(
                     lambda m, rid=str(r_line.get("id")): m.topic == f"{base}/replenishmentLine/created" and str(m.json().get("id")) == rid,
@@ -1038,7 +1091,7 @@ def _run_vmi(
 
         if mode == "replay":
             _call_and_record(
-                inv_cli, ledger, app="vmi", role="neg-closed-alert-create",
+                inv_cli, ledger, app="vendor-managed-inventory", role="neg-closed-alert-create",
                 topic=f"{base}/inventoryAlert/create",
                 payload={"alertCode": f"ALT-FORGE-{run_id}", "storeId": {"id": store_id}, "severity": "warning", "status": "open"},
                 expected_statuses=("rejected",), timeout=timeout,
@@ -1049,14 +1102,14 @@ def _run_vmi(
         while True:
             if mode == "live-stream":
                 alert_resp, rec = _call_and_record_resilient(
-                    inv_cli, ledger, app="vmi", role="readback-inventoryAlert",
+                    inv_cli, ledger, app="vendor-managed-inventory", role="readback-inventoryAlert",
                     topic=f"{base}/inventoryAlert/query", payload={"pageSize": 100},
                     expected_statuses=("succeeded",), timeout=timeout,
                 )
                 reconnects += rec
             else:
                 alert_resp = _call_and_record(
-                    inv_cli, ledger, app="vmi", role="readback-inventoryAlert",
+                    inv_cli, ledger, app="vendor-managed-inventory", role="readback-inventoryAlert",
                     topic=f"{base}/inventoryAlert/query", payload={"pageSize": 100},
                     expected_statuses=("succeeded",), timeout=timeout,
                 )
@@ -1065,7 +1118,7 @@ def _run_vmi(
                 alerts_observed = len(alerts)
                 break
             if time.monotonic() >= deadline:
-                raise ScenarioAssertionError("expected derived inventoryAlert rows in VMI after MQTT spikes")
+                raise ScenarioAssertionError("expected derived inventoryAlert rows in vendor-managed-inventory after MQTT spikes")
             time.sleep(0.5)
 
     return {
@@ -1147,6 +1200,7 @@ def _run_chess_room_booking(
     namespace: str,
     mqtt_url: str,
     api_keys: dict[str, str],
+    client_ids: dict[str, str] | None = None,
     ca_file: Path | None,
     trust_leaf: bool,
     target_address: str | None,
@@ -1154,6 +1208,7 @@ def _run_chess_room_booking(
     ledger: LedgerWriter,
 ) -> dict[str, Any]:
     api_key = api_keys["primary"]
+    auth_user = (client_ids or {}).get("primary")
     base = "chess-room-booking/chessRoomBooking"
     kiosk_id = f"crb-kiosk-{run_id}"
     obs_id = f"crb-board-{run_id}"
@@ -1171,6 +1226,7 @@ def _run_chess_room_booking(
         namespace=namespace,
         client_id=obs_id,
         api_key=api_key,
+        auth_username=auth_user,
         protocol="5.0",
         ca_file=ca_file,
         trust_leaf=trust_leaf,
@@ -1182,6 +1238,7 @@ def _run_chess_room_booking(
         namespace=namespace,
         client_id=kiosk_id,
         api_key=api_key,
+        auth_username=auth_user,
         protocol="5.0",
         ca_file=ca_file,
         trust_leaf=trust_leaf,
@@ -1376,6 +1433,7 @@ def _run_member_loyalty(
     namespace: str,
     mqtt_url: str,
     api_keys: dict[str, str],
+    client_ids: dict[str, str] | None = None,
     ca_file: Path | None,
     trust_leaf: bool,
     target_address: str | None,
@@ -1383,6 +1441,7 @@ def _run_member_loyalty(
     ledger: LedgerWriter,
 ) -> dict[str, Any]:
     api_key = api_keys["primary"]
+    auth_user = (client_ids or {}).get("primary")
     base = "member-loyalty/memberLoyalty"
     pos_id = f"ml-pos-{run_id}"
     obs_id = f"ml-board-{run_id}"
@@ -1398,6 +1457,7 @@ def _run_member_loyalty(
         namespace=namespace,
         client_id=obs_id,
         api_key=api_key,
+        auth_username=auth_user,
         protocol="5.0",
         ca_file=ca_file,
         trust_leaf=trust_leaf,
@@ -1409,6 +1469,7 @@ def _run_member_loyalty(
         namespace=namespace,
         client_id=pos_id,
         api_key=api_key,
+        auth_username=auth_user,
         protocol="5.0",
         ca_file=ca_file,
         trust_leaf=trust_leaf,
@@ -1547,6 +1608,7 @@ def run_scenarios(
     namespace: str,
     mqtt_url: str,
     api_keys_by_app: dict[str, dict[str, str]],
+    client_ids_by_app: dict[str, dict[str, str]] | None = None,
     ca_file: Path | None,
     trust_leaf: bool,
     target_address: str | None,
@@ -1562,32 +1624,33 @@ def run_scenarios(
 
     def _run_one(app: str) -> dict[str, Any]:
         keys = api_keys_by_app[app]
+        cids = (client_ids_by_app or {}).get(app)
         if app == "device-management":
             return _run_device_management(
                 mode=mode, cycles=cycles, interval_seconds=interval_seconds, spike_every=spike_every,
                 duration_seconds=duration_seconds, run_id=rid, namespace=namespace, mqtt_url=mqtt_url,
-                api_keys=keys, ca_file=ca_file, trust_leaf=trust_leaf, target_address=target_address,
+                api_keys=keys, client_ids=cids, ca_file=ca_file, trust_leaf=trust_leaf, target_address=target_address,
                 timeout=timeout, ledger=ledger,
             )
-        if app == "vmi":
+        if app == "vendor-managed-inventory":
             return _run_vmi(
                 mode=mode, cycles=cycles, interval_seconds=interval_seconds, spike_every=spike_every,
                 duration_seconds=duration_seconds, run_id=rid, namespace=namespace, mqtt_url=mqtt_url,
-                api_keys=keys, ca_file=ca_file, trust_leaf=trust_leaf, target_address=target_address,
+                api_keys=keys, client_ids=cids, ca_file=ca_file, trust_leaf=trust_leaf, target_address=target_address,
                 timeout=timeout, ledger=ledger,
             )
         if app == "chess-room-booking":
             return _run_chess_room_booking(
                 mode=mode, cycles=cycles, interval_seconds=interval_seconds,
                 duration_seconds=duration_seconds, run_id=rid, namespace=namespace, mqtt_url=mqtt_url,
-                api_keys=keys, ca_file=ca_file, trust_leaf=trust_leaf, target_address=target_address,
+                api_keys=keys, client_ids=cids, ca_file=ca_file, trust_leaf=trust_leaf, target_address=target_address,
                 timeout=timeout, ledger=ledger,
             )
         if app == "member-loyalty":
             return _run_member_loyalty(
                 mode=mode, cycles=cycles, interval_seconds=interval_seconds, spike_every=spike_every,
                 duration_seconds=duration_seconds, run_id=rid, namespace=namespace, mqtt_url=mqtt_url,
-                api_keys=keys, ca_file=ca_file, trust_leaf=trust_leaf, target_address=target_address,
+                api_keys=keys, client_ids=cids, ca_file=ca_file, trust_leaf=trust_leaf, target_address=target_address,
                 timeout=timeout, ledger=ledger,
             )
         raise ScenarioAssertionError(f"unsupported app: {app}")

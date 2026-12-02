@@ -18,7 +18,14 @@ for entry in (MQTT_SIM_DIR, APPLICATIONS_DIR, LIVE_E2E_DIR):
     if str(entry) not in sys.path:
         sys.path.insert(0, str(entry))
 
-from scenarios import APP_ORDER, MQTT_APP_SPECS, build_offline_plan, resolve_app_api_keys, run_scenarios
+from scenarios import (
+    APP_ORDER,
+    MQTT_APP_SPECS,
+    build_offline_plan,
+    resolve_app_api_keys,
+    resolve_app_client_ids,
+    run_scenarios,
+)
 from transport import MQTTError, read_secret_0600
 
 
@@ -39,6 +46,16 @@ def parse_api_key_overrides(items: list[str]) -> dict[str, Path]:
             raise SystemExit(f"invalid --api-key-map entry {item!r}; expected <app>[.<role>]=<path>")
         key, val = item.split("=", 1)
         out[key.strip()] = Path(val.strip()).expanduser()
+    return out
+
+
+def parse_client_id_overrides(items: list[str]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for item in items:
+        if "=" not in item:
+            raise SystemExit(f"invalid --client-id-map entry {item!r}; expected <app>[.<role>]=<clientId>")
+        key, val = item.split("=", 1)
+        out[key.strip()] = val.strip()
     return out
 
 
@@ -164,7 +181,7 @@ def bootstrap_mqtt_control_plane(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Standard MQTT 3.1.1 / 5.0 business data simulator for device-management, vmi, and chess-room-booking.",
+        description="Standard MQTT 3.1.1 / 5.0 business data simulator for device-management, vendor-managed-inventory, chess-room-booking, and member-loyalty.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -178,6 +195,7 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--target-address", default=None, help="Optional IP/host override preserving Host & TLS SNI")
         p.add_argument("--state-dir", type=Path, default=Path.home() / ".local/state/magic-sim", help="bootstrap_simulated_apps state dir (default: ~/.local/state/magic-sim)")
         p.add_argument("--api-key-map", action="append", default=[], help="Override ApiKey path: <app>[.<role>]=<path>")
+        p.add_argument("--client-id-map", action="append", default=[], help="Override subscription clientId: <app>[.<role>]=<clientId>")
         p.add_argument("--timeout", type=float, default=15.0, help="Per-operation timeout in seconds")
         p.add_argument("--dry-run", action="store_true", help="Print planned workflow without network connections")
         if cmd_name in ("plan", "live-stream"):
@@ -232,11 +250,18 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(out, ensure_ascii=False, indent=2))
         return 0
 
+    state_dir = args.state_dir.expanduser()
     api_key_overrides = parse_api_key_overrides(args.api_key_map)
     api_keys_by_app = resolve_app_api_keys(
         apps=apps,
-        state_dir=args.state_dir.expanduser(),
+        state_dir=state_dir,
         api_key_overrides=api_key_overrides,
+    )
+    client_id_overrides = parse_client_id_overrides(args.client_id_map)
+    client_ids_by_app = resolve_app_client_ids(
+        apps=apps,
+        state_dir=state_dir,
+        client_id_overrides=client_id_overrides,
     )
     run_id = args.run_id or (datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S") + "-" + secrets.token_hex(3))
     output_dir = args.output_dir
@@ -257,6 +282,7 @@ def main(argv: list[str] | None = None) -> int:
         namespace=args.namespace,
         mqtt_url=mqtt_url,
         api_keys_by_app=api_keys_by_app,
+        client_ids_by_app=client_ids_by_app,
         ca_file=args.ca_file,
         trust_leaf=args.trust_leaf,
         target_address=args.target_address,

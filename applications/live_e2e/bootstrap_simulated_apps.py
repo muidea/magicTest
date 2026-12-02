@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bootstrap, import definitions, provision, seed, and verify simulated apps (device-management, chess-room-booking, vmi, member-loyalty) against a live magicPlatform."""
+"""Bootstrap, import definitions, provision, seed, and verify simulated apps (device-management, chess-room-booking, vendor-managed-inventory, member-loyalty) against a live magicPlatform."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -63,42 +63,42 @@ APP_SPECS: dict[str, dict[str, Any]] = {
         "serviceDescription": "棋牌室商户门店、包间排程、预订订单与投诉工单统一接入服务",
         "storageRequired": True,
     },
-    "vmi": {
+    "vendor-managed-inventory": {
         "uuid": "7c4a91e6b2d84f039a5e1d8c6f3b2041",
-        "instanceKey": "vmi",
-        "instanceName": "VMI 供应商管理库存模拟实例",
+        "instanceKey": "vendor-managed-inventory",
+        "instanceName": "供应商库存与补货管理模拟实例",
         "serviceKeys": (
-            "vmi_catalog_service",
-            "vmi_warehouse_service",
-            "vmi_inventory_service",
-            "vmi_replenishment_service",
+            "inventory_catalog_service",
+            "inventory_warehouse_service",
+            "store_inventory_service",
+            "replenishment_order_service",
         ),
         "serviceProfiles": (
             {
-                "key": "vmi_catalog_service",
+                "key": "inventory_catalog_service",
                 "domain": "catalog",
-                "showName": "VMI 供应商与商品目录服务",
+                "showName": "供应商与商品目录服务",
                 "description": "维护多级供应商体系、标准商品目录、保质效期及 SKU 规格价格",
                 "entities": ("supplier", "product", "productSpec"),
             },
             {
-                "key": "vmi_warehouse_service",
+                "key": "inventory_warehouse_service",
                 "domain": "warehouse",
-                "showName": "VMI 仓储与货架库位服务",
+                "showName": "仓储与货架库位服务",
                 "description": "维护区域中心仓库及温区货架库位容量配置",
                 "entities": ("warehouse", "shelf"),
             },
             {
-                "key": "vmi_inventory_service",
+                "key": "store_inventory_service",
                 "domain": "inventory",
-                "showName": "VMI 门店库存与出入库告警服务",
+                "showName": "门店库存与出入库告警服务",
                 "description": "管理补货门店、在库 SKU 水位、出入库流水及自动派生库存告警",
                 "entities": ("store", "storeInventory", "stockMovement", "inventoryAlert"),
             },
             {
-                "key": "vmi_replenishment_service",
+                "key": "replenishment_order_service",
                 "domain": "replenishment",
-                "showName": "VMI 调拨通知与补货订单服务",
+                "showName": "调拨通知与补货订单服务",
                 "description": "处理调拨通知单（自动编号/累计器/待办）、补货订单审批履约及订单明细",
                 "entities": ("consignmentNote", "replenishmentOrder", "replenishmentLine"),
             },
@@ -1018,7 +1018,7 @@ def _ensure_endpoint_role_binding(
         templates,
         subject_type="endpoint",
         deployment_id=deployment_id,
-        preferred_keys=("collector", "channel-ingestor", "vmi-ingestor", "loyalty-ingestor"),
+        preferred_keys=("collector", "channel-ingestor", "inventory-ingestor", "loyalty-ingestor"),
     )
     if ep_tpl is None:
         raise BootstrapError(f"no enabled CAS endpoint role template found for deployment {deployment_id}")
@@ -1205,6 +1205,7 @@ def _provision_single_portal_service(
     key_path = secrets_dir / key_filename
     key_action = "reused_local"
     endpoint_id = 0
+    client_id = ""
     if not key_path.exists():
         cred_doc = session.proxy_json(
             "POST",
@@ -1213,13 +1214,14 @@ def _provision_single_portal_service(
         )
         cred_val = cred_doc.get("value") or {}
         endpoint_id = int(cred_val.get("endpointId") or 0)
+        client_id = str(cred_val.get("clientId") or "")
         api_key = str(cred_doc.get("apiKey") or cred_val.get("apiKey") or "")
         if not api_key:
             raise BootstrapError(f"credential creation for {svc_key} returned no apiKey")
         write_secret_file(key_path, api_key)
         key_action = "created"
 
-    if endpoint_id <= 0:
+    if endpoint_id <= 0 or not client_id:
         cred_rows = _list_all_pages(
             session,
             f"/api/v1/web/proxy/portal/service/credentials/?service={svc_id}",
@@ -1227,7 +1229,10 @@ def _provision_single_portal_service(
         active_cred = next((r for r in cred_rows if int(r.get("endpointId") or 0) > 0), None)
         if active_cred is None:
             raise BootstrapError(f"no Portal credential with endpointId found for service id={svc_id}")
-        endpoint_id = int(active_cred["endpointId"])
+        if endpoint_id <= 0:
+            endpoint_id = int(active_cred["endpointId"])
+        if not client_id:
+            client_id = str(active_cred.get("clientId") or "")
 
     ep_tpl_key = _ensure_endpoint_role_binding(
         session,
@@ -1243,6 +1248,7 @@ def _provision_single_portal_service(
         "subscription": sub_action,
         "apiKeyStatus": key_action,
         "apiKeyFile": str(key_path),
+        "clientId": client_id,
         "endpointId": endpoint_id,
         "endpointTemplateKey": ep_tpl_key,
     }
@@ -1768,20 +1774,20 @@ def run_seed_and_verify(
                 ], env)
             results["chess-room-booking"] = {"stateDir": str(app_state_dir), "planFile": str(plan_path), "serviceUrl": svc_url}
 
-    if "vmi" in apps:
-        sim_tool = APPLICATIONS_ROOT / "vmi/tooling/simulation_tool.py"
-        app_state_dir = ensure_private_dir(state_dir / "runs/vmi")
-        plan_path = state_dir / "runs/vmi-plan.json"
-        tok_file = secrets_dir / "vmi-operator.token"
+    if "vendor-managed-inventory" in apps:
+        sim_tool = APPLICATIONS_ROOT / "vendor-managed-inventory/tooling/simulation_tool.py"
+        app_state_dir = ensure_private_dir(state_dir / "runs/vendor-managed-inventory")
+        plan_path = state_dir / "runs/vendor-managed-inventory-plan.json"
+        tok_file = secrets_dir / "vendor-managed-inventory-operator.token"
         act_url = f"{base_url}/api/v1/apps/entity/action/execute/"
         tls_args = _sim_tls_args_for_crb(ca_file, trust_leaf)
 
-        vmi_services_info = (services_info.get("vmi") or {}).get("services") or {}
+        vmi_services_info = (services_info.get("vendor-managed-inventory") or {}).get("services") or {}
         service_map_entries: dict[str, dict[str, str]] = {}
-        for profile in APP_SPECS["vmi"]["serviceProfiles"]:
+        for profile in APP_SPECS["vendor-managed-inventory"]["serviceProfiles"]:
             svc_key = str(profile["key"])
             svc_meta = vmi_services_info.get(svc_key) or {}
-            key_file = str(svc_meta.get("apiKeyFile") or (secrets_dir / f"vmi.{svc_key}.api-key"))
+            key_file = str(svc_meta.get("apiKeyFile") or (secrets_dir / f"vendor-managed-inventory.{svc_key}.api-key"))
             service_map_entries[svc_key] = {
                 "serviceUrl": f"{base_url}/api/v1/gateway/services/{svc_key}",
                 "apiKeyFile": key_file,
@@ -1811,9 +1817,9 @@ def run_seed_and_verify(
             ], env)
             inspect_doc = json.loads(inspect_raw)
             if inspect_doc.get("empty") is False:
-                results["vmi"] = {
+                results["vendor-managed-inventory"] = {
                     "status": "reused_non_empty_readonly_inspected",
-                    "seedSkippedReason": "remote vmi instance already contains business records; preserved without writes",
+                    "seedSkippedReason": "remote vendor-managed-inventory instance already contains business records; preserved without writes",
                     "inspect": inspect_doc,
                     "stateDir": str(app_state_dir),
                     "serviceMapFile": str(service_map_path),
@@ -1847,7 +1853,7 @@ def run_seed_and_verify(
 
             if action in ("verify", "all"):
                 if not plan_path.exists():
-                    raise BootstrapError(f"missing vmi plan for verify: {plan_path}")
+                    raise BootstrapError(f"missing vendor-managed-inventory plan for verify: {plan_path}")
                 _run_subprocess([
                     sys.executable, "-B", str(sim_tool),
                     "--mode", "seed",
@@ -1858,7 +1864,7 @@ def run_seed_and_verify(
                     *tls_args,
                     "verify",
                 ], env)
-            results["vmi"] = {
+            results["vendor-managed-inventory"] = {
                 "stateDir": str(app_state_dir),
                 "planFile": str(plan_path),
                 "serviceMapFile": str(service_map_path),
@@ -1877,7 +1883,7 @@ def run_seed_and_verify(
         tls_args = _sim_tls_args_for_crb(ca_file, trust_leaf)
 
         vmi_store_codes: list[str] = []
-        vmi_plan_file = state_dir / "runs/vmi-plan.json"
+        vmi_plan_file = state_dir / "runs/vendor-managed-inventory-plan.json"
         if vmi_plan_file.is_file():
             try:
                 vmi_plan = json.loads(vmi_plan_file.read_text(encoding="utf-8"))
@@ -2049,7 +2055,7 @@ def main(argv: list[str] | None = None) -> int:
     common.add_argument("--trust-leaf", action="store_true", help="Trust --ca-file as a self-signed leaf certificate")
     common.add_argument("--target-address", default=os.environ.get("MAGICTEST_TARGET_ADDRESS") or None, help="Optional target IP/host override while preserving Host and TLS SNI")
     common.add_argument("--reuse-existing", action="store_true", help="Explicitly allow reusing already-ready definitions and installations")
-    common.add_argument("--apps", default="device-management,chess-room-booking,vmi,member-loyalty", help="Comma-separated simulated app keys")
+    common.add_argument("--apps", default="device-management,chess-room-booking,vendor-managed-inventory,member-loyalty", help="Comma-separated simulated app keys")
     common.add_argument("--cycles", type=int, default=2, help="device-management live-stream cycles (default: 2)")
     common.add_argument("--anchor-utc", default=None, help="Optional UTC anchor ISO timestamp for chess-room-booking")
     common.add_argument("--timeout", type=int, default=30, help="Per-HTTP request timeout in seconds")
@@ -2177,9 +2183,9 @@ def main(argv: list[str] | None = None) -> int:
                 password_source=password_source,
                 on_password_created=on_password_created,
             )
-        if "vmi" in apps:
-            vmi_inst = _resolve_ready_installations(session, ["vmi"], installations_info)["vmi"]
-            vmi_account = "vmi-sim-operator"
+        if "vendor-managed-inventory" in apps:
+            vmi_inst = _resolve_ready_installations(session, ["vendor-managed-inventory"], installations_info)["vendor-managed-inventory"]
+            vmi_account = "vendor-managed-inventory-sim-operator"
             op_pw_path = secrets_dir / f"{vmi_account}.password"
             password_source = "provided"
             on_password_created = None
@@ -2195,15 +2201,15 @@ def main(argv: list[str] | None = None) -> int:
             summary["vmiOperator"] = ensure_app_operator_token(
                 session,
                 secrets_dir,
-                app_key="vmi",
+                app_key="vendor-managed-inventory",
                 namespace=args.namespace,
                 deployment_id=vmi_inst["deploymentId"],
                 operator_account=vmi_account,
                 operator_password=op_pw,
                 ssl_context=ssl_ctx,
                 preferred_template_keys=("supply-manager", "warehouse-operator", "store-clerk"),
-                pkce_client_name="vmi-sim-pkce-client",
-                token_filename="vmi-operator.token",
+                pkce_client_name="vendor-managed-inventory-sim-pkce-client",
+                token_filename="vendor-managed-inventory-operator.token",
                 on_password_changed=lambda new_pw, p=op_pw_path: write_secret_file(p, new_pw),
                 password_source=password_source,
                 on_password_created=on_password_created,

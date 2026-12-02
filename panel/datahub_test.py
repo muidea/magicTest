@@ -52,6 +52,28 @@ class DataHubContractOfflineTest(unittest.TestCase):
             "PanelDataHubSQLTemplateDetailRoute",
         ):
             self.assertIn(expected, content, f"{path} missing {expected}")
+        service_src = (
+            CODESPACE_ROOT
+            / "magicRunner"
+            / "internal"
+            / "modules"
+            / "kernel"
+            / "panel"
+            / "service"
+            / "datahub.go"
+        ).read_text(encoding="utf-8")
+        binding_src = (
+            CODESPACE_ROOT
+            / "magicRunner"
+            / "internal"
+            / "modules"
+            / "kernel"
+            / "panel"
+            / "biz"
+            / "datahub_binding.go"
+        ).read_text(encoding="utf-8")
+        self.assertIn("requestscope.BFFPublicRequestHostname", service_src)
+        self.assertIn("isExternalDataHubHost", binding_src)
 
     def test_runner_sql_template_d4_scope_split_and_readonly_validation(self):
         service_path = (
@@ -219,6 +241,16 @@ class DataHubContractOfflineTest(unittest.TestCase):
             / "service"
             / "datahub.go"
         ).read_text(encoding="utf-8")
+        gateway_mqtt_auth_go = (
+            CODESPACE_ROOT
+            / "magicRunner"
+            / "internal"
+            / "modules"
+            / "kernel"
+            / "gateway"
+            / "service"
+            / "mqtt_auth.go"
+        ).read_text(encoding="utf-8")
         mqtt_index_src = (
             CODESPACE_ROOT
             / "magicWebPortal"
@@ -265,10 +297,14 @@ class DataHubContractOfflineTest(unittest.TestCase):
         self.assertIn("mqtt_auth_endpoint", auth_rs)
         self.assertIn("endpoint_id", auth_rs)
         self.assertIn('segments[1] == "credentials"', panel_datahub_go)
+        self.assertIn("body.Username != clientID", gateway_mqtt_auth_go)
+        self.assertNotIn('casCommon.EndpointType+":"', gateway_mqtt_auth_go)
         for src in (mqtt_index_src, mqtt_tab_src, service_ts):
             self.assertNotIn("凭据管理", src)
             self.assertNotIn("listMQTTCredentials", src)
-        self.assertIn("CAS Endpoint / API Key", helpers_tsx)
+        self.assertIn("订阅管理凭据", helpers_tsx)
+        self.assertNotIn("CAS Endpoint", helpers_tsx)
+        self.assertNotIn("endpoint:<endpointId>", helpers_tsx)
 
 
 class DataHubPanelLiveTest(PanelE2EBase):
@@ -299,6 +335,20 @@ class DataHubPanelLiveTest(PanelE2EBase):
             "mqttInternalAddress",
         ):
             self.assertIn(key, binding, f"binding 缺少地址投影字段 {key}: {binding}")
+        for key in ("pgwireExternalAddress", "mqttExternalTcpAddress"):
+            addr = binding.get(key)
+            if not addr:
+                continue
+            host = addr.rsplit(":", 1)[0].strip("[]")
+            self.assertNotIn(
+                host,
+                ("magicpanel", "magicdatahub"),
+                f"{key} 不应泄漏内部容器主机名: {addr}",
+            )
+            self.assertTrue(
+                "." in host or host == "localhost",
+                f"{key} 应投影真实外部主机名或域名: {addr}",
+            )
 
     def test_mqtt_tenant_online_publish_endpoint_is_disabled(self):
         self._require_active_binding()
