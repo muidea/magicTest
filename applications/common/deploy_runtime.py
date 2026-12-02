@@ -775,6 +775,13 @@ def ensure_installations(
             )
 
         pkg_file = package_zip_path(platform_root, app_key)
+        expected_artifact_digest = ""
+        checks_file = pkg_file.parent / "source-checks.json"
+        if checks_file.is_file():
+            try:
+                expected_artifact_digest = str(json.loads(checks_file.read_text(encoding="utf-8")).get("artifactDigest") or "")
+            except (OSError, json.JSONDecodeError):
+                expected_artifact_digest = ""
         upload_ref = session.upload_file(
             "/api/v1/web/proxy/files/self/files/upload-references/?purpose=application-model-package",
             pkg_file,
@@ -787,8 +794,15 @@ def ensure_installations(
             )
             pkg = imp_doc.get("value") or {}
         except BootstrapError:
-            pkgs = session.proxy_json("GET", "/api/v1/web/proxy/panel/application/model-packages/?_pageSize=200").get("values") or []
-            pkg = next((p for p in pkgs if p.get("applicationUuid") == spec["uuid"]), {})
+            pkgs = _list_all_pages(session, "/api/v1/web/proxy/panel/application/model-packages/")
+            app_pkgs = [p for p in pkgs if p.get("applicationUuid") == spec["uuid"]]
+            pkg = next(
+                (p for p in app_pkgs if expected_artifact_digest and p.get("artifactDigest") == expected_artifact_digest),
+                None,
+            )
+            if pkg is None and app_pkgs:
+                pkg = max(app_pkgs, key=lambda p: int(p.get("id") or 0))
+            pkg = pkg or {}
             if not pkg.get("id"):
                 raise
 
@@ -800,10 +814,22 @@ def ensure_installations(
             + urlencode({"applicationUuid": spec["uuid"], "sourceDigest": source_digest}),
         ).get("value") or {}
 
+        used_instance_keys = {
+            str(row.get("instanceKey") or "")
+            for row in existing
+            if row.get("applicationUuid") == spec["uuid"] and row.get("instanceKey")
+        }
+        instance_key = str(spec["instanceKey"])
+        if instance_key in used_instance_keys:
+            suffix = 2
+            while f"{instance_key}-{suffix}" in used_instance_keys:
+                suffix += 1
+            instance_key = f"{instance_key}-{suffix}"
+
         req_body: dict[str, Any] = {
             "sourceKind": "model-package",
             "packageId": package_id,
-            "instanceKey": spec["instanceKey"],
+            "instanceKey": instance_key,
             "instanceName": spec["instanceName"],
             "expectedDigest": source_digest,
             "reason": f"bootstrap simulated app {app_key}",

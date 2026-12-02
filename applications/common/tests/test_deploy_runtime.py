@@ -1278,6 +1278,30 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
                 ],
             )
 
+    def test_ensure_installations_picks_unused_instance_key_after_uninstall(self):
+        dm_uuid = bsa.APP_SPECS["device-management"]["uuid"]
+        self.state["installations"] = [
+            {
+                "id": 1001,
+                "applicationUuid": dm_uuid,
+                "instanceKey": "device-management",
+                "status": "uninstalled",
+                "deploymentId": "old-dep",
+            }
+        ]
+        sess = _PlainHttpSession(self.http_url)
+        platform_root = bsa.resolve_platform_root()
+        res = bsa.ensure_installations(
+            sess,
+            platform_root,
+            namespace="panel",
+            apps=["device-management"],
+            reuse_existing=True,
+            wait_seconds=10,
+        )
+        self.assertEqual(res["device-management"]["action"], "installed")
+        self.assertEqual(self.state["deployment_req_body"]["instanceKey"], "device-management-2")
+
 
 if __name__ == "__main__":
     unittest.main()
