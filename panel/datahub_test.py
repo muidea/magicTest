@@ -251,6 +251,16 @@ class DataHubContractOfflineTest(unittest.TestCase):
             / "service"
             / "mqtt_auth.go"
         ).read_text(encoding="utf-8")
+        gateway_identity_go = (
+            CODESPACE_ROOT
+            / "magicRunner"
+            / "internal"
+            / "modules"
+            / "kernel"
+            / "gateway"
+            / "mqttbridge"
+            / "identity.go"
+        ).read_text(encoding="utf-8")
         mqtt_index_src = (
             CODESPACE_ROOT
             / "magicWebPortal"
@@ -298,7 +308,10 @@ class DataHubContractOfflineTest(unittest.TestCase):
         self.assertIn("endpoint_id", auth_rs)
         self.assertIn('segments[1] == "credentials"', panel_datahub_go)
         self.assertIn("body.Username != clientID", gateway_mqtt_auth_go)
+        self.assertIn("Subject:       clientID", gateway_mqtt_auth_go)
         self.assertNotIn('casCommon.EndpointType+":"', gateway_mqtt_auth_go)
+        self.assertIn("func (id *VerifiedIdentity) CASSubject()", gateway_identity_go)
+        self.assertIn("validVerifiedSubject(subject)", gateway_identity_go)
         for src in (mqtt_index_src, mqtt_tab_src, service_ts):
             self.assertNotIn("凭据管理", src)
             self.assertNotIn("listMQTTCredentials", src)
