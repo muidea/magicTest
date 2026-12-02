@@ -202,6 +202,74 @@ class DataHubContractOfflineTest(unittest.TestCase):
         self.assertIn("discoveryJob.candidates", sources_tab_src)
         self.assertIn("s === 'succeeded'", sources_tab_src)
 
+    def test_datahub_mqtt_single_layer_cas_auth_no_local_credentials(self):
+        web_rs = (
+            CODESPACE_ROOT / "magicDataHub" / "crates" / "datahub-mqtt" / "src" / "web.rs"
+        ).read_text(encoding="utf-8")
+        auth_rs = (
+            CODESPACE_ROOT / "magicDataHub" / "crates" / "datahub-mqtt" / "src" / "auth.rs"
+        ).read_text(encoding="utf-8")
+        panel_datahub_go = (
+            CODESPACE_ROOT
+            / "magicRunner"
+            / "internal"
+            / "modules"
+            / "kernel"
+            / "panel"
+            / "service"
+            / "datahub.go"
+        ).read_text(encoding="utf-8")
+        mqtt_index_src = (
+            CODESPACE_ROOT
+            / "magicWebPortal"
+            / "src"
+            / "pages"
+            / "panel"
+            / "datahub"
+            / "mqtt"
+            / "index.tsx"
+        ).read_text(encoding="utf-8")
+        mqtt_tab_src = (
+            CODESPACE_ROOT
+            / "magicWebPortal"
+            / "src"
+            / "pages"
+            / "panel"
+            / "datahub"
+            / "components"
+            / "MqttTab.tsx"
+        ).read_text(encoding="utf-8")
+        service_ts = (
+            CODESPACE_ROOT
+            / "magicWebPortal"
+            / "src"
+            / "pages"
+            / "panel"
+            / "datahub"
+            / "service.ts"
+        ).read_text(encoding="utf-8")
+        helpers_tsx = (
+            CODESPACE_ROOT
+            / "magicWebPortal"
+            / "src"
+            / "pages"
+            / "panel"
+            / "datahub"
+            / "components"
+            / "datahubHelpers.tsx"
+        ).read_text(encoding="utf-8")
+
+        self.assertNotIn("/mqtt/credentials", web_rs)
+        self.assertNotIn("TenantMqttCredential", auth_rs)
+        self.assertNotIn("CredentialRole", auth_rs)
+        self.assertIn("mqtt_auth_endpoint", auth_rs)
+        self.assertIn("endpoint_id", auth_rs)
+        self.assertIn('segments[1] == "credentials"', panel_datahub_go)
+        for src in (mqtt_index_src, mqtt_tab_src, service_ts):
+            self.assertNotIn("凭据管理", src)
+            self.assertNotIn("listMQTTCredentials", src)
+        self.assertIn("CAS Endpoint / API Key", helpers_tsx)
+
 
 class DataHubPanelLiveTest(PanelE2EBase):
     """Live Panel DataHub API checks (skips cleanly when environment/binding unavailable)."""
@@ -243,6 +311,15 @@ class DataHubPanelLiveTest(PanelE2EBase):
         status = _extract_status_code(resp)
         if status:
             self.assertEqual(status, 404, f"租户在线发布应返回 404: {resp}")
+
+    def test_mqtt_local_credentials_endpoint_is_disabled(self):
+        self._require_active_binding()
+        resp = self.work_session.get("/panel/datahub/mqtt/credentials")
+        err = _extract_error(resp)
+        self.assertIsNotNone(err, f"单层 CAS 认证下本地 MQTT 凭据端点应禁用，但返回成功: {resp}")
+        status = _extract_status_code(resp)
+        if status:
+            self.assertIn(status, (400, 404), f"本地 MQTT 凭据端点应返回 400/404: {resp}")
 
     def test_sql_templates_list_and_optional_mutation_roundtrip(self):
         self._require_active_binding()
