@@ -15,7 +15,7 @@ import unittest
 from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from simulator.client import Gateway, RemoteFailure
+from simulator.client import ActionClient, Gateway, RemoteFailure
 from simulator.common import ENTITIES, Failure, gateway_result, identity, instant, secret, utc
 from simulator.config import configure
 from simulator.journal import Journal
@@ -486,6 +486,35 @@ class HTTPSTests(unittest.TestCase):
         link.symlink_to(path)
         with self.assertRaises(OSError):
             secret(link)
+
+    def test_action_client_serializes_ids_as_strings(self):
+        tok = self.directory / 'action.token'
+        tok.write_text('not-a-real-bearer-token')
+        tok.chmod(0o600)
+        self.config['actionUrl'] = f'https://localhost:{self.server.server_port}/api/v1/apps/entity/action/execute/'
+        self.config['actionTokenFile'] = str(tok)
+        scope = {
+            'namespace': 't001',
+            'deploymentId': '0123456789abcdef0123456789abcdef',
+            'installationId': 9007199254740993,
+            'runtimeApplicationUuid': '91bc30d3ee955b09b75fdaffc0231e25',
+            'generation': 2,
+            'executionEpoch': 1,
+            'artifactDigest': 'sha256:' + 'a' * 64,
+        }
+        with Journal(self.directory, 'https') as journal:
+            client = ActionClient(self.config, journal)
+            with self.assertRaises(RemoteFailure):
+                client.execute(scope, 'device', 'activate', 9223372036854775001, 3, 'a' * 32)
+        sent = type(self).requests[-1][2]
+        self.assertIs(type(sent['identity']['installationId']), str)
+        self.assertEqual(sent['identity']['installationId'], '9007199254740993')
+        self.assertIs(type(sent['identity']['generation']), int)
+        self.assertIs(type(sent['identity']['executionEpoch']), int)
+        self.assertIs(type(sent['id']), str)
+        self.assertEqual(sent['id'], '9223372036854775001')
+        self.assertIs(type(sent['expectedVersion']), str)
+        self.assertEqual(sent['expectedVersion'], '3')
 
 
 if __name__ == '__main__':

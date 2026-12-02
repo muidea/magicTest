@@ -165,7 +165,7 @@ class ActionClient:
             'identity': {
                 'namespace': scope['namespace'],
                 'deploymentId': scope['deploymentId'],
-                'installationId': int(identity(scope['installationId'])),
+                'installationId': identity(scope['installationId']),
                 'runtimeApplicationUuid': scope['runtimeApplicationUuid'],
                 'generation': int(identity(scope['generation'])),
                 'executionEpoch': int(identity(scope['executionEpoch'])),
@@ -173,8 +173,8 @@ class ActionClient:
             },
             'entity': '/deviceManagement/' + entity,
             'action': action,
-            'id': int(identity(record_id)),
-            'expectedVersion': int(identity(expected_version)),
+            'id': identity(record_id),
+            'expectedVersion': identity(expected_version),
             'fields': [{'name': k, 'value': v} for k, v in sorted((fields or {}).items())],
         }
         query = urlencode({'application': 'device-management', 'deploymentId': scope['deploymentId']})
