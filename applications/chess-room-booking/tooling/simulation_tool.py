@@ -161,27 +161,31 @@ class Gateway:
         self.last = time.monotonic()
         self.requests += 1
 
-    def call(self, entity, operation, fields=None, pagination=None, filter_obj=None):
+    def call(self, entity, operation, fields=None, pagination=None, filter_obj=None, value_id=None):
         self._throttle()
-        body = {'entity': entity, 'operation': operation}
-        if fields is not None:
-            body['fields'] = fields
-        if pagination is not None:
-            body['pagination'] = pagination
-        if filter_obj is not None:
-            body['filter'] = filter_obj
-        op_id = secrets.token_hex(16)
-        req = Request(
-            self.url,
-            data=dumps(body).encode('utf-8'),
-            method='POST',
-            headers={
-                'Content-Type': 'application/json',
-                'Accept': 'application/json',
-                'Authorization': f'ApiKey {self.key}',
-                'X-Operation-Id': op_id,
-            },
-        )
+        require(operation in ('query', 'get', 'create', 'update'), f'unsupported Gateway operation: {operation}')
+        method = {'query': 'GET', 'get': 'GET', 'create': 'POST', 'update': 'PUT'}[operation]
+        url = f'{self.url}/{entity}_{operation}'
+        if operation in ('get', 'update'):
+            vid = value_id if value_id is not None else (fields.get('id') if isinstance(fields, dict) else None)
+            url = f'{url}/{identity(vid)}'
+        elif operation == 'query':
+            pg = pagination or {}
+            query_params = {
+                '_pageNum': int(pg.get('pageNum', 1)),
+                '_pageSize': int(pg.get('pageSize', 100)),
+                '_needTotal': 'true',
+                '_viewType': 'detail',
+            }
+            url = f'{url}?{urlencode(query_params)}'
+        data = dumps(fields).encode('utf-8') if operation in ('create', 'update') else None
+        headers = {
+            'Accept': 'application/json',
+            'Authorization': f'ApiKey {self.key}',
+        }
+        if data is not None:
+            headers['Content-Type'] = 'application/json'
+        req = Request(url, data=data, method=method, headers=headers)
         try:
             with self.opener.open(req, timeout=30) as resp:
                 require(200 <= resp.status < 300, f'Gateway HTTP {resp.status}')
@@ -189,14 +193,20 @@ class Gateway:
                 require(ctype == 'application/json', 'unexpected response Content-Type')
                 raw = resp.read((4 << 20) + 1)
                 require(len(raw) <= 4 << 20, 'response size exceeded')
-                return strict_json(raw), op_id
+                body = strict_json(raw)
+                if isinstance(body, dict) and (body.get('error') or body.get('errorCode')):
+                    raise Failure(f"Gateway business error: {body.get('error') or body.get('errorReason') or body.get('errorCode')}")
+                op_id = resp.headers.get('X-Magic-Operation-ID') or (
+                    (body.get('receipt') or {}).get('operationId') if isinstance(body, dict) else None
+                ) or ''
+                return body, op_id
         except HTTPError as err:
             raise Failure(f'Gateway HTTP {err.code}; body withheld') from None
         except (URLError, ssl.SSLError, http.client.HTTPException, OSError):
             raise Failure('Gateway transport failure; operation outcome unknown') from None
 
     def get(self, entity, value_id):
-        res, _ = self.call(entity, 'get', fields={'id': int(identity(value_id)) if str(value_id).isdigit() else value_id})
+        res, _ = self.call(entity, 'get', value_id=value_id)
         val = res.get('value')
         require(isinstance(val, dict), f'missing get value for {entity}:{value_id}')
         return val

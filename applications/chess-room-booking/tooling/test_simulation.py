@@ -448,6 +448,83 @@ class SimulationTests(unittest.TestCase):
         self.assertEqual(pop_res['counts']['bookingOrder'], 9)
         self.assertEqual(self.gateway.writes, writes_before)
 
+    def test_gateway_client_uses_capability_subpaths_and_reads_server_operation_id(self):
+        seen = []
+
+        class MockHeaders:
+            def __init__(self, op_id=None):
+                self._op_id = op_id
+
+            def get_content_type(self):
+                return 'application/json'
+
+            def get(self, key, default=None):
+                if key == 'X-Magic-Operation-ID':
+                    return self._op_id
+                return default
+
+        class MockResponse:
+            status = 200
+
+            def __init__(self, payload, op_id=None):
+                self._payload = payload
+                self.headers = MockHeaders(op_id=op_id)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self, _limit):
+                return self._payload
+
+        responses = iter([
+            MockResponse(b'{"values":[],"pagination":{"total":0,"pageNum":1,"pageSize":100}}'),
+            MockResponse(b'{"value":{"id":100,"code":"M01"}}'),
+            MockResponse(b'{"value":{"id":100},"receipt":{"operationId":"a1b2"}}', op_id='deadbeef' * 4),
+        ])
+
+        class WireOpener:
+            def open(self, req, timeout=30):
+                seen.append((req.get_method(), req.full_url, req.data))
+                return next(responses)
+
+        gw = object.__new__(sim.Gateway)
+        gw.url = 'https://example.test/api/v1/gateway/services/chess_room_booking_simulation'
+        gw.key = 'test-only'
+        gw.opener = WireOpener()
+        gw.requests, gw.last = 0, 0
+
+        res_query, _ = gw.call('merchant', 'query', pagination={'pageNum': 1, 'pageSize': 100})
+        self.assertEqual(res_query['values'], [])
+        val_get = gw.get('merchant', 100)
+        self.assertEqual(val_get['id'], 100)
+        res_create, op_id = gw.call('merchant', 'create', fields={'code': 'M01'})
+        self.assertEqual(res_create['value']['id'], 100)
+        self.assertEqual(op_id, 'deadbeef' * 4)
+
+        self.assertEqual(
+            seen,
+            [
+                (
+                    'GET',
+                    'https://example.test/api/v1/gateway/services/chess_room_booking_simulation/merchant_query?_pageNum=1&_pageSize=100&_needTotal=true&_viewType=detail',
+                    None,
+                ),
+                (
+                    'GET',
+                    'https://example.test/api/v1/gateway/services/chess_room_booking_simulation/merchant_get/100',
+                    None,
+                ),
+                (
+                    'POST',
+                    'https://example.test/api/v1/gateway/services/chess_room_booking_simulation/merchant_create',
+                    b'{"code":"M01"}',
+                ),
+            ],
+        )
+
 
 if __name__ == '__main__':
     unittest.main()
