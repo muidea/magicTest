@@ -318,6 +318,23 @@ class DataHubContractOfflineTest(unittest.TestCase):
         self.assertIn("订阅管理凭据", helpers_tsx)
         self.assertNotIn("CAS Endpoint", helpers_tsx)
         self.assertNotIn("endpoint:<endpointId>", helpers_tsx)
+        self.assertNotIn("单层统一认证", helpers_tsx)
+        self.assertNotIn("禁止匿名访问", helpers_tsx)
+
+        binding_go = (
+            CODESPACE_ROOT
+            / "magicRunner"
+            / "internal"
+            / "modules"
+            / "kernel"
+            / "panel"
+            / "biz"
+            / "datahub_binding.go"
+        ).read_text(encoding="utf-8")
+        self.assertIn("defaultDataHubMQTTHost", binding_go)
+        self.assertIn("publishAndSyncDataHubRouting", binding_go)
+        self.assertIn("开放外部 WSS", mqtt_index_src)
+        self.assertIn("配置外部 WSS", mqtt_index_src)
 
 
 class DataHubPanelLiveTest(PanelE2EBase):
