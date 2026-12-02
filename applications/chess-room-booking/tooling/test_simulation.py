@@ -301,6 +301,7 @@ class SimulationTests(unittest.TestCase):
 
         class WireOpener:
             def open(self, req, timeout=30):
+                captured['url'] = req.full_url
                 captured['body'] = sim.strict_json(req.data.decode('utf-8'))
                 return OkResponse()
 
@@ -311,7 +312,15 @@ class SimulationTests(unittest.TestCase):
         client.opener = WireOpener()
         client.requests, client.last = 0, 0
         mixed_scope = dict(SCOPE, installationId=9007199254740993, generation='2', executionEpoch='3')
-        client.execute(mixed_scope, 'merchant', 'approve', 100, 1, 'e' * 32)
+        client.execute(mixed_scope, 'merchant', 'approve', 100, 1, 'e' * 32, fields={'reason': '审核通过'})
+        self.assertTrue(
+            captured['url'].endswith(f'?application=chess-room-booking&deploymentId={SCOPE["deploymentId"]}'),
+            captured['url'],
+        )
+        self.assertNotIn('application', captured['body'])
+        self.assertIs(type(captured['body']['expectedVersion']), str)
+        self.assertEqual(captured['body']['expectedVersion'], '1')
+        self.assertEqual(captured['body']['fields'], [{'name': 'reason', 'value': '审核通过'}])
         sent_id = captured['body']['identity']
         self.assertIs(type(sent_id['installationId']), str)
         self.assertEqual(sent_id['installationId'], '9007199254740993')

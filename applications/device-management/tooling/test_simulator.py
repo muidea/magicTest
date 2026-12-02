@@ -315,6 +315,11 @@ class RecoveryTests(unittest.TestCase):
             self.assertEqual(sum(d['lifecycleStatus'] == 'running' for d in gw.rows['device']), 8)
             self.assertEqual(sum(d['lifecycleStatus'] == 'maintenance' for d in gw.rows['device']), 1)
             self.assertEqual(sum(d['lifecycleStatus'] == 'retired' for d in gw.rows['device']), 1)
+            verification = r.verify()
+            self.assertEqual(verification['status'], 'pass')
+            r.collect(1)
+            verification_after_cycle = r.verify()
+            self.assertEqual(verification_after_cycle['status'], 'pass')
 
     def test_replay_v3_derives_nine_alarms_idempotent_and_conflict(self):
         replay_root = Path(self.temp.name) / 'replay'

@@ -17,7 +17,7 @@ import sys
 import tempfile
 import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -247,15 +247,16 @@ class ActionClient:
                 'generation': int(identity(scope['generation'])),
                 'executionEpoch': int(identity(scope['executionEpoch'])),
             },
-            'application': self.application_key,
             'entity': '/chessRoomBooking/' + entity,
             'action': action,
             'id': identity(record_id),
-            'expectedVersion': int(expected_version),
-            'fields': fields or {},
+            'expectedVersion': str(int(expected_version)),
+            'fields': [{'name': k, 'value': v} for k, v in sorted((fields or {}).items())],
         }
+        sep = '&' if '?' in self.url else '?'
+        url = f"{self.url}{sep}{urlencode({'application': self.application_key, 'deploymentId': scope['deploymentId']})}"
         req = Request(
-            self.url,
+            url,
             data=dumps(payload).encode('utf-8'),
             method='POST',
             headers={
@@ -271,7 +272,10 @@ class ActionClient:
                 require(ctype == 'application/json', 'unexpected action Content-Type')
                 raw = resp.read((1 << 20) + 1)
                 require(len(raw) <= 1 << 20, 'action response exceeded')
-                return strict_json(raw)
+                body = strict_json(raw)
+                if isinstance(body, dict) and body.get('errorCode'):
+                    raise Failure(f"Apps action error {body.get('errorCode')}: {body.get('errorReason')}")
+                return body
         except HTTPError as err:
             raise Failure(f'Apps action HTTP {err.code}; body withheld') from None
         except (URLError, ssl.SSLError, http.client.HTTPException, OSError):

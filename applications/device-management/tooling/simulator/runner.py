@@ -311,6 +311,24 @@ class Runner:
             if intent['operation'] == 'update':
                 fields['version'] = str(int(fields['version']) + 1)
             expected.setdefault((intent['entity'], intent['id']), {}).update(fields)
+        action_states = {
+            ('device', 'activate'): ('lifecycleStatus', 'running'),
+            ('device', 'standby'): ('lifecycleStatus', 'standby'),
+            ('device', 'enter-maintenance'): ('lifecycleStatus', 'maintenance'),
+            ('device', 'retire'): ('lifecycleStatus', 'retired'),
+            ('alarm', 'acknowledge'): ('status', 'acknowledged'),
+            ('alarm', 'resolve'): ('status', 'resolved'),
+        }
+        executed_actions = self.journal.meta('executedActions', {}) or {}
+        for act in sorted(executed_actions.values(), key=lambda item: int(identity(item['version']))):
+            entity, value_id = act['entity'], identity(act['id'])
+            target = expected.setdefault((entity, value_id), {})
+            transition = action_states.get((entity, act['action']))
+            if transition is not None:
+                target[transition[0]] = transition[1]
+            act_ver = int(identity(act['version']))
+            prev_ver = int(identity(target['version'])) if 'version' in target else 0
+            target['version'] = str(max(prev_ver, act_ver))
         for (entity, value_id), fields in expected.items():
             matches = [row for row in second[entity] if identity(row['id']) == value_id]
             require(len(matches) == 1 and same_fields(stored_row(matches[0]), fields), 'complete service readback differs from journal expectations')
