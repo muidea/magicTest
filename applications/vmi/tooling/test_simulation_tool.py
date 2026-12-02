@@ -1,4 +1,4 @@
-"""Offline unit tests for VMI 6-domain simulation plan, routing, isolation & verification."""
+"""Offline unit tests for VMI 4-domain 12-entity simulation plan, routing, isolation & verification."""
 from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -85,33 +85,43 @@ class _MockDomainGatewayHandler(BaseHTTPRequestHandler):
             if entity not in state["allowed_entities"].get(svc_key, set()):
                 self._send_json(404, {"error": {"message": f"entity {entity} not bound to {svc_key}"}})
                 return
-            for audit_field in ("createdAt", "updatedAt", "updatedBy"):
-                assert body.get(audit_field), f"{entity}_create missing required audit field {audit_field}"
+            for forbidden_audit in ("createdAt", "updatedAt", "updatedBy"):
+                assert forbidden_audit not in body, f"{entity}_create should not pass manual audit field {forbidden_audit}"
+            if entity == "consignmentNote":
+                assert not body.get("noteNo"), "consignmentNote create must omit codeGenerator noteNo"
+            if entity in ("store", "storeInventory") and body.get("shelfIds"):
+                wh_id = int(body["warehouseId"]["id"])
+                shelves = {r["id"]: r for r in state["records"].get("shelf", [])}
+                for sref in body["shelfIds"]:
+                    sh = shelves.get(int(sref["id"]))
+                    if not sh or int(sh["warehouseId"]["id"]) != wh_id:
+                        self._send_json(409, {"error": {"message": "shelfIds must belong to the same warehouseId"}})
+                        return
             for fname, fval in body.items():
                 if fname.endswith("Id"):
                     assert isinstance(fval, dict) and isinstance(fval.get("id"), int), f"{fname} must be {{id: int}}: {fval}"
                 elif fname.endswith("Ids"):
                     assert isinstance(fval, list) and all(isinstance(x, dict) and isinstance(x.get("id"), int) for x in fval)
-            if entity == "creditReward":
-                ord_id = body["orderId"]["id"]
-                ord_row = next((r for r in state["records"].get("order", []) if r["id"] == ord_id), None)
-                if not ord_row or ord_row.get("status") not in ("paid", "fulfilling", "completed"):
-                    self._send_json(409, {"error": {"message": "creditReward orderId must be paid/fulfilling/completed"}})
-                    return
 
             state["calls"].append(("POST", svc_key, entity))
             new_id = state["next_id"]
             state["next_id"] += 1
             record = {"id": new_id, "version": 1, **body}
-            if entity in ("stockin", "stockout"):
-                record["status"] = "draft"
-            elif entity == "order":
-                record["status"] = "pending_payment"
+            if entity == "consignmentNote":
+                record["noteNo"] = f"CN-20261202-{new_id:04d}"
+            elif entity == "replenishmentOrder":
+                record["status"] = "pending_approval"
+            elif entity == "storeInventory":
+                record["status"] = "on_shelf"
             state["records"].setdefault(entity, []).append(record)
-            if entity == "goodsInfo" and float(body.get("quantity") or 0) >= 100:
-                state["records"].setdefault("inventoryAlert", []).append({"id": 900 + new_id, "version": 1, "source": "goodsInfo"})
-            if entity == "goodsItem" and float(body.get("subtotal") or 0) >= 1000:
-                state["records"].setdefault("inventoryAlert", []).append({"id": 900 + new_id, "version": 1, "source": "goodsItem"})
+            if entity == "stockMovement" and (
+                (body.get("direction") == "in" and int(body.get("quantity") or 0) >= 100)
+                or (body.get("direction") == "out" and int(body.get("quantity") or 0) >= 50)
+                or float(body.get("quantity") or 0) * float(body.get("unitPrice") or 0) >= 5000
+            ):
+                state["records"].setdefault("inventoryAlert", []).append({"id": 900 + new_id, "version": 1, "source": "stockMovement"})
+            if entity == "replenishmentLine" and float(body.get("subtotal") or 0) >= 1000:
+                state["records"].setdefault("inventoryAlert", []).append({"id": 900 + new_id, "version": 1, "source": "replenishmentLine"})
             self._send_json(
                 200,
                 {
@@ -147,10 +157,18 @@ class _MockDomainGatewayHandler(BaseHTTPRequestHandler):
             for rec in state["records"].get(ent_name, []):
                 if rec["id"] == rec_id:
                     rec["version"] += 1
-                    if ent_name == "stockin":
-                        new_status = "submitted" if act_name == "submit" else "completed"
-                    elif ent_name == "order":
-                        new_status = {"pay": "paid", "start-fulfill": "fulfilling", "complete": "completed"}[act_name]
+                    if ent_name == "storeInventory" and act_name == "mark-low-stock":
+                        new_status = "low_stock"
+                    elif ent_name == "replenishmentOrder":
+                        if act_name == "cancel":
+                            fields = {f["name"]: f["value"] for f in (body.get("fields") or [])}
+                            assert str(fields.get("cancelReason") or "").strip(), "cancel requires non-blank cancelReason"
+                        new_status = {
+                            "approve": "approved",
+                            "start-fulfill": "fulfilling",
+                            "complete": "completed",
+                            "cancel": "canceled",
+                        }[act_name]
                     rec["status"] = new_status
             state["action_calls"].append((body.get("entity"), act_name, body.get("id")))
             expected = int(body.get("expectedVersion") or 1)
@@ -177,14 +195,17 @@ class _MockDomainGatewayHandler(BaseHTTPRequestHandler):
 class VmiSimulationToolTests(unittest.TestCase):
     def test_domain_service_partition_matches_model_entities(self):
         simulation_tool.validate_domain_services()
-        self.assertEqual(len(simulation_tool.VMI_DOMAIN_SERVICES), 6)
-        self.assertEqual(len(simulation_tool.VMI_ENTITY_TO_SERVICE_KEY), 18)
+        self.assertEqual(len(simulation_tool.VMI_DOMAIN_SERVICES), 4)
+        self.assertEqual(len(simulation_tool.VMI_ENTITY_TO_SERVICE_KEY), 12)
 
     def test_plan_determinism_and_reference_order(self):
         first = simulation_tool.simulation_plan("2026-11-01T00:00:00Z", "FIXED1")
         second = simulation_tool.simulation_plan("2026-11-01T08:00:00+08:00", "FIXED1")
         self.assertEqual(first, second)
-        self.assertEqual(len(first["domainServices"]), 6)
+        self.assertEqual(len(first["domainServices"]), 4)
+        live_a = simulation_tool.simulation_plan(mode="live-stream")
+        live_b = simulation_tool.simulation_plan(mode="live-stream")
+        self.assertNotEqual(live_a["runId"], live_b["runId"])
 
         seen_keys: set[str] = set()
         for step in (*first["creates"], *first["postActionCreates"]):
@@ -271,11 +292,50 @@ class VmiSimulationToolTests(unittest.TestCase):
                     0,
                 )
                 post_calls = [c for c in state["calls"] if c[0] == "POST"]
-                self.assertEqual(len(post_calls), 27)
+                self.assertEqual(len(post_calls), 20)
                 self.assertEqual({c[1] for c in post_calls}, {s["key"] for s in simulation_tool.VMI_DOMAIN_SERVICES})
                 self.assertEqual(len(state["action_calls"]), 6)
+                cn_row = state["records"]["consignmentNote"][0]
+                self.assertTrue(cn_row["noteNo"].startswith("CN-"))
 
-                # Full verify passes all 6 domain services + isolation negative probe (HTTP 404).
+                # Negative check: store referencing shelf in mismatched warehouse must be rejected (HTTP 409).
+                wh_main_id = state["records"]["warehouse"][0]["id"]
+                wh2 = {"id": 999, "code": "VMI-WH-OTHER", "name": "Foreign Warehouse"}
+                state["records"]["warehouse"].append(wh2)
+                state["records"]["shelf"].append({"id": 998, "code": "VMI-SH-OTHER", "warehouseId": {"id": 999}})
+                bad_store_plan = {
+                    "runId": "BADSHELF",
+                    "creates": [
+                        {
+                            "key": "store:bad",
+                            "entity": "store",
+                            "serviceKey": "vmi_inventory_service",
+                            "values": {"code": "ST-BAD", "name": "Mismatch", "city": "上海", "warehouseId": {"id": wh_main_id}, "shelfIds": [{"id": 998}]},
+                        }
+                    ],
+                    "actions": [],
+                    "postActionCreates": [],
+                    "expectedAlertCount": 0,
+                }
+                bad_plan_path = tmp_path / "bad-plan.json"
+                bad_plan_path.write_text(json.dumps(bad_store_plan), encoding="utf-8")
+                with self.assertRaisesRegex(simulation_tool.Failure, "HTTP 409"):
+                    simulation_tool._execute_create_batch(
+                        bad_store_plan["creates"],
+                        simulation_tool.load_service_routes(
+                            type("Args", (), {"service_map": str(smap_path), "service_url": "", "api_key_file": None})()
+                        ),
+                        simulation_tool._build_opener(None, False),
+                        "BADSHELF",
+                        {},
+                        {},
+                        [],
+                        {"identity": None},
+                        tmp_path / "bad-journal.json",
+                        set(),
+                    )
+
+                # Full verify passes all 4 domain services + isolation negative probe (HTTP 404).
                 self.assertEqual(
                     simulation_tool.main([
                         "--plan", str(plan_path),
@@ -285,10 +345,10 @@ class VmiSimulationToolTests(unittest.TestCase):
                     ]),
                     0,
                 )
-                self.assertIn(("GET", "vmi_warehouse_service", "order"), state["calls"])
+                self.assertIn(("GET", "vmi_warehouse_service", "consignmentNote"), state["calls"])
 
-                # If warehouse accidentally leaks order (returns 200), verify must fail isolation check.
-                state["allowed_entities"]["vmi_warehouse_service"].add("order")
+                # If warehouse accidentally leaks consignmentNote (returns 200), verify must fail isolation check.
+                state["allowed_entities"]["vmi_warehouse_service"].add("consignmentNote")
                 with self.assertRaisesRegex(simulation_tool.Failure, "domain isolation failed"):
                     simulation_tool.main([
                         "--plan", str(plan_path),
@@ -352,8 +412,8 @@ class VmiSimulationToolTests(unittest.TestCase):
                     ])
                 journal = json.loads((state_dir / "journal.json").read_text(encoding="utf-8"))
                 self.assertEqual(journal["actions"], [])
-                self.assertEqual(journal["versions"]["stockin:si1"], 1)
-                self.assertEqual(journal["versions"]["order:o1"], 1)
+                self.assertEqual(journal["versions"]["storeInventory:inv1"], 1)
+                self.assertEqual(journal["versions"]["replenishmentOrder:o1"], 1)
         finally:
             server.shutdown()
             server.server_close()

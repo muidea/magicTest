@@ -39,6 +39,17 @@ DEPENDENCY_ORDER = [
     'complaintEntry',
 ]
 MODES = ('seed', 'replay', 'live-stream')
+STATUS_TO_EVENT_TYPE = {
+    'pending_confirmation': 'order_created',
+    'confirmed': 'order_confirmed',
+    'merchant_rejected': 'order_rejected',
+    'pending_expired': 'order_expired',
+    'in_use': 'checked_in',
+    'completed': 'order_completed',
+    'no_show': 'marked_no_show',
+    'customer_canceled': 'canceled_by_customer',
+    'merchant_canceled': 'canceled_by_merchant',
+}
 
 
 def instant(text):
@@ -52,14 +63,21 @@ def stamp(value):
     return value.astimezone(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
 
 
+def _is_peak_utc(start_iso):
+    hour = instant(start_iso).hour
+    return 12 <= hour < 22
+
+
+def _duration_minutes(start_iso, end_iso):
+    return int((instant(end_iso) - instant(start_iso)).total_seconds() // 60)
+
+
 def create(anchor):
     base = instant(anchor)
     records = {name: [] for name in DEPENDENCY_ORDER}
-    at = stamp(base - timedelta(days=1))
 
     def add(entity, key, **values):
-        common = {'version': 1, 'createdAt': at, 'updatedAt': at, 'updatedBy': 'fixture:operator'}
-        records[entity].append({'key': entity + ':' + key, 'values': common | values})
+        records[entity].append({'key': entity + ':' + key, 'values': {'version': 1} | values})
 
     def ref(entity, key):
         return {'$ref': entity + ':' + key}
@@ -71,86 +89,155 @@ def create(anchor):
             result['roomId'] = ref('room', room)
         return result
 
-    for key in ['A', 'B']:
-        add('merchant', key, code='FIXTURE-' + key, name='模拟商户' + key, availability='active')
-    for key in ['A1', 'A2', 'B1']:
-        add('store', key, merchantId=ref('merchant', key[0]), code='FIXTURE-' + key, name='模拟门店' + key,
-            address='仅用于验证的虚构地址 ' + key, timeZone='UTC', availability='active', published=True)
-    for key, store, state in [
-        ('A1-R1', 'A1', 'active'),
-        ('A1-R2', 'A1', 'active'),
-        ('A2-R1', 'A2', 'active'),
-        ('B1-R1', 'B1', 'active'),
-        ('B1-R2', 'B1', 'maintenance'),
-        ('B1-R3', 'B1', 'suspended'),
+    for key, code, name, contact in [
+        ('A', 'MCH-SH-01', '云弈茶社连锁', 'ops@yunyi-chess.example'),
+        ('B', 'MCH-TY-01', '雅居棋牌东京馆', 'support@yaju-chess.example'),
     ]:
-        add('room', key, **scope(store), code=key, name='模拟房间' + key, capacity=4,
-            features='空调、棋牌桌（模拟）', availability=state,
-            referencePriceDescription='到店咨询；仅展示，不产生支付状态')
-    for room, store in [('A1-R1', 'A1'), ('A1-R2', 'A1'), ('A2-R1', 'A2'), ('B1-R1', 'B1')]:
-        add('bookingRule', room, **scope(store, room), scopeKey='fixture:room:' + room, ruleVersion=1,
+        add('merchant', key, code=code, name=name, contactRef=contact, availability='active')
+
+    for key, code, name, city, address, location, tz in [
+        ('A1', 'SH-JA-01', '云弈静安旗舰店', '上海市', '上海市静安区南京西路 1601 号 3 层', '31.2244,121.4452', 'Asia/Shanghai'),
+        ('A2', 'HZ-XH-01', '云弈西湖灵隐店', '杭州市', '杭州市西湖区曙光路 88 号 2 层', '30.2615,120.1322', 'Asia/Shanghai'),
+        ('B1', 'TY-SJ-01', '雅居新宿东口店', '东京都', '东京都新宿区新宿三丁目 15-8 5F', '35.6915,139.7042', 'Asia/Tokyo'),
+    ]:
+        add(
+            'store', key, merchantId=ref('merchant', key[0]), code=code, name=name,
+            city=city, address=address, location=location, timeZone=tz,
+            availability='active', published=True,
+        )
+
+    room_rates = {}
+    room_specs = [
+        ('A1-R1', 'A1', '清风麻将房', 'mahjong', 4, 6800, 60, '全自动四口机、独立新风、功夫茶台', 'active', '68 元/小时（到店结算）'),
+        ('A1-R2', 'A1', '松韵德扑VIP厅', 'poker', 8, 12800, 120, '实木德扑桌、专属吧台、静音空调', 'active', '128 元/小时（到店结算）'),
+        ('A2-R1', 'A2', '竹影茶棋包间', 'tea_chess', 4, 8800, 60, '落地窗茶席、多用棋牌桌', 'active', '88 元/小时（到店结算）'),
+        ('B1-R1', 'B1', '富士雅间', 'vip_suite', 6, 15800, 60, '日式榻榻米、静音麻将机、独立卫浴', 'active', '158 元/小时（到店结算）'),
+        ('B1-R2', 'B1', '樱花麻将房', 'mahjong', 4, 7800, 60, '日系自动麻将机、空气净化器', 'maintenance', '78 元/小时（维护中）'),
+        ('B1-R3', 'B1', '银座VIP包房', 'vip_suite', 6, 19800, 120, '影音投影、茶艺席、独立休息区', 'suspended', '198 元/小时（暂停预约）'),
+    ]
+    for key, store, name, rtype, cap, rate, mindur, features, state, price_desc in room_specs:
+        room_rates[key] = rate
+        add(
+            'room', key, **scope(store), code=key, name=name, roomType=rtype,
+            capacity=cap, hourlyRate=rate, minDurationMinutes=mindur, features=features,
+            availability=state, referencePriceDescription=price_desc,
+        )
+
+    for idx, (room, store) in enumerate([('A1-R1', 'A1'), ('A1-R2', 'A1'), ('A2-R1', 'A2'), ('B1-R1', 'B1')], 1):
+        add(
+            'bookingRule', room, **scope(store, room),
+            ruleCode=f'BRL-20261101000000-{1000 + idx}',
+            scopeKey='fixture:room:' + room, ruleVersion=1,
             effectiveFrom=stamp(base - timedelta(days=7)),
-            weeklyWindows=json.dumps({'windows': [{'weekdays': list(range(1, 8)), 'startLocal': '00:00', 'endLocal': '23:59', 'endDayOffset': 0}]}),
+            weeklyWindows=json.dumps({'windows': [{'weekdays': list(range(1, 8)), 'startLocal': '09:00', 'endLocal': '23:30', 'endDayOffset': 0}]}),
             confirmationMode='manual' if room == 'A2-R1' else 'automatic',
             pendingPolicy=json.dumps({'reserveWhilePending': True, 'holdSeconds': 900}),
-            timePolicy=json.dumps({'mode': 'interval', 'granularityMinutes': None, 'allowCrossDay': False,
-                                   'minDurationMinutes': 30, 'maxDurationMinutes': 120, 'dstAmbiguity': 'reject'}),
-            cancelPolicy=json.dumps({'customerBeforeStartMinutes': 0, 'merchantReasonRequired': True}),
+            timePolicy=json.dumps({'mode': 'interval', 'granularityMinutes': 30, 'allowCrossDay': False,
+                                   'minDurationMinutes': 60, 'maxDurationMinutes': 240, 'dstAmbiguity': 'reject'}),
+            cancelPolicy=json.dumps({'customerBeforeStartMinutes': 30, 'merchantReasonRequired': True}),
             reschedulePolicy=json.dumps({'maxTimes': 1, 'allowRoomChange': True, 'allowStoreChange': False, 'reconfirmationRequired': True}),
             arrivalPolicy=json.dumps({'checkInBeforeMinutes': 15, 'noShowAfterMinutes': 30,
-                                      'allowEarlyCompletion': True, 'overrunPolicy': 'manual-no-automatic-extension'}))
-    add('openingException', 'maintenance', **scope('B1', 'B1-R2'), scopeKey='fixture:room:B1-R2',
-        localDate=base.date().isoformat(), effect='close', reason='模拟维护')
-    for key in ['U1', 'U2']:
-        add('customerProfile', key, subject='fixture:customer:' + key, displayName='模拟顾客' + key,
-            consentVersion='fixture-v1', availability='active')
+                                      'allowEarlyCompletion': True, 'overrunPolicy': 'manual-no-automatic-extension'}),
+            priceDescription='按小时计费，到店核销支付',
+        )
+
+    add(
+        'openingException', 'maintenance', **scope('B1', 'B1-R2'),
+        scopeKey='fixture:room:B1-R2', localDate=base.date().isoformat(),
+        effect='close', reason='季度麻将机桌面校准维护',
+    )
+
+    customers = [
+        ('U1', 'fixture:customer:U1', '林致远', '13800138001', 'privacy-v1'),
+        ('U2', 'fixture:customer:U2', '苏婉晴', '13900139002', 'privacy-v1'),
+    ]
+    for key, subj, dname, contact, consent in customers:
+        add('customerProfile', key, subject=subj, displayName=dname, contactRef=contact, consentVersion=consent, availability='active')
+
     for key, merchant, stores in [('EA1', 'A', ['A1']), ('MB', 'B', ['B1'])]:
-        add('staffAssignment', key, merchantId=ref('merchant', merchant), subject='fixture:staff:' + key,
-            storeIds=[ref('store', s) for s in stores], availability='active', effectiveFrom=stamp(base - timedelta(days=7)))
+        add(
+            'staffAssignment', key, merchantId=ref('merchant', merchant),
+            subject='fixture:staff:' + key, storeIds=[ref('store', s) for s in stores],
+            availability='active', effectiveFrom=stamp(base - timedelta(days=7)),
+        )
+
     for index, status in enumerate(ORDER_STATES):
         key = f'O{index + 1:02}'
         store, room = ('A2', 'A2-R1') if status in ['pending_confirmation', 'pending_expired'] else ('A1', 'A1-R1')
         if status == 'no_show':
             store, room = 'B1', 'B1-R1'
+        cust_key = 'U1' if index % 2 == 0 else 'U2'
         start = base + timedelta(hours=index + 8)
-        end = start + timedelta(minutes=45)
+        end = start + timedelta(minutes=60)
+        start_s, end_s = stamp(start), stamp(end)
+        rate = room_rates[room]
         values = dict(
-            orderNo='FIXTURE-' + key,
+            orderNo='ORD-20261101-' + key,
             **scope(store, room),
-            customerSubject='fixture:customer:' + ('U1' if index % 2 == 0 else 'U2'),
-            startAt=stamp(start),
-            endAt=stamp(end),
+            customerId=ref('customerProfile', cust_key),
+            customerSubject='fixture:customer:' + cust_key,
+            startAt=start_s,
+            endAt=end_s,
+            guestCount=4,
+            durationMinutes=60,
+            estimatedAmount=rate,
             status=status,
-            resourceSnapshot=json.dumps({'merchantName': '模拟商户' + store[0], 'storeName': '模拟门店' + store, 'roomCode': room, 'roomName': '模拟房间' + room, 'storeTimeZone': 'UTC'}, ensure_ascii=False),
+            resourceSnapshot=json.dumps({'storeCode': store, 'roomCode': room, 'hourlyRate': rate}, ensure_ascii=False),
             ruleSnapshot=json.dumps({'scopeKey': 'fixture:room:' + room, 'ruleVersion': 1, 'fixtureOnly': True}),
-            referencePriceSnapshot=json.dumps({'description': '仅展示', 'notPaymentEvidence': True}, ensure_ascii=False),
+            referencePriceSnapshot=json.dumps({'description': '按小时展示预估，到店结算', 'estimatedAmount': rate}, ensure_ascii=False),
         )
         if status in ['confirmed', 'in_use', 'completed', 'no_show']:
             values['confirmedAt'] = stamp(start - timedelta(hours=1))
         if status in ['in_use', 'completed']:
-            values['checkInAt'] = stamp(start)
+            values['checkInAt'] = start_s
         if status == 'completed':
-            values['completedAt'] = stamp(end)
+            values['completedAt'] = end_s
         add('bookingOrder', key, **values)
+
         active = status in ['pending_confirmation', 'confirmed', 'in_use']
-        occupancy = dict(**scope(store, room), orderId=ref('bookingOrder', key), sampleKey='FIXTURE-SAMPLE-' + key, allocationRevision=1,
-                         startAt=stamp(start), endAt=stamp(end), state='active' if active else 'released')
+        intake_key = 'CRB-BASELINE-' + key
+        occupancy = dict(
+            **scope(store, room), orderId=ref('bookingOrder', key),
+            intakeKey=intake_key, allocationRevision=1,
+            startAt=start_s, endAt=end_s, durationMinutes=60,
+            isPeakWindow=_is_peak_utc(start_s),
+            state='active' if active else 'released',
+        )
         if status in ['pending_confirmation', 'pending_expired']:
             occupancy['holdUntil'] = stamp(start - timedelta(minutes=15))
         if not active:
-            occupancy.update(releasedAt=stamp(end), releaseReason='fixture:' + status)
+            occupancy.update(releasedAt=end_s, releaseReason='status:' + status)
         add('roomOccupancy', key, **occupancy)
-        add('orderEvent', key, orderId=ref('bookingOrder', key), sampleKey='FIXTURE-SAMPLE-' + key, eventSequence=1, eventType='fixture_snapshot',
-            toStatus=status, actorSubject='fixture:operator', occurredAt=stamp(start), operationId='fixture:operation:' + key,
-            reason='合成状态展示样例，不是业务命令执行证明')
-    for key, order, status, store in [('C01', 'O08', 'open', 'A1'), ('C02', 'O09', 'resolved', 'B1')]:
+
+        add(
+            'orderEvent', key, orderId=ref('bookingOrder', key), intakeKey=intake_key,
+            eventSequence=1, eventType=STATUS_TO_EVENT_TYPE[status], toStatus=status,
+            actorSubject='fixture:operator', occurredAt=start_s,
+            operationId=intake_key, reason='基准基线订单事实快照',
+        )
+
+    for key, order, status, store, cat, summary in [
+        ('C01', 'O08', 'open', 'A1', 'facility', '包间茶台水温调节响应偏慢'),
+        ('C02', 'O09', 'resolved', 'B1', 'service', '未到店提醒短信发送延迟核对'),
+    ]:
         customer = 'U2' if order == 'O08' else 'U1'
-        add('complaint', key, caseNo='FIXTURE-' + key, **scope(store), orderId=ref('bookingOrder', order),
-            complainantSubject='fixture:customer:' + customer, category='service', summary='模拟服务说明问题', status=status)
-        add('complaintEntry', key + '-1', complaintId=ref('complaint', key), entrySequence=1, kind='message',
-            authorSubject='fixture:customer:' + customer, content='模拟顾客留言', visibility='customer', occurredAt=stamp(base + timedelta(hours=20)))
-    add('complaintEntry', 'C02-2', complaintId=ref('complaint', 'C02'), entrySequence=2, kind='note',
-        authorSubject='fixture:operator', content='模拟内部处理备注；后续须验证不会对顾客显示', visibility='internal', occurredAt=stamp(base + timedelta(hours=21)))
+        add(
+            'complaint', key, caseNo='CASE-20261101-' + key, **scope(store),
+            orderId=ref('bookingOrder', order),
+            complainantId=ref('customerProfile', customer),
+            complainantSubject='fixture:customer:' + customer,
+            category=cat, summary=summary, status=status,
+        )
+        add(
+            'complaintEntry', key + '-1', complaintId=ref('complaint', key), entrySequence=1, kind='message',
+            authorSubject='fixture:customer:' + customer, content='顾客反馈已登记，等待门店核查。',
+            visibility='customer', occurredAt=stamp(base + timedelta(hours=20)),
+        )
+    add(
+        'complaintEntry', 'C02-2', complaintId=ref('complaint', 'C02'), entrySequence=2, kind='note',
+        authorSubject='fixture:operator', content='内部工单核对备注：仅运营可见，严禁向顾客侧暴露。',
+        visibility='internal', occurredAt=stamp(base + timedelta(hours=21)),
+    )
     return {
         'schemaVersion': 'chess-room-booking.synthetic-fixture/v1',
         'anchorUtc': stamp(base),
@@ -161,9 +248,8 @@ def create(anchor):
             'confirmation': 'mixed-automatic-and-manual',
             'reserveWhilePending': True,
             'holdSeconds': 900,
-            'timeZone': 'UTC',
+            'timeZones': ['Asia/Shanghai', 'Asia/Tokyo'],
             'crossDay': False,
-            'note': '这些数值仅为固定回放样例，不改变 Q01—Q13 的待决状态；样例含终态及未到期阶段，非实时占用快照。',
         },
         'records': records,
     }
@@ -176,9 +262,9 @@ def validate(fixture, root=MODEL_ROOT):
         raise ValueError('fixture policies must not claim business approval')
     instant(fixture['anchorUtc'])
     all_models = {p.stem: json.loads(p.read_text()) for p in (Path(root) / 'definition/application/entities').glob('*.json')}
-    if 'bookingSample' not in all_models:
-        raise ValueError('authoritative model definition missing bookingSample')
-    models = {name: doc for name, doc in all_models.items() if name != 'bookingSample'}
+    if 'bookingIntake' not in all_models or 'bookingSample' in all_models:
+        raise ValueError('authoritative model definition must define bookingIntake')
+    models = {name: doc for name, doc in all_models.items() if name != 'bookingIntake'}
     if set(fixture['records']) != set(models):
         raise ValueError('fixture entity closure mismatch')
     lookup = {}
@@ -261,9 +347,13 @@ def validate(fixture, root=MODEL_ROOT):
                     raise ValueError('cross-scope room')
             if entity == 'staffAssignment' and any(target(s)['merchantId'] != v['merchantId'] for s in v['storeIds']):
                 raise ValueError('cross-merchant staff')
+            if entity == 'bookingOrder':
+                cust = target(v['customerId'], 'customerProfile')
+                if cust['subject'] != v['customerSubject']:
+                    raise ValueError('customer subject mismatch')
             if entity == 'complaint':
                 order = target(v['orderId'])
-                if any(order[n] != v[n] for n in ['merchantId', 'storeId']) or order['customerSubject'] != v['complainantSubject']:
+                if any(order[n] != v[n] for n in ['merchantId', 'storeId']) or order['customerSubject'] != v['complainantSubject'] or order['customerId'] != v['complainantId']:
                     raise ValueError('cross-scope complaint')
             if entity in ['bookingRule', 'openingException']:
                 scope_ref = v.get('roomId') or v['storeId']
@@ -319,48 +409,39 @@ def plan(fixture):
         'status': 'planning-only-no-writes',
         'targetInstance': None,
         'executable': False,
-        'requires': 'future controlled fixture ingestion or isolated test harness; not generic booking CRUD',
         'steps': [{'entity': e, 'count': len(fixture['records'][e]), 'keys': [r['key'] for r in fixture['records'][e]]} for e in DEPENDENCY_ORDER],
-        'rules': [
-            'resolve aliases using real owner allocated identities',
-            'no source fixed primary keys',
-            'verify same merchant/store relations',
-            'never expose real contacts or CAS credentials',
-            'do not treat fixture orders as operation receipts',
-            'retain exact ownership list for cleanup',
-        ],
     }
 
 
 def _transition_actions_for_order(target_key, target_status, next_version):
     paths = {
         'pending_confirmation': [],
-        'confirmed': ['confirm'],
-        'merchant_rejected': ['reject'],
-        'customer_canceled': ['cancel-by-customer'],
-        'merchant_canceled': ['cancel-by-merchant'],
-        'pending_expired': ['expire'],
-        'in_use': ['confirm', 'check-in'],
-        'completed': ['confirm', 'check-in', 'complete'],
-        'no_show': ['confirm', 'mark-no-show'],
+        'confirmed': [('confirm', {'actionReason': '门店人工核对房态后接单'})],
+        'merchant_rejected': [('reject', {'actionReason': '该时段包间已安排线下包场'})],
+        'customer_canceled': [('cancel-by-customer', {'cancelReason': '顾客行程变更申请取消'})],
+        'merchant_canceled': [('cancel-by-merchant', {'cancelReason': '临时电路检修取消预约'})],
+        'pending_expired': [('expire', {'actionReason': '超过 15 分钟未确认自动释放'})],
+        'in_use': [('confirm', {'actionReason': '自动接单确认'}), ('check-in', {})],
+        'completed': [('confirm', {'actionReason': '自动接单确认'}), ('check-in', {}), ('complete', {})],
+        'no_show': [('confirm', {'actionReason': '自动接单确认'}), ('mark-no-show', {'actionReason': '过时未到店核销'})],
     }
     steps = []
     ver = next_version
-    for idx, action in enumerate(paths[target_status], 1):
+    for idx, (action, fields) in enumerate(paths[target_status], 1):
         steps.append({
             'key': f'act:{target_key}:{idx}:{action}',
             'entity': 'bookingOrder',
             'targetKey': target_key,
             'action': action,
             'expectedVersion': ver,
-            'fields': {},
+            'fields': fields,
         })
         ver += 1
     return steps
 
 
 def simulation_plan(anchor, run_id, mode='replay', cycles=4):
-    """Build deterministic closeout ingestion & action-transition plan for seed/replay/live-stream modes."""
+    """Build deterministic ingestion & action-transition plan for seed/replay/live-stream modes."""
     if not run_id or len(run_id) > 64 or any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_' for c in run_id):
         raise ValueError('run-id requires 1..64 ASCII letters, digits, hyphen or underscore')
     if mode not in MODES:
@@ -376,7 +457,7 @@ def simulation_plan(anchor, run_id, mode='replay', cycles=4):
     master_entities = ('merchant', 'store', 'room', 'bookingRule', 'openingException', 'customerProfile', 'staffAssignment')
     direct = []
     action_steps = []
-    sample_creates = []
+    intake_creates = []
     derived = []
     final_states = {}
     final_versions = {}
@@ -385,6 +466,8 @@ def simulation_plan(anchor, run_id, mode='replay', cycles=4):
         for row in records[entity]:
             values = dict(row['values'])
             values.pop('version')
+            if entity == 'bookingRule':
+                values.pop('ruleCode', None)  # Auto-generated on server insert via codeGenerator block.
             if entity == 'merchant':
                 final_states[row['key']] = 'active'
                 values['availability'] = 'pending_review'
@@ -394,7 +477,7 @@ def simulation_plan(anchor, run_id, mode='replay', cycles=4):
                     'targetKey': row['key'],
                     'action': 'approve',
                     'expectedVersion': 1,
-                    'fields': {},
+                    'fields': {'actionReason': '营业资质审核通过'},
                 })
                 final_versions[row['key']] = 2
             elif entity == 'room':
@@ -408,7 +491,7 @@ def simulation_plan(anchor, run_id, mode='replay', cycles=4):
                         'targetKey': row['key'],
                         'action': 'enter-maintenance',
                         'expectedVersion': 1,
-                        'fields': {},
+                        'fields': {'actionReason': '季度机器保养维护'},
                     })
                     final_versions[row['key']] = 2
                 elif target_state == 'suspended':
@@ -418,7 +501,7 @@ def simulation_plan(anchor, run_id, mode='replay', cycles=4):
                         'targetKey': row['key'],
                         'action': 'suspend',
                         'expectedVersion': 1,
-                        'fields': {},
+                        'fields': {'actionReason': '包间装修调整暂停预约'},
                     })
                     final_versions[row['key']] = 2
                 else:
@@ -428,6 +511,7 @@ def simulation_plan(anchor, run_id, mode='replay', cycles=4):
             direct.append({'entity': entity, 'key': row['key'], 'values': values, 'createEnabled': True, 'blockedBy': []})
 
     base_dt = instant(anchor)
+    run_upper = run_id.upper()
     if mode == 'replay':
         orders = {r['key']: r['values'] for r in records['bookingOrder']}
         events = {r['values']['orderId']['$ref']: r for r in records['orderEvent']}
@@ -467,7 +551,7 @@ def simulation_plan(anchor, run_id, mode='replay', cycles=4):
                     'targetKey': row['key'],
                     'action': 'resolve',
                     'expectedVersion': 2,
-                    'fields': {'resolution': 'fixture:resolved'},
+                    'fields': {'resolution': '已完成客户回访并妥善处理'},
                 })
                 final_states[row['key']] = 'resolved'
                 final_versions[row['key']] = 3
@@ -486,31 +570,43 @@ def simulation_plan(anchor, run_id, mode='replay', cycles=4):
             order_key = occupancy['orderId']['$ref']
             order = orders[order_key]
             alias = order_key.split(':')[1]
-            sample_key = 'FIXTURE-SAMPLE-' + run_id + '-' + alias
-            values = {name: copy.deepcopy(occupancy.get(name)) for name in (
+            intake_key = f'CRB-{run_upper}-{alias}'
+            evt_type = STATUS_TO_EVENT_TYPE[order['status']]
+            intake_values = {name: copy.deepcopy(occupancy.get(name)) for name in (
                 'merchantId', 'storeId', 'roomId', 'orderId', 'startAt', 'endAt',
-                'holdUntil', 'releasedAt', 'releaseReason', 'createdAt', 'updatedAt', 'updatedBy',
+                'holdUntil', 'releasedAt', 'releaseReason',
             )}
-            values.update(sampleKey=sample_key, status=order['status'])
-            sample_creates.append({'entity': 'bookingSample', 'key': 'bookingSample:' + alias, 'values': values, 'createEnabled': True, 'blockedBy': []})
+            intake_values.update(
+                intakeKey=intake_key,
+                allocationRevision=1,
+                eventSequence=1,
+                eventType=evt_type,
+                actorSubject='simulator:replay',
+                reason='渠道预订事实采集同步',
+                status=order['status'],
+            )
+            intake_creates.append({'entity': 'bookingIntake', 'key': 'bookingIntake:' + alias, 'values': intake_values, 'createEnabled': True, 'blockedBy': []})
             identity = {
-                'field': 'sampleKey',
-                'prefix': 'CRB-S-',
-                'parts': [{'from': 'deployment', 'field': 'deploymentId'}, {'from': 'source', 'field': 'sampleKey', 'expected': sample_key}],
+                'field': 'intakeKey',
+                'prefix': 'CRB-I-',
+                'parts': [{'from': 'deployment', 'field': 'deploymentId'}, {'from': 'source', 'field': 'intakeKey', 'expected': intake_key}],
                 'allocatedBy': 'script-effect-host',
             }
             occ_expected = copy.deepcopy(occupancy)
-            occ_expected.pop('sampleKey', None)
+            occ_expected.pop('intakeKey', None)
             occ_expected.pop('version', None)
             event = copy.deepcopy(events[order_key]['values'])
-            event.pop('sampleKey', None)
+            event.pop('intakeKey', None)
             event.pop('version', None)
-            event['operationId'] = sample_key
-            event['reason'] = '模拟采集派生展示快照；不是预约命令完成回执'
+            event['operationId'] = intake_key
+            event['eventSequence'] = 1
+            event['eventType'] = evt_type
+            event['actorSubject'] = 'simulator:replay'
+            event['reason'] = '渠道预订事实采集同步'
             for target, expected in [('roomOccupancy', occ_expected), ('orderEvent', event)]:
                 derived.append({
                     'entity': target,
-                    'sourceKey': 'bookingSample:' + alias,
+                    'sourceKey': 'bookingIntake:' + alias,
                     'identityRecipe': copy.deepcopy(identity),
                     'expectedValues': expected,
                     'externalCreateEnabled': False,
@@ -518,66 +614,77 @@ def simulation_plan(anchor, run_id, mode='replay', cycles=4):
                 })
     elif mode == 'live-stream':
         live_cycle_states = ['pending_confirmation', 'confirmed', 'in_use', 'completed']
-        at = stamp(base_dt)
-        last_order_key = None
+        last_order = None
         for idx in range(cycles):
             alias = f'L{idx + 1:02}'
             order_key = 'bookingOrder:' + alias
-            last_order_key = order_key
             target_status = live_cycle_states[idx % len(live_cycle_states)]
             store_key = 'A2' if target_status == 'pending_confirmation' else 'A1'
             room_key = 'A2-R1' if store_key == 'A2' else ('A1-R1' if idx % 2 == 0 else 'A1-R2')
             merchant_key = 'A'
+            cust_key = 'U1' if idx % 2 == 0 else 'U2'
+            rate = 8800 if room_key == 'A2-R1' else (6800 if room_key == 'A1-R1' else 12800)
             start = base_dt - timedelta(hours=cycles - idx)
-            end = start + timedelta(minutes=45)
+            end = start + timedelta(minutes=60)
+            start_s, end_s = stamp(start), stamp(end)
             values = {
-                'createdAt': at,
-                'updatedAt': at,
-                'updatedBy': 'simulator:live-stream',
                 'orderNo': f'LIVE-{run_id}-{alias}',
                 'merchantId': {'$ref': 'merchant:' + merchant_key},
                 'storeId': {'$ref': 'store:' + store_key},
                 'roomId': {'$ref': 'room:' + room_key},
-                'customerSubject': 'fixture:customer:U1',
-                'startAt': stamp(start),
-                'endAt': stamp(end),
+                'customerId': {'$ref': 'customerProfile:' + cust_key},
+                'customerSubject': 'fixture:customer:' + cust_key,
+                'startAt': start_s,
+                'endAt': end_s,
+                'guestCount': 4,
+                'durationMinutes': 60,
+                'estimatedAmount': rate,
                 'status': 'pending_confirmation',
-                'resourceSnapshot': json.dumps({'merchantName': '模拟商户' + merchant_key, 'storeName': '模拟门店' + store_key, 'roomCode': room_key, 'storeTimeZone': 'UTC'}, ensure_ascii=False),
+                'resourceSnapshot': json.dumps({'storeCode': store_key, 'roomCode': room_key, 'hourlyRate': rate}, ensure_ascii=False),
                 'ruleSnapshot': json.dumps({'scopeKey': 'fixture:room:' + room_key, 'ruleVersion': 1, 'liveStream': True}),
-                'referencePriceSnapshot': json.dumps({'description': '仅展示', 'notPaymentEvidence': True}, ensure_ascii=False),
+                'referencePriceSnapshot': json.dumps({'description': '到店结算参考展示', 'estimatedAmount': rate}, ensure_ascii=False),
             }
             direct.append({'entity': 'bookingOrder', 'key': order_key, 'values': values, 'createEnabled': True, 'blockedBy': []})
+            last_order = {
+                'key': order_key,
+                'store_key': store_key,
+                'cust_key': cust_key,
+                'cust_subject': 'fixture:customer:' + cust_key,
+            }
             steps = _transition_actions_for_order(order_key, target_status, 1)
             action_steps.extend(steps)
             final_states[order_key] = target_status
             final_versions[order_key] = 1 + len(steps)
 
-            sample_key = f'FIXTURE-SAMPLE-{run_id}-{alias}'
+            intake_key = f'CRB-{run_upper}-{alias}'
+            evt_type = STATUS_TO_EVENT_TYPE[target_status]
             active = target_status in ('pending_confirmation', 'confirmed', 'in_use')
             hold_until = stamp(start - timedelta(minutes=15)) if target_status == 'pending_confirmation' else None
-            released_at = stamp(end) if not active else None
+            released_at = end_s if not active else None
             release_reason = 'live:' + target_status if not active else None
-            sample_values = {
-                'sampleKey': sample_key,
+            intake_values = {
+                'intakeKey': intake_key,
                 'merchantId': {'$ref': 'merchant:' + merchant_key},
                 'storeId': {'$ref': 'store:' + store_key},
                 'roomId': {'$ref': 'room:' + room_key},
                 'orderId': {'$ref': order_key},
-                'startAt': stamp(start),
-                'endAt': stamp(end),
+                'allocationRevision': 1,
+                'eventSequence': 1,
+                'eventType': evt_type,
+                'actorSubject': 'simulator:live-stream',
+                'reason': '实时流渠道状态同步',
+                'startAt': start_s,
+                'endAt': end_s,
                 'status': target_status,
                 'holdUntil': hold_until,
                 'releasedAt': released_at,
                 'releaseReason': release_reason,
-                'createdAt': at,
-                'updatedAt': at,
-                'updatedBy': 'simulator:live-stream',
             }
-            sample_creates.append({'entity': 'bookingSample', 'key': 'bookingSample:' + alias, 'values': sample_values, 'createEnabled': True, 'blockedBy': []})
+            intake_creates.append({'entity': 'bookingIntake', 'key': 'bookingIntake:' + alias, 'values': intake_values, 'createEnabled': True, 'blockedBy': []})
             identity = {
-                'field': 'sampleKey',
-                'prefix': 'CRB-S-',
-                'parts': [{'from': 'deployment', 'field': 'deploymentId'}, {'from': 'source', 'field': 'sampleKey', 'expected': sample_key}],
+                'field': 'intakeKey',
+                'prefix': 'CRB-I-',
+                'parts': [{'from': 'deployment', 'field': 'deploymentId'}, {'from': 'source', 'field': 'intakeKey', 'expected': intake_key}],
                 'allocatedBy': 'script-effect-host',
             }
             occ_expected = {
@@ -586,40 +693,36 @@ def simulation_plan(anchor, run_id, mode='replay', cycles=4):
                 'roomId': {'$ref': 'room:' + room_key},
                 'orderId': {'$ref': order_key},
                 'allocationRevision': 1,
-                'startAt': stamp(start),
-                'endAt': stamp(end),
+                'startAt': start_s,
+                'endAt': end_s,
+                'durationMinutes': 60,
+                'isPeakWindow': _is_peak_utc(start_s),
                 'state': 'active' if active else 'released',
                 'holdUntil': hold_until,
                 'releasedAt': released_at,
                 'releaseReason': release_reason,
-                'createdAt': at,
-                'updatedAt': at,
-                'updatedBy': 'simulator:live-stream',
             }
             evt_expected = {
                 'orderId': {'$ref': order_key},
                 'eventSequence': 1,
-                'eventType': 'fixture_snapshot',
+                'eventType': evt_type,
                 'toStatus': target_status,
                 'actorSubject': 'simulator:live-stream',
-                'occurredAt': stamp(start),
-                'operationId': sample_key,
-                'reason': '模拟采集派生展示快照；不是预约命令完成回执',
-                'createdAt': at,
-                'updatedAt': at,
-                'updatedBy': 'simulator:live-stream',
+                'occurredAt': start_s,
+                'operationId': intake_key,
+                'reason': '实时流渠道状态同步',
             }
             for target, expected in [('roomOccupancy', occ_expected), ('orderEvent', evt_expected)]:
                 derived.append({
                     'entity': target,
-                    'sourceKey': 'bookingSample:' + alias,
+                    'sourceKey': 'bookingIntake:' + alias,
                     'identityRecipe': copy.deepcopy(identity),
                     'expectedValues': expected,
                     'externalCreateEnabled': False,
                     'requires': 'owner-completed effect receipt and independent readback',
                 })
 
-        # Add one live complaint + entry tied to last_order_key
+        # Add one live complaint + entry tied cleanly to the actual last_order store & customer!
         ckey = 'complaint:LC01'
         direct.append({
             'entity': 'complaint',
@@ -627,15 +730,13 @@ def simulation_plan(anchor, run_id, mode='replay', cycles=4):
             'values': {
                 'caseNo': f'LIVE-CASE-{run_id}',
                 'merchantId': {'$ref': 'merchant:A'},
-                'storeId': {'$ref': 'store:A1'},
-                'orderId': {'$ref': last_order_key},
-                'complainantSubject': 'fixture:customer:U1',
+                'storeId': {'$ref': 'store:' + last_order['store_key']},
+                'orderId': {'$ref': last_order['key']},
+                'complainantId': {'$ref': 'customerProfile:' + last_order['cust_key']},
+                'complainantSubject': last_order['cust_subject'],
                 'category': 'service',
-                'summary': '动态流实时工单验证',
+                'summary': '动态流实时服务工单跟踪',
                 'status': 'open',
-                'createdAt': at,
-                'updatedAt': at,
-                'updatedBy': 'simulator:live-stream',
             },
             'createEnabled': True,
             'blockedBy': [],
@@ -657,13 +758,10 @@ def simulation_plan(anchor, run_id, mode='replay', cycles=4):
                 'complaintId': {'$ref': ckey},
                 'entrySequence': 1,
                 'kind': 'message',
-                'authorSubject': 'fixture:customer:U1',
+                'authorSubject': last_order['cust_subject'],
                 'content': '动态流工单受理说明',
                 'visibility': 'customer',
-                'occurredAt': at,
-                'createdAt': at,
-                'updatedAt': at,
-                'updatedBy': 'simulator:live-stream',
+                'occurredAt': stamp(base_dt),
             },
             'createEnabled': True,
             'blockedBy': [],
@@ -671,7 +769,7 @@ def simulation_plan(anchor, run_id, mode='replay', cycles=4):
         final_versions['complaintEntry:LC01-1'] = 1
 
     visible_business = len(direct)
-    source_records = len(sample_creates)
+    source_records = len(intake_creates)
     derived_count = len(derived)
     return {
         'schemaVersion': 'chess-room-booking.simulation-fixture-plan/v1',
@@ -689,7 +787,7 @@ def simulation_plan(anchor, run_id, mode='replay', cycles=4):
         'timeMode': 'live-window-stream' if mode == 'live-stream' else 'fixed-replay-not-current-business-state',
         'directCreates': direct,
         'actionSteps': action_steps,
-        'sampleCreates': sample_creates,
+        'intakeCreates': intake_creates,
         'derivedExpectations': derived,
         'finalStates': final_states,
         'finalVersions': final_versions,
@@ -700,14 +798,14 @@ def simulation_plan(anchor, run_id, mode='replay', cycles=4):
             'derivedRecords': derived_count,
             'totalPersistedRecords': visible_business + source_records + derived_count,
             'directCreates': visible_business,
-            'sampleCreates': source_records,
+            'intakeCreates': source_records,
             'derivedCreates': derived_count,
         },
         'rules': [
             'resolve aliases to owner allocated exact IDs before writes',
             'create records in initial state without action-owned timestamps or subjects',
             'execute business state transitions strictly through Apps EntityAction with expectedVersion',
-            'ingest bookingSample via Gateway reliable source after target order reaches post-action status',
+            'ingest bookingIntake via Gateway reliable source after target order reaches post-action status',
             'both independent effects and readback required; never bypass state machines',
         ],
     }
@@ -720,7 +818,7 @@ def main():
     parser.add_argument('--anchor-utc', default='2026-11-01T00:00:00Z', help='explicit offset required')
     parser.add_argument('--run-id', default='replay-20261101', help='synthetic batch identity for simulation-plan')
     parser.add_argument('--mode', choices=MODES, default='replay', help='simulation plan mode')
-    parser.add_argument('--cycles', type=int, default=4, help='order/sample cycles for live-stream mode')
+    parser.add_argument('--cycles', type=int, default=4, help='order/intake cycles for live-stream mode')
     parser.add_argument('--output', type=Path, help='new JSON output; existing files are preserved')
     args = parser.parse_args()
     if args.command == 'simulation-plan':

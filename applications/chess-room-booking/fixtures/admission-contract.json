@@ -1,0 +1,164 @@
+{
+  "schemaVersion": "chess-room-booking.admission-contract/v1",
+  "entities": {
+    "bookingIntake": {
+      "assertions": [
+        "store-merchant",
+        "room-store",
+        "room-merchant",
+        "order-merchant-id",
+        "order-store-id",
+        "order-room-id",
+        "order-start-at",
+        "order-end-at",
+        "order-status"
+      ],
+      "checks": [
+        "valid-interval",
+        "pending-hold",
+        "hold-before-start",
+        "nonpending-no-hold",
+        "active-no-release",
+        "active-no-reason",
+        "terminal-release",
+        "terminal-reason",
+        "expired-after-hold",
+        "historical-after-start",
+        "intake-key-format"
+      ],
+      "actions": []
+    },
+    "bookingOrder": {
+      "assertions": [
+        "store-merchant",
+        "room-store",
+        "room-merchant",
+        "customer-subject"
+      ],
+      "checks": [
+        "valid-interval"
+      ],
+      "actions": [
+        "confirm",
+        "reject",
+        "expire",
+        "check-in",
+        "complete",
+        "mark-no-show",
+        "cancel-by-customer",
+        "cancel-by-merchant"
+      ]
+    },
+    "bookingRule": {
+      "assertions": [
+        "store-merchant",
+        "room-store",
+        "room-merchant"
+      ],
+      "checks": [
+        "effective-interval"
+      ],
+      "actions": []
+    },
+    "complaint": {
+      "assertions": [
+        "store-merchant",
+        "order-merchant-id",
+        "order-store-id",
+        "order-complainant-id",
+        "order-complainant-subject",
+        "complainant-subject-match"
+      ],
+      "checks": [],
+      "actions": [
+        "start-processing",
+        "resolve",
+        "close"
+      ]
+    },
+    "complaintEntry": {
+      "assertions": [],
+      "checks": [],
+      "actions": []
+    },
+    "customerProfile": {
+      "assertions": [],
+      "checks": [],
+      "actions": []
+    },
+    "merchant": {
+      "assertions": [],
+      "checks": [],
+      "actions": [
+        "approve",
+        "reject",
+        "suspend",
+        "resume",
+        "close"
+      ]
+    },
+    "openingException": {
+      "assertions": [
+        "store-merchant",
+        "room-store",
+        "room-merchant"
+      ],
+      "checks": [],
+      "actions": []
+    },
+    "orderEvent": {
+      "assertions": [
+        "order-id"
+      ],
+      "checks": [],
+      "actions": []
+    },
+    "room": {
+      "assertions": [
+        "store-merchant"
+      ],
+      "checks": [],
+      "actions": [
+        "enter-maintenance",
+        "finish-maintenance",
+        "suspend",
+        "resume",
+        "close"
+      ]
+    },
+    "roomOccupancy": {
+      "assertions": [
+        "store-merchant",
+        "room-store",
+        "room-merchant",
+        "order-merchant-id",
+        "order-store-id",
+        "order-room-id",
+        "order-start-at",
+        "order-end-at"
+      ],
+      "checks": [
+        "valid-interval"
+      ],
+      "actions": []
+    },
+    "staffAssignment": {
+      "assertions": [
+        "stores-merchant"
+      ],
+      "checks": [
+        "effective-interval"
+      ],
+      "actions": []
+    },
+    "store": {
+      "assertions": [],
+      "checks": [],
+      "actions": [
+        "suspend",
+        "resume",
+        "close"
+      ]
+    }
+  }
+}

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic VMI 18-entity 6-domain Gateway + Bearer Apps-Action simulator: inspect/plan/run/verify."""
+"""Deterministic VMI 12-entity 4-domain Gateway + Bearer Apps-Action simulator: inspect/plan/run/verify."""
 from __future__ import annotations
 
 import argparse
@@ -31,46 +31,32 @@ SERVICE_KEY_RE = re.compile(r"^[a-z][a-z0-9_]{2,63}$")
 
 VMI_DOMAIN_SERVICES: tuple[dict[str, Any], ...] = (
     {
-        "key": "vmi_partner_service",
-        "domain": "partner",
-        "showName": "VMI 合作方与会员服务",
-        "description": "管理 VMI 分销合作方层级关系与终端会员档案",
-        "entities": ("partner", "member"),
-    },
-    {
         "key": "vmi_catalog_service",
         "domain": "catalog",
-        "showName": "VMI 商品目录与规格服务",
-        "description": "维护 VMI 标准商品目录、保质效期及 SKU 规格价格",
-        "entities": ("product", "productInfo"),
+        "showName": "VMI 供应商与商品目录服务",
+        "description": "维护多级供应商体系、标准商品目录、保质效期及 SKU 规格价格",
+        "entities": ("supplier", "product", "productSpec"),
     },
     {
         "key": "vmi_warehouse_service",
         "domain": "warehouse",
         "showName": "VMI 仓储与货架库位服务",
-        "description": "维护区域中心仓库及货架库位容量配置",
+        "description": "维护区域中心仓库及温区货架库位容量配置",
         "entities": ("warehouse", "shelf"),
     },
     {
         "key": "vmi_inventory_service",
         "domain": "inventory",
-        "showName": "VMI 门店商品与出入库告警服务",
-        "description": "管理门店在库商品、出入库单据流水及自动库存告警",
-        "entities": ("store", "goods", "stockin", "stockout", "goodsInfo", "inventoryAlert"),
+        "showName": "VMI 门店库存与出入库告警服务",
+        "description": "管理补货门店、在库 SKU 水位、出入库流水及自动派生库存告警",
+        "entities": ("store", "storeInventory", "stockMovement", "inventoryAlert"),
     },
     {
-        "key": "vmi_order_service",
-        "domain": "order",
-        "showName": "VMI 销售订单与履约服务",
-        "description": "处理门店销售订单、履约流转与订单商品明细",
-        "entities": ("order", "goodsItem"),
-    },
-    {
-        "key": "vmi_loyalty_service",
-        "domain": "loyalty",
-        "showName": "VMI 激励策略与积分报表服务",
-        "description": "维护积分返利策略、会员积分流水、奖励发放与月度结算单",
-        "entities": ("rewardPolicy", "credit", "creditReward", "creditReport"),
+        "key": "vmi_replenishment_service",
+        "domain": "replenishment",
+        "showName": "VMI 调拨通知与补货订单服务",
+        "description": "处理调拨通知单（自动编号/累计器/待办）、补货订单审批履约及订单明细",
+        "entities": ("consignmentNote", "replenishmentOrder", "replenishmentLine"),
     },
 )
 
@@ -166,61 +152,51 @@ def iso_utc(dt: datetime) -> str:
 
 
 def simulation_plan(anchor_utc: str | None = None, run_id: str | None = None, mode: str = "seed") -> dict[str, Any]:
-    require(mode in ("seed", "replay"), f"unsupported mode: {mode}")
+    require(mode in ("seed", "replay", "live-stream"), f"unsupported mode: {mode}")
     anchor = parse_utc(anchor_utc)
-    rid = (run_id or hashlib.sha256(f"{mode}:{iso_utc(anchor)}".encode()).hexdigest()[:12]).upper()
+    if mode == "live-stream":
+        rid = (run_id or secrets.token_hex(4)).upper()
+    else:
+        rid = (run_id or hashlib.sha256(f"{mode}:{iso_utc(anchor)}".encode()).hexdigest()[:12]).upper()
     t0 = iso_utc(anchor)
     t1 = iso_utc(anchor + timedelta(minutes=15))
 
     creates = [
-        {"key": "partner:root", "entity": "partner", "values": {"partnerCode": f"VMI-P-{rid}-ROOT", "name": "中心分销商", "contact": "010-80001001"}},
-        {"key": "partner:sub", "entity": "partner", "values": {"partnerCode": f"VMI-P-{rid}-SUB", "name": "华东加盟商", "refererId": {"$ref": "partner:root"}, "contact": "021-60002002"}},
-        {"key": "warehouse:main", "entity": "warehouse", "values": {"code": f"VMI-WH-{rid}", "name": "华东中心仓", "region": "华东", "address": "上海市浦东新区临港园区1号"}},
-        {"key": "shelf:a1", "entity": "shelf", "values": {"code": f"VMI-SH-{rid}-A1", "name": "冷链主货架A1", "warehouseId": {"$ref": "warehouse:main"}, "capacity": 500, "usedCapacity": 320}},
-        {"key": "shelf:a2", "entity": "shelf", "values": {"code": f"VMI-SH-{rid}-A2", "name": "常温主货架A2", "warehouseId": {"$ref": "warehouse:main"}, "capacity": 300, "usedCapacity": 120}},
-        {"key": "product:drink", "entity": "product", "values": {"code": f"VMI-PR-{rid}-01", "name": "精品乌龙茶", "category": "饮品", "expireHours": 4320}},
-        {"key": "product:tea", "entity": "product", "values": {"code": f"VMI-PR-{rid}-02", "name": "清香茉莉花茶", "category": "饮品", "expireHours": 4320}},
-        {"key": "productInfo:sku1", "entity": "productInfo", "values": {"sku": f"VMI-SKU-{rid}-500ML", "productId": {"$ref": "product:drink"}, "specName": "500ml*15整箱", "unitPrice": 68.5}},
-        {"key": "productInfo:sku2", "entity": "productInfo", "values": {"sku": f"VMI-SKU-{rid}-500ML-TEA", "productId": {"$ref": "product:tea"}, "specName": "500ml*12礼盒装", "unitPrice": 54.0}},
-        {"key": "store:s1", "entity": "store", "values": {"code": f"VMI-ST-{rid}-01", "name": "陆家嘴旗舰店", "warehouseId": {"$ref": "warehouse:main"}, "shelfIds": [{"$ref": "shelf:a1"}, {"$ref": "shelf:a2"}]}},
-        {"key": "store:s2", "entity": "store", "values": {"code": f"VMI-ST-{rid}-02", "name": "静安体验店", "warehouseId": {"$ref": "warehouse:main"}, "shelfIds": [{"$ref": "shelf:a2"}]}},
-        {"key": "member:m1", "entity": "member", "values": {"memberCode": f"VMI-MB-{rid}-01", "name": "张明", "partnerId": {"$ref": "partner:sub"}, "phone": "13800001001"}},
-        {"key": "member:m2", "entity": "member", "values": {"memberCode": f"VMI-MB-{rid}-02", "name": "李雪", "partnerId": {"$ref": "partner:sub"}, "phone": "13800001002"}},
-        {"key": "goods:g1", "entity": "goods", "values": {"goodsCode": f"VMI-GD-{rid}-01", "name": "旗舰店精品乌龙茶箱装", "storeId": {"$ref": "store:s1"}, "productInfoId": {"$ref": "productInfo:sku1"}, "shelfIds": [{"$ref": "shelf:a1"}], "price": 79.0, "stockCount": 8, "safetyStock": 15}},
-        {"key": "goods:g2", "entity": "goods", "values": {"goodsCode": f"VMI-GD-{rid}-02", "name": "静安店清香茉莉花茶礼盒", "storeId": {"$ref": "store:s2"}, "productInfoId": {"$ref": "productInfo:sku2"}, "shelfIds": [{"$ref": "shelf:a2"}], "price": 66.0, "stockCount": 85, "safetyStock": 20}},
-        {"key": "stockin:si1", "entity": "stockin", "values": {"billNo": f"VMI-SI-{rid}-01", "storeId": {"$ref": "store:s1"}, "warehouseId": {"$ref": "warehouse:main"}, "totalQuantity": 150}},
-        {"key": "stockout:so1", "entity": "stockout", "values": {"billNo": f"VMI-SO-{rid}-01", "storeId": {"$ref": "store:s1"}, "warehouseId": {"$ref": "warehouse:main"}, "totalQuantity": 20}},
-        {"key": "order:o1", "entity": "order", "values": {"orderNo": f"VMI-OD-{rid}-01", "storeId": {"$ref": "store:s1"}, "customerId": {"$ref": "member:m1"}, "totalCost": 1580.0, "totalItems": 20}},
-        {"key": "order:o2", "entity": "order", "values": {"orderNo": f"VMI-OD-{rid}-02", "storeId": {"$ref": "store:s2"}, "customerId": {"$ref": "member:m2"}, "totalCost": 396.0, "totalItems": 6}},
-        {"key": "order:o3", "entity": "order", "values": {"orderNo": f"VMI-OD-{rid}-03", "storeId": {"$ref": "store:s1"}, "customerId": {"$ref": "member:m2"}, "totalCost": 237.0, "totalItems": 3}},
-        {"key": "rewardPolicy:rp1", "entity": "rewardPolicy", "values": {"policyCode": f"VMI-RP-{rid}-01", "name": "满千返1%积分", "rate": 1.0, "minOrderAmount": 1000.0}},
-        {"key": "credit:cr1", "entity": "credit", "values": {"entryNo": f"VMI-CR-{rid}-01", "ownerId": {"$ref": "member:m1"}, "orderId": {"$ref": "order:o1"}, "deltaAmount": 15.8, "balanceAfter": 15.8, "reason": "订单消费返利入账", "occurredAt": t1}},
-        {"key": "creditReport:rep1", "entity": "creditReport", "values": {"reportCode": f"VMI-REP-{rid}-01", "ownerId": {"$ref": "member:m1"}, "periodKey": anchor.strftime("%Y-%m"), "totalEarned": 20.8, "totalSpent": 5.0, "currentBalance": 15.8}},
-        # Below-threshold goodsInfo -> 0 alerts; high-quantity goodsInfo -> 1 warning alert
-        {"key": "goodsInfo:low", "entity": "goodsInfo", "values": {"lineNo": f"VMI-MV-{rid}-01", "direction": "out", "stockoutId": {"$ref": "stockout:so1"}, "storeId": {"$ref": "store:s1"}, "goodsId": {"$ref": "goods:g1"}, "productInfoId": {"$ref": "productInfo:sku1"}, "quantity": 20, "unitPrice": 68.5, "occurredAt": t0}},
-        {"key": "goodsInfo:high", "entity": "goodsInfo", "values": {"lineNo": f"VMI-MV-{rid}-02", "direction": "in", "stockinId": {"$ref": "stockin:si1"}, "storeId": {"$ref": "store:s1"}, "goodsId": {"$ref": "goods:g1"}, "productInfoId": {"$ref": "productInfo:sku1"}, "quantity": 150, "unitPrice": 68.5, "occurredAt": t1}},
-        # High-value goodsItem -> 1 warning alert (while order:o1 is pending_payment)
-        {"key": "goodsItem:high", "entity": "goodsItem", "values": {"itemCode": f"VMI-GI-{rid}-01", "orderId": {"$ref": "order:o1"}, "storeId": {"$ref": "store:s1"}, "goodsId": {"$ref": "goods:g1"}, "quantity": 20, "unitPrice": 79.0, "subtotal": 1580.0, "occurredAt": t1}},
+        {"key": "supplier:root", "entity": "supplier", "values": {"code": f"VMI-SUP-{rid}-HQ", "name": "华东总仓供应链总部", "level": "headquarters", "contactName": "陈志远", "contactPhone": "021-50001001", "status": "active"}},
+        {"key": "supplier:branch", "entity": "supplier", "values": {"code": f"VMI-SUP-{rid}-REG", "name": "华东冷链区域供货商", "level": "regional", "parentId": {"$ref": "supplier:root"}, "contactName": "周敏", "contactPhone": "021-50002002", "status": "active"}},
+        {"key": "warehouse:main", "entity": "warehouse", "values": {"code": f"VMI-WH-{rid}", "name": "华东中心仓", "region": "华东", "address": "上海市浦东新区临港园区1号", "managerName": "王磊"}},
+        {"key": "shelf:a1", "entity": "shelf", "values": {"code": f"VMI-SH-{rid}-A1", "name": "冷链主货架A1", "warehouseId": {"$ref": "warehouse:main"}, "zoneType": "cold_chain", "capacity": 500, "usedCapacity": 320}},
+        {"key": "shelf:a2", "entity": "shelf", "values": {"code": f"VMI-SH-{rid}-A2", "name": "常温主货架A2", "warehouseId": {"$ref": "warehouse:main"}, "zoneType": "ambient", "capacity": 300, "usedCapacity": 120}},
+        {"key": "product:drink", "entity": "product", "values": {"code": f"VMI-PR-{rid}-01", "name": "精品冷萃乌龙茶", "supplierId": {"$ref": "supplier:branch"}, "category": "即饮茶饮", "shelfLifeHours": 4320}},
+        {"key": "product:tea", "entity": "product", "values": {"code": f"VMI-PR-{rid}-02", "name": "清香茉莉花茶礼盒", "supplierId": {"$ref": "supplier:branch"}, "category": "礼盒茶饮", "shelfLifeHours": 4320}},
+        {"key": "productSpec:sku1", "entity": "productSpec", "values": {"sku": f"VMI-SKU-{rid}-500ML", "productId": {"$ref": "product:drink"}, "specName": "500ml*15整箱", "unitPrice": 68.5, "unitWeightKg": 7.5, "minOrderQty": 5}},
+        {"key": "productSpec:sku2", "entity": "productSpec", "values": {"sku": f"VMI-SKU-{rid}-GIFT", "productId": {"$ref": "product:tea"}, "specName": "500ml*12礼盒装", "unitPrice": 54.0, "unitWeightKg": 6.0, "minOrderQty": 5}},
+        {"key": "store:s1", "entity": "store", "values": {"code": f"VMI-ST-{rid}-01", "name": "陆家嘴旗舰店", "city": "上海", "warehouseId": {"$ref": "warehouse:main"}, "shelfIds": [{"$ref": "shelf:a1"}, {"$ref": "shelf:a2"}]}},
+        {"key": "store:s2", "entity": "store", "values": {"code": f"VMI-ST-{rid}-02", "name": "西湖体验店", "city": "杭州", "warehouseId": {"$ref": "warehouse:main"}, "shelfIds": [{"$ref": "shelf:a2"}]}},
+        {"key": "storeInventory:inv1", "entity": "storeInventory", "values": {"skuCode": f"VMI-INV-{rid}-01", "name": "旗舰店冷萃乌龙茶库存", "storeId": {"$ref": "store:s1"}, "warehouseId": {"$ref": "warehouse:main"}, "productSpecId": {"$ref": "productSpec:sku1"}, "shelfIds": [{"$ref": "shelf:a1"}], "unitPrice": 79.0, "stockCount": 8, "safetyStock": 15}},
+        {"key": "storeInventory:inv2", "entity": "storeInventory", "values": {"skuCode": f"VMI-INV-{rid}-02", "name": "体验店茉莉花茶库存", "storeId": {"$ref": "store:s2"}, "warehouseId": {"$ref": "warehouse:main"}, "productSpecId": {"$ref": "productSpec:sku2"}, "shelfIds": [{"$ref": "shelf:a2"}], "unitPrice": 66.0, "stockCount": 85, "safetyStock": 20}},
+        # noteNo omitted on create so builtin codeGenerator issues CN-...
+        {"key": "consignmentNote:cn1", "entity": "consignmentNote", "values": {"direction": "in", "supplierId": {"$ref": "supplier:branch"}, "warehouseId": {"$ref": "warehouse:main"}, "storeId": {"$ref": "store:s1"}, "plannedQuantity": 150, "status": "draft", "remarks": "首轮常规调拨补货"}},
+        {"key": "replenishmentOrder:o1", "entity": "replenishmentOrder", "values": {"orderNo": f"VMI-RO-{rid}-01", "storeId": {"$ref": "store:s1"}, "warehouseId": {"$ref": "warehouse:main"}, "totalCost": 1580.0, "totalItems": 20}},
+        {"key": "replenishmentOrder:o2", "entity": "replenishmentOrder", "values": {"orderNo": f"VMI-RO-{rid}-02", "storeId": {"$ref": "store:s2"}, "warehouseId": {"$ref": "warehouse:main"}, "totalCost": 396.0, "totalItems": 6}},
+        {"key": "replenishmentOrder:o3", "entity": "replenishmentOrder", "values": {"orderNo": f"VMI-RO-{rid}-03", "storeId": {"$ref": "store:s1"}, "warehouseId": {"$ref": "warehouse:main"}, "totalCost": 237.0, "totalItems": 3}},
+        # Below-threshold stockMovement -> 0 alerts; above-threshold stockMovement -> 1 warning alert
+        {"key": "stockMovement:low", "entity": "stockMovement", "values": {"lineNo": f"VMI-MV-{rid}-01", "direction": "out", "consignmentNoteId": {"$ref": "consignmentNote:cn1"}, "storeId": {"$ref": "store:s1"}, "inventoryId": {"$ref": "storeInventory:inv1"}, "productSpecId": {"$ref": "productSpec:sku1"}, "quantity": 20, "unitPrice": 68.5, "occurredAt": t0}},
+        {"key": "stockMovement:high", "entity": "stockMovement", "values": {"lineNo": f"VMI-MV-{rid}-02", "direction": "in", "consignmentNoteId": {"$ref": "consignmentNote:cn1"}, "storeId": {"$ref": "store:s1"}, "inventoryId": {"$ref": "storeInventory:inv1"}, "productSpecId": {"$ref": "productSpec:sku1"}, "quantity": 150, "unitPrice": 68.5, "occurredAt": t1}},
+        # High-value replenishmentLine -> 1 warning alert
+        {"key": "replenishmentLine:high", "entity": "replenishmentLine", "values": {"itemCode": f"VMI-RL-{rid}-01", "orderId": {"$ref": "replenishmentOrder:o1"}, "storeId": {"$ref": "store:s1"}, "inventoryId": {"$ref": "storeInventory:inv1"}, "quantity": 20, "unitPrice": 79.0, "subtotal": 1580.0, "occurredAt": t1}},
     ]
-    post_action_creates = [
-        # creditReward references order.status in [paid, fulfilling, completed]
-        {"key": "creditReward:rw1", "entity": "creditReward", "values": {"rewardNo": f"VMI-RW-{rid}-01", "policyId": {"$ref": "rewardPolicy:rp1"}, "ownerId": {"$ref": "member:m1"}, "orderId": {"$ref": "order:o1"}, "rewardAmount": 15.8, "status": "issued", "occurredAt": t1}},
-    ]
-    for step in (*creates, *post_action_creates):
+    post_action_creates: list[dict[str, Any]] = []
+    for step in creates:
         step["serviceKey"] = service_key_for_entity(step["entity"])
-        vals = step["values"]
-        stamp = vals.get("occurredAt") or t0
-        vals.setdefault("createdAt", stamp)
-        vals.setdefault("updatedAt", stamp)
-        vals.setdefault("updatedBy", "vmi:simulator")
 
     actions = [
-        {"targetKey": "stockin:si1", "entity": "stockin", "action": "submit", "payload": {}},
-        {"targetKey": "stockin:si1", "entity": "stockin", "action": "complete", "payload": {}},
-        {"targetKey": "order:o1", "entity": "order", "action": "pay", "payload": {}},
-        {"targetKey": "order:o1", "entity": "order", "action": "start-fulfill", "payload": {}},
-        {"targetKey": "order:o1", "entity": "order", "action": "complete", "payload": {}},
-        {"targetKey": "order:o2", "entity": "order", "action": "pay", "payload": {}},
+        {"targetKey": "storeInventory:inv1", "entity": "storeInventory", "action": "mark-low-stock", "payload": {}},
+        {"targetKey": "replenishmentOrder:o1", "entity": "replenishmentOrder", "action": "approve", "payload": {}},
+        {"targetKey": "replenishmentOrder:o1", "entity": "replenishmentOrder", "action": "start-fulfill", "payload": {}},
+        {"targetKey": "replenishmentOrder:o1", "entity": "replenishmentOrder", "action": "complete", "payload": {}},
+        {"targetKey": "replenishmentOrder:o2", "entity": "replenishmentOrder", "action": "approve", "payload": {}},
+        {"targetKey": "replenishmentOrder:o3", "entity": "replenishmentOrder", "action": "cancel", "payload": {"cancelReason": "门店临时调整档期并取消补货"}},
     ]
 
     return {
@@ -584,8 +560,8 @@ def run_plan(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _check_domain_isolation(routes: dict[str, dict[str, str]], opener) -> dict[str, Any]:
-    if "vmi_warehouse_service" in routes and "vmi_order_service" in routes:
-        probe_svc, foreign_svc = "vmi_warehouse_service", "vmi_order_service"
+    if "vmi_warehouse_service" in routes and "vmi_replenishment_service" in routes:
+        probe_svc, foreign_svc = "vmi_warehouse_service", "vmi_replenishment_service"
     else:
         ordered = [svc["key"] for svc in VMI_DOMAIN_SERVICES if svc["key"] in routes]
         probe_svc, foreign_svc = ordered[0], ordered[1]
@@ -646,7 +622,7 @@ def verify_plan(args: argparse.Namespace) -> dict[str, Any]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", default="seed", choices=["seed", "replay"])
+    parser.add_argument("--mode", default="seed", choices=["seed", "replay", "live-stream"])
     parser.add_argument("--anchor-utc", default=None)
     parser.add_argument("--run-id", default=None)
     parser.add_argument("--output", type=Path, default=None)

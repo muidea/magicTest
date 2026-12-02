@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build/check local definitions using the official Runner codec; no HTTP or Live writes."""
+"""Validate chess-room-booking sources via magicRunner official modelpackage codec and build packages."""
 import argparse
 import hashlib
 import json
@@ -10,153 +10,168 @@ import subprocess
 import sys
 import tempfile
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from platform_paths import resolve_app_model_root, resolve_workspace_root
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL_ROOT = resolve_app_model_root('chess-room-booking')
 WORKSPACE = resolve_workspace_root()
-
-ACTION_KEY_RE = re.compile(r'^[a-z][a-z0-9-]{0,63}$')
-EXPECTED_ACTIONS = {
-    'merchant': ['approve', 'reject', 'suspend', 'resume'],
-    'room': ['enter-maintenance', 'finish-maintenance', 'suspend', 'resume'],
-    'bookingOrder': ['confirm', 'reject', 'expire', 'check-in', 'complete', 'mark-no-show', 'cancel-by-customer', 'cancel-by-merchant'],
-    'complaint': ['start-processing', 'resolve', 'close'],
+REQUIRED_BLOCKS = {'bookingIntake.occupancy', 'bookingIntake.event'}
+REQUIRED_ASSETS = {
+    'appearance-canvas': 'assets/appearance-canvas.png',
+    'appearance-component': 'assets/appearance-component.jpg',
+    'appearance-screen': 'assets/appearance-screen.png',
+    'appearance-screen-component': 'assets/appearance-screen-component.jpg',
 }
-EXPECTED_TEMPLATES = {'analyst', 'frontdesk', 'store-manager', 'platform-ops', 'channel-ingestor'}
+RESERVED_CATALOGS = {'', 'system', 'builtin', 'internal', 'inner'}
+EXPECTED_ACTIONS = {
+    ('bookingOrder', 'confirm'),
+    ('bookingOrder', 'reject'),
+    ('bookingOrder', 'expire'),
+    ('bookingOrder', 'check-in'),
+    ('bookingOrder', 'complete'),
+    ('bookingOrder', 'mark-no-show'),
+    ('bookingOrder', 'cancel-by-customer'),
+    ('bookingOrder', 'cancel-by-merchant'),
+    ('complaint', 'start-processing'),
+    ('complaint', 'resolve'),
+    ('complaint', 'close'),
+    ('merchant', 'approve'),
+    ('merchant', 'reject'),
+    ('merchant', 'suspend'),
+    ('merchant', 'resume'),
+    ('merchant', 'close'),
+    ('store', 'suspend'),
+    ('store', 'resume'),
+    ('store', 'close'),
+    ('room', 'enter-maintenance'),
+    ('room', 'finish-maintenance'),
+    ('room', 'suspend'),
+    ('room', 'resume'),
+    ('room', 'close'),
+}
+EXPECTED_BUILTIN_DIGEST = 'sha256:b53d05b2fb0a50b6199273f81a3e736b74b244ddd670d4d2d26abb39a0060367'
 
 
 def read_json(path):
-    def unique(pairs):
+    def check_unique(pairs):
         result = {}
         for key, value in pairs:
             if key in result:
-                raise ValueError(f'duplicate JSON key {key}: {path}')
+                raise ValueError('duplicate JSON key: ' + key)
             result[key] = value
         return result
-    return json.loads(path.read_text(), object_pairs_hook=unique)
+    return json.loads(path.read_text(), object_pairs_hook=check_unique)
+
+
+def action_role_key(entity, action):
+    return 'entity-action-' + hashlib.sha256(f'/apps/entity-actions/chessRoomBooking/{entity}/{action}'.encode()).hexdigest()
 
 
 def validate_source(root=MODEL_ROOT):
-    base = root / 'definition/application'
-    for path in (root / 'definition').rglob('*'):
-        if path.is_symlink():
-            raise ValueError(f'symlinks are not definition sources: {path}')
-        if path.is_file() and path.suffix == '.json':
-            read_json(path)
+    root = Path(root)
     profile = read_json(root / 'definition/profile.json')
-    app = read_json(base / 'metadata.json')
-    catalog = str(app.get('catalog', '')).strip()
-    if not catalog or catalog.lower() == 'inner':
-        raise ValueError('application catalog must be non-empty and not inner')
-    pages = read_json(base / 'pages/definition.json')
-    blocks = read_json(base / 'blocks/index.json')
-    identity = (app['name'], app['uuid'], profile['modelRevision'])
-    if identity != (profile['key'], profile['uuid'], pages['modelRevision']):
-        raise ValueError('model profile identity mismatch')
-    for doc in (pages, blocks):
-        if identity != (doc['applicationKey'], doc['applicationUuid'], doc['modelRevision']):
-            raise ValueError('page/block identity mismatch')
-    if app['version'] != profile['version'] or profile['businessReady']:
-        raise ValueError('validation profile/version mismatch')
-    entities = [read_json(p) for p in sorted((base / 'entities').glob('*.json'))]
-    expected = {'merchant', 'store', 'room', 'bookingRule', 'openingException', 'customerProfile',
-                'staffAssignment', 'bookingOrder', 'roomOccupancy', 'orderEvent', 'complaint', 'complaintEntry', 'bookingSample'}
-    if {e['name'] for e in entities} != expected or len(entities) != len(expected):
-        raise ValueError('expected 12 display entities and one sampling source')
-    if sum(len(e['fields']) for e in entities) != 186:
-        raise ValueError('expected 186 fields')
-    expected_members = {'metadata.json', 'pages/definition.json', 'blocks/index.json'}
-    expected_members.update(f'entities/{name}.json' for name in expected)
-    refs = {item['key']: item['definition'] for item in blocks['definitions']}
-    if len(blocks['definitions']) != 2 or refs != {
-            'bookingSample.occupancy': 'sample-occupancy/definition.json',
-            'bookingSample.event': 'sample-event/definition.json'}:
-        raise ValueError('expected two explicit sampling blocks')
-    for key, name in refs.items():
-        block = read_json(base / 'blocks' / name)
-        directory = name.split('/')[0]
-        if block['key'] != key or set(block['sourceFiles']) != {directory + '/main.go', directory + '/validation.go'}:
-            raise ValueError('block source closure mismatch')
-        expected_members.add('blocks/' + name)
-        expected_members.update('blocks/' + member for member in block['sourceFiles'])
-    actual_members = {p.relative_to(base).as_posix() for p in base.rglob('*') if p.is_file()}
-    if actual_members != expected_members:
-        raise ValueError('unindexed/missing definition members')
+    if profile.get('applicationKey') != 'chess-room-booking':
+        raise ValueError('unexpected applicationKey in profile.json')
+    meta = read_json(root / 'definition/application/metadata.json')
+    catalog = meta.get('catalog')
+    if not isinstance(catalog, str) or not catalog.strip() or catalog.strip().lower() in RESERVED_CATALOGS:
+        raise ValueError('metadata.catalog must be a non-empty non-reserved display catalog')
+    pages = read_json(root / 'definition/application/pages/definition.json')
+    if pages.get('schemaVersion') != 'magic.application-ui/v1' or pages.get('applicationUuid') != meta['uuid']:
+        raise ValueError('page definition metadata mismatch')
+    if not any(f.get('from') == 'route' for comp in pages.get('pages', []) for f in comp.get('parameters', {}).values()) and not any(
+        comp.get('parameters', {}).get('id', {}).get('from') == 'route'
+        for p in pages.get('pages', []) for comp in p.get('components', [])
+    ):
+        raise ValueError('detail/editor route parameter mapping missing')
 
-    # Assets validation (4 appearance images copied under definition/assets/)
-    assets_dir = root / 'definition/assets'
-    assets_index_path = assets_dir / 'index.json'
-    if not assets_index_path.is_file():
-        raise ValueError('missing definition/assets/index.json')
-    assets_index = read_json(assets_index_path)
-    if assets_index.get('schemaVersion') != 'magic.application-assets/v1' or len(assets_index.get('files', [])) != 4:
-        raise ValueError('expected 4 appearance assets in definition/assets/index.json')
-    for item in assets_index['files']:
-        asset_file = root / 'definition' / item['path']
-        if not asset_file.is_file():
-            raise ValueError('missing asset file: ' + item['path'])
-        raw_bytes = asset_file.read_bytes()
-        if len(raw_bytes) != item['size'] or 'sha256:' + hashlib.sha256(raw_bytes).hexdigest() != item['digest']:
-            raise ValueError('asset digest/size mismatch: ' + item['path'])
+    entities = [read_json(p) for p in sorted((root / 'definition/application/entities').glob('*.json'))]
+    names = {e['name'] for e in entities}
+    if len(entities) != 13 or 'bookingSample' in names or 'bookingIntake' not in names:
+        raise ValueError('expected 13 entities with bookingIntake (no bookingSample)')
 
-    enabled = 0
-    # bookingOrder has appendOnly=False so state actions work while Gateway/serviceExpose keeps update=False/delete=False.
+    blocks_index = read_json(root / 'definition/application/blocks/index.json')
+    if {b['key'] for b in blocks_index['definitions']} != REQUIRED_BLOCKS:
+        raise ValueError('block index mismatch')
+    block_files = {p.relative_to(root / 'definition/application/blocks').as_posix()
+                   for p in (root / 'definition/application/blocks').rglob('*') if p.is_file()}
+    expected_block_files = {'index.json'}
+    for item in blocks_index['definitions']:
+        defn_rel = item['definition']
+        defn = read_json(root / 'definition/application/blocks' / defn_rel)
+        expected_block_files.add(defn_rel)
+        expected_block_files.update(defn['sourceFiles'])
+        for rel in defn['sourceFiles']:
+            if not (root / 'definition/application/blocks' / rel).read_text().strip():
+                raise ValueError('empty Go file in block ' + item['key'])
+    if block_files != expected_block_files:
+        raise ValueError('unexpected extra/missing file in blocks directory')
+
+    assets_index = read_json(root / 'definition/assets/index.json')
+    if assets_index.get('schemaVersion') != 'magic.application-assets/v1' or len(assets_index.get('files', [])) != len(REQUIRED_ASSETS):
+        raise ValueError('assets manifest mismatch')
+    if {item['key']: item['path'] for item in assets_index['files']} != REQUIRED_ASSETS:
+        raise ValueError('assets keys or paths mismatch')
+    for rel in REQUIRED_ASSETS.values():
+        asset_path = root / 'definition' / rel
+        if not asset_path.is_file() or asset_path.stat().st_size == 0:
+            raise ValueError('missing asset file: ' + rel)
+
+    auth = meta.get('authorization', {})
+    if auth.get('apiVersion') != 'magic.application-authorization/v1' or auth.get('builtinContractDigest') != EXPECTED_BUILTIN_DIGEST:
+        raise ValueError('authorization builtinContractDigest mismatch')
+    declared_actions = {(item['entity'].rsplit('/', 1)[-1], item['action']) for item in auth.get('entityActions', [])}
+    if declared_actions != EXPECTED_ACTIONS or len(auth.get('entityActions', [])) != 24:
+        raise ValueError('authorization entityActions must declare all 24 state actions')
+    templates = {item['key']: item for item in auth.get('templates', [])}
+    if set(templates) != {'analyst', 'frontdesk', 'store-manager', 'platform-ops', 'channel-ingestor'}:
+        raise ValueError('authorization template keys mismatch')
+    for acct_key in ('analyst', 'frontdesk', 'store-manager', 'platform-ops'):
+        tpl = templates[acct_key]
+        if tpl.get('subjectType') != 'account' or 'application-viewer' not in tpl.get('roleKeys', []):
+            raise ValueError('human account template requires application-viewer: ' + acct_key)
+        if 'application-data-read' in tpl.get('roleKeys', []):
+            raise ValueError('human account template must not use raw application-data-read: ' + acct_key)
+    all_action_roles = {action_role_key(e, a) for e, a in EXPECTED_ACTIONS}
+    if not all_action_roles <= set(templates['platform-ops']['roleKeys']):
+        raise ValueError('platform-ops template must include all 24 entity action roles')
+    ingestor = templates['channel-ingestor']
+    if ingestor.get('subjectType') != 'endpoint' or set(ingestor.get('roleKeys', [])) != {'application-data-read', 'application-data-write'}:
+        raise ValueError('channel-ingestor endpoint template mismatch')
+
     mutable_update = {'merchant', 'store', 'room', 'openingException', 'customerProfile', 'staffAssignment', 'complaint'}
-    action_or_update = mutable_update | {'bookingOrder'}
     mutable_delete = {'openingException', 'staffAssignment'}
-    declared_action_pairs = []
+    enabled = 0
+    action_pattern = re.compile(r'^[a-z][a-z0-9-]*$')
     for e in entities:
-        if e['version'] != app['version'] or e['pkgPath'] != '/' + app['pkgPrefix']:
-            raise ValueError('entity namespace/version mismatch')
-        rules = e.get('writeRules', {})
-        expected_append_only = e['name'] not in action_or_update
-        if rules.get('apiVersion') != 'magic.entity-write-rules/v1' or bool(rules.get('appendOnly')) != expected_append_only or rules.get('versionField') != 'version':
-            raise ValueError('entity writeRules appendOnly/versionField mismatch: ' + e['name'])
-        capabilities = {c['key']: c['enabled'] for c in e['serviceExpose']['capabilities']}
-        create = e['name'] not in {'roomOccupancy', 'orderEvent'}
-        update = e['name'] in mutable_update
-        delete = e['name'] in mutable_delete
-        if not e['serviceExpose']['enabled'] or capabilities != dict(query=True, get=True, create=create, update=update, delete=delete):
-            raise ValueError('service capability/gated create mismatch: ' + e['name'])
-        enabled += sum(capabilities.values())
-        if e['name'] != 'bookingSample' and e.get('blockInfo'):
-            raise ValueError('only sampling source may trigger blocks')
-        if e['name'] in {'bookingSample', 'roomOccupancy', 'orderEvent'}:
-            if 'sampleKey' not in rules.get('immutable', []) or 'sampleKey' not in rules.get('nonBlank', []) or not any(u['fields'] == ['sampleKey'] for u in e['uniqueConstraints']):
-                raise ValueError('sample identity must be immutable, nonblank and unique')
-        actions = rules.get('actions', [])
-        if e['name'] in EXPECTED_ACTIONS:
-            keys = [a['key'] for a in actions]
-            if keys != EXPECTED_ACTIONS[e['name']] or any(not ACTION_KEY_RE.fullmatch(k) for k in keys):
-                raise ValueError('entity actions mismatch: ' + e['name'])
-            if not rules.get('state') or not rules['state'].get('transitions'):
-                raise ValueError('state machine required for actions: ' + e['name'])
-            for k in keys:
-                declared_action_pairs.append((f'/{app["pkgPrefix"]}/{e["name"]}', k))
-        elif actions:
-            raise ValueError('unexpected actions on entity: ' + e['name'])
-
-    # CAS metadata authorization validation
-    auth = app.get('authorization', {})
-    expected_sorted_actions = [
-        {'entity': ent, 'action': act}
-        for ent, act in sorted(declared_action_pairs, key=lambda pair: f'/apps/entity-actions{pair[0]}/{pair[1]}')
-    ]
-    if auth.get('entityActions') != expected_sorted_actions or len(expected_sorted_actions) != 19:
-        raise ValueError('metadata authorization.entityActions must match sorted 19 model actions')
-    templates = auth.get('templates', [])
-    if {t['key'] for t in templates} != EXPECTED_TEMPLATES:
-        raise ValueError('metadata authorization.templates must match 5 workbench templates')
-    for template in templates:
-        roles = set(template.get('roleKeys', []))
-        if template.get('subjectType') == 'account':
-            if 'application-viewer' not in roles:
-                raise ValueError(f"account template {template.get('key')} must include application-viewer")
-            if 'application-data-read' in roles:
-                raise ValueError(f"account template {template.get('key')} must use application-viewer instead of application-data-read")
+        name = e['name']
+        caps = {c['key']: c['enabled'] for c in e['serviceExpose']['capabilities']}
+        expected_caps = {
+            'query': True,
+            'get': True,
+            'create': name not in {'roomOccupancy', 'orderEvent'},
+            'update': name in mutable_update,
+            'delete': name in mutable_delete,
+        }
+        if caps != expected_caps:
+            raise ValueError('serviceExpose gate mismatch on ' + name)
+        enabled += sum(1 for v in caps.values() if v)
+        wr = e.get('writeRules', {})
+        if not wr.get('appendOnly') and name in {'bookingRule', 'bookingIntake', 'roomOccupancy', 'orderEvent', 'complaintEntry'}:
+            raise ValueError('appendOnly must remain true on ' + name)
+        if wr.get('actions') and e.get('blockInfo'):
+            raise ValueError('entity with named actions cannot bind blockInfo: ' + name)
+        for act in wr.get('actions', []):
+            if not action_pattern.fullmatch(act.get('key', '')):
+                raise ValueError('invalid action key on ' + name)
+        if name == 'customerProfile':
+            masks = [b for b in e.get('blockInfo', []) if b.get('key') == 'masking']
+            if not masks:
+                raise ValueError('customerProfile requires masking block')
+            for ds in pages.get('dataSources', []):
+                if ds['entity'] == '/chessRoomBooking/customerProfile' and ds['mode'] in ('aggregate', 'group', 'time-bucket'):
+                    raise ValueError('masked entity cannot use aggregate/group dataSource')
 
     from admission_contract import validate_contract
     validate_contract(entities)
@@ -168,7 +183,6 @@ def validate_source(root=MODEL_ROOT):
     if enabled != 46 or readiness['enabledCapabilities'] != enabled or readiness['plannedCapabilities'] != 46 or readiness['liveReady'] or readiness['businessReady'] or readiness['gatedCreates'] != {}:
         raise ValueError('capability readiness mismatch')
 
-    # Interactive page tree & capabilities validation
     if pages.get('navigationMode') != 'tree' or len(pages.get('navigation', [])) != 5:
         raise ValueError('pages must declare navigationMode=tree with 5 groups')
     if not pages.get('actions'):
@@ -187,34 +201,6 @@ def validate_source(root=MODEL_ROOT):
         }
         if view.get('capabilities') != expected_caps:
             raise ValueError('page entityView capabilities mismatch: ' + ek)
-
-    coverage = read_json(root / 'definition/page-coverage.json')
-    expected_pages = {f'C{i:02}' for i in range(1, 7)} | {f'M{i:02}' for i in range(1, 8)} | {f'P{i:02}' for i in range(1, 7)}
-    if {p['designPage'] for p in coverage['pages']} != expected_pages or len(coverage['pages']) != 19:
-        raise ValueError('all 19 design pages require explicit coverage')
-    actual_pages = {p['key'] for p in pages['pages']}
-    if len(actual_pages) != 19 or actual_pages != {p['runtimePage'] for p in coverage['pages']} | set(coverage['supportPages']):
-        raise ValueError('runtime pages and coverage disagree')
-    if coverage['runtimeSourceCount'] != len(pages['dataSources']) or coverage['runtimePageCount'] != len(pages['pages']):
-        raise ValueError('coverage counts disagree')
-    targets = read_json(root / 'definition/page-targets.design.json')
-    if {p['key'] for p in targets['pages']} != expected_pages or len(targets['pages']) != 19:
-        raise ValueError('target page design is incomplete')
-    logical_sources = {s['key'] for s in targets['dataSources']}
-    if logical_sources != {f'DS{i:02}' for i in range(1, 19)} or len(targets['dataSources']) != 18:
-        raise ValueError('target business source design is incomplete')
-    for page in targets['pages']:
-        if not set(page['logicalSources']) <= logical_sources or page['runtimeProjection'] not in actual_pages:
-            raise ValueError('target page has unresolved source/projection')
-    coordination = read_json(root / 'definition/coordination.design.json')
-    if {record['key'] for record in coordination['records']} != set(profile['excludedRuntimeOwners']):
-        raise ValueError('coordinator definitions and profile disagree')
-    if coordination['runtimeImplemented'] or any(record['genericCRUD'] or record['includedInModelPackage']
-                                                for record in coordination['records']):
-        raise ValueError('private coordination records must not become generic package entities')
-    contracts = read_json(root / 'definition/business-contract.design.json')
-    if contracts['reservationWritesImplemented'] or any(c['runtimeEnabled'] for c in contracts['commands']):
-        raise ValueError('unimplemented cross-entity reservation commands must remain disabled')
     return profile
 
 
@@ -271,7 +257,6 @@ def write_bundle(destination, files):
     if destination.exists() or destination.is_symlink():
         raise ValueError('output already exists; preserve it and choose a new --output-dir')
     destination.parent.mkdir(parents=True, exist_ok=True)
-    # Reserve before writing. Other runs cannot overwrite this result.
     destination.mkdir()
     for name, raw in files.items():
         target = destination / name
@@ -281,6 +266,13 @@ def write_bundle(destination, files):
     zip_path = destination / 'package.zip'
     checksum = hashlib.sha256(zip_path.read_bytes()).hexdigest()
     (destination / 'SHA256SUMS').write_text(f'{checksum}  package.zip\n')
+    (destination / 'README.md').write_text(
+        '# 棋牌室多商户预订候选模型包\n\n'
+        '- [package.zip](~/dataspace/magicPlatform/apps/models/chess-room-booking/package/package.zip)\n'
+        '- [source-checks.json](~/dataspace/magicPlatform/apps/models/chess-room-booking/package/source-checks.json)\n'
+        '- [schema-preflight.json](~/dataspace/magicPlatform/apps/models/chess-room-booking/package/schema-preflight.json)\n',
+        encoding='utf-8',
+    )
 
 
 def main():

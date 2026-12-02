@@ -7,7 +7,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 from .common import Failure, OPERATIONS, dumps, gateway_result, home_path, identity, require, secret, strict_json
-from .config import endpoint
+from .config import action_endpoint, endpoint
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -137,3 +137,67 @@ class Gateway:
                 return result
             require(len(rows) == 100, 'incomplete query page')
         raise Failure('query page budget exceeded')
+
+
+class ActionClient:
+    """Bounded Apps EntityAction client using operator Bearer PKCE token."""
+
+    def __init__(self, config, journal):
+        self.config, self.journal = config, journal
+        self.url = action_endpoint(config['actionUrl'])
+        self.token = secret(home_path(config['actionTokenFile']))
+        context = ssl.create_default_context(cafile=str(home_path(config['tls']['caFile'])))
+        if config['tls'].get('trustLeaf'):
+            require(hasattr(ssl, 'VERIFY_X509_PARTIAL_CHAIN'), 'TLS leaf-anchor verification unsupported by this Python/OpenSSL')
+            context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
+        self.opener = build_opener(NoRedirect(), _make_https_handler(context))
+        self.last_request = 0.0
+
+    def execute(self, scope, entity, action, record_id, expected_version, operation_id, fields=None):
+        import re
+        require(re.fullmatch(r'[a-f0-9]{32}', operation_id or ''), 'invalid action operationId')
+        self.journal.consume_request(self.config['run']['maxRequests'])
+        time.sleep(max(0, 1 / self.config['run']['qps'] - (time.monotonic() - self.last_request)))
+        self.last_request = time.monotonic()
+        body = {
+            'apiVersion': 'magic.entity-action/v1',
+            'operationId': operation_id,
+            'identity': {
+                'namespace': scope['namespace'],
+                'deploymentId': scope['deploymentId'],
+                'installationId': int(identity(scope['installationId'])),
+                'runtimeApplicationUuid': scope['runtimeApplicationUuid'],
+                'generation': int(identity(scope['generation'])),
+                'executionEpoch': int(identity(scope['executionEpoch'])),
+                'artifactDigest': scope['artifactDigest'],
+            },
+            'entity': '/deviceManagement/' + entity,
+            'action': action,
+            'id': int(identity(record_id)),
+            'expectedVersion': int(identity(expected_version)),
+            'fields': [{'name': k, 'value': v} for k, v in sorted((fields or {}).items())],
+        }
+        query = urlencode({'application': 'device-management', 'deploymentId': scope['deploymentId']})
+        request = Request(self.url + '?' + query, method='POST',
+                          data=dumps(body).encode(),
+                          headers={'Authorization': 'Bearer ' + self.token,
+                                   'Accept': 'application/json', 'Content-Type': 'application/json'})
+        try:
+            with self.opener.open(request, timeout=30) as response:
+                require(response.status == 200 and response.headers.get_content_type() == 'application/json',
+                        'invalid Apps action response type/status')
+                payload = response.read((4 << 20) + 1)
+                require(len(payload) <= 4 << 20, 'Apps action response exceeded')
+                result = strict_json(payload)
+                require(isinstance(result, dict), 'invalid Apps action response envelope')
+                error = result.get('error')
+                if error is not None:
+                    code = error.get('code') if isinstance(error, dict) and type(error.get('code')) is int else None
+                    raise RemoteFailure(200, code)
+                return gateway_result(result)
+        except HTTPError as error:
+            status = error.code
+            error.close()
+            raise RemoteFailure(status) from None
+        except (URLError, TimeoutError, OSError):
+            raise RemoteFailure() from None

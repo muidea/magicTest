@@ -8,9 +8,11 @@
     "confirmation": "mixed-automatic-and-manual",
     "reserveWhilePending": true,
     "holdSeconds": 900,
-    "timeZone": "UTC",
-    "crossDay": false,
-    "note": "这些数值仅为固定回放样例，不改变 Q01—Q13 的待决状态；样例含终态及未到期阶段，非实时占用快照。"
+    "timeZones": [
+      "Asia/Shanghai",
+      "Asia/Tokyo"
+    ],
+    "crossDay": false
   },
   "records": {
     "merchant": [
@@ -18,11 +20,9 @@
         "key": "merchant:A",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
-          "code": "FIXTURE-A",
-          "name": "模拟商户A",
+          "code": "MCH-SH-01",
+          "name": "云弈茶社连锁",
+          "contactRef": "ops@yunyi-chess.example",
           "availability": "active"
         }
       },
@@ -30,11 +30,9 @@
         "key": "merchant:B",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
-          "code": "FIXTURE-B",
-          "name": "模拟商户B",
+          "code": "MCH-TY-01",
+          "name": "雅居棋牌东京馆",
+          "contactRef": "support@yaju-chess.example",
           "availability": "active"
         }
       }
@@ -44,16 +42,15 @@
         "key": "store:A1",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
           "merchantId": {
             "$ref": "merchant:A"
           },
-          "code": "FIXTURE-A1",
-          "name": "模拟门店A1",
-          "address": "仅用于验证的虚构地址 A1",
-          "timeZone": "UTC",
+          "code": "SH-JA-01",
+          "name": "云弈静安旗舰店",
+          "city": "上海市",
+          "address": "上海市静安区南京西路 1601 号 3 层",
+          "location": "31.2244,121.4452",
+          "timeZone": "Asia/Shanghai",
           "availability": "active",
           "published": true
         }
@@ -62,16 +59,15 @@
         "key": "store:A2",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
           "merchantId": {
             "$ref": "merchant:A"
           },
-          "code": "FIXTURE-A2",
-          "name": "模拟门店A2",
-          "address": "仅用于验证的虚构地址 A2",
-          "timeZone": "UTC",
+          "code": "HZ-XH-01",
+          "name": "云弈西湖灵隐店",
+          "city": "杭州市",
+          "address": "杭州市西湖区曙光路 88 号 2 层",
+          "location": "30.2615,120.1322",
+          "timeZone": "Asia/Shanghai",
           "availability": "active",
           "published": true
         }
@@ -80,16 +76,15 @@
         "key": "store:B1",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
           "merchantId": {
             "$ref": "merchant:B"
           },
-          "code": "FIXTURE-B1",
-          "name": "模拟门店B1",
-          "address": "仅用于验证的虚构地址 B1",
-          "timeZone": "UTC",
+          "code": "TY-SJ-01",
+          "name": "雅居新宿东口店",
+          "city": "东京都",
+          "address": "东京都新宿区新宿三丁目 15-8 5F",
+          "location": "35.6915,139.7042",
+          "timeZone": "Asia/Tokyo",
           "availability": "active",
           "published": true
         }
@@ -100,9 +95,6 @@
         "key": "room:A1-R1",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
           "merchantId": {
             "$ref": "merchant:A"
           },
@@ -110,20 +102,20 @@
             "$ref": "store:A1"
           },
           "code": "A1-R1",
-          "name": "模拟房间A1-R1",
+          "name": "清风麻将房",
+          "roomType": "mahjong",
           "capacity": 4,
-          "features": "空调、棋牌桌（模拟）",
+          "hourlyRate": 6800,
+          "minDurationMinutes": 60,
+          "features": "全自动四口机、独立新风、功夫茶台",
           "availability": "active",
-          "referencePriceDescription": "到店咨询；仅展示，不产生支付状态"
+          "referencePriceDescription": "68 元/小时（到店结算）"
         }
       },
       {
         "key": "room:A1-R2",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
           "merchantId": {
             "$ref": "merchant:A"
           },
@@ -131,20 +123,20 @@
             "$ref": "store:A1"
           },
           "code": "A1-R2",
-          "name": "模拟房间A1-R2",
-          "capacity": 4,
-          "features": "空调、棋牌桌（模拟）",
+          "name": "松韵德扑VIP厅",
+          "roomType": "poker",
+          "capacity": 8,
+          "hourlyRate": 12800,
+          "minDurationMinutes": 120,
+          "features": "实木德扑桌、专属吧台、静音空调",
           "availability": "active",
-          "referencePriceDescription": "到店咨询；仅展示，不产生支付状态"
+          "referencePriceDescription": "128 元/小时（到店结算）"
         }
       },
       {
         "key": "room:A2-R1",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
           "merchantId": {
             "$ref": "merchant:A"
           },
@@ -152,20 +144,20 @@
             "$ref": "store:A2"
           },
           "code": "A2-R1",
-          "name": "模拟房间A2-R1",
+          "name": "竹影茶棋包间",
+          "roomType": "tea_chess",
           "capacity": 4,
-          "features": "空调、棋牌桌（模拟）",
+          "hourlyRate": 8800,
+          "minDurationMinutes": 60,
+          "features": "落地窗茶席、多用棋牌桌",
           "availability": "active",
-          "referencePriceDescription": "到店咨询；仅展示，不产生支付状态"
+          "referencePriceDescription": "88 元/小时（到店结算）"
         }
       },
       {
         "key": "room:B1-R1",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
           "merchantId": {
             "$ref": "merchant:B"
           },
@@ -173,20 +165,20 @@
             "$ref": "store:B1"
           },
           "code": "B1-R1",
-          "name": "模拟房间B1-R1",
-          "capacity": 4,
-          "features": "空调、棋牌桌（模拟）",
+          "name": "富士雅间",
+          "roomType": "vip_suite",
+          "capacity": 6,
+          "hourlyRate": 15800,
+          "minDurationMinutes": 60,
+          "features": "日式榻榻米、静音麻将机、独立卫浴",
           "availability": "active",
-          "referencePriceDescription": "到店咨询；仅展示，不产生支付状态"
+          "referencePriceDescription": "158 元/小时（到店结算）"
         }
       },
       {
         "key": "room:B1-R2",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
           "merchantId": {
             "$ref": "merchant:B"
           },
@@ -194,20 +186,20 @@
             "$ref": "store:B1"
           },
           "code": "B1-R2",
-          "name": "模拟房间B1-R2",
+          "name": "樱花麻将房",
+          "roomType": "mahjong",
           "capacity": 4,
-          "features": "空调、棋牌桌（模拟）",
+          "hourlyRate": 7800,
+          "minDurationMinutes": 60,
+          "features": "日系自动麻将机、空气净化器",
           "availability": "maintenance",
-          "referencePriceDescription": "到店咨询；仅展示，不产生支付状态"
+          "referencePriceDescription": "78 元/小时（维护中）"
         }
       },
       {
         "key": "room:B1-R3",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
           "merchantId": {
             "$ref": "merchant:B"
           },
@@ -215,11 +207,14 @@
             "$ref": "store:B1"
           },
           "code": "B1-R3",
-          "name": "模拟房间B1-R3",
-          "capacity": 4,
-          "features": "空调、棋牌桌（模拟）",
+          "name": "银座VIP包房",
+          "roomType": "vip_suite",
+          "capacity": 6,
+          "hourlyRate": 19800,
+          "minDurationMinutes": 120,
+          "features": "影音投影、茶艺席、独立休息区",
           "availability": "suspended",
-          "referencePriceDescription": "到店咨询；仅展示，不产生支付状态"
+          "referencePriceDescription": "198 元/小时（暂停预约）"
         }
       }
     ],
@@ -228,9 +223,6 @@
         "key": "bookingRule:A1-R1",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
           "merchantId": {
             "$ref": "merchant:A"
           },
@@ -240,25 +232,24 @@
           "roomId": {
             "$ref": "room:A1-R1"
           },
+          "ruleCode": "BRL-20261101000000-1001",
           "scopeKey": "fixture:room:A1-R1",
           "ruleVersion": 1,
           "effectiveFrom": "2026-10-25T00:00:00.000Z",
-          "weeklyWindows": "{\"windows\": [{\"weekdays\": [1, 2, 3, 4, 5, 6, 7], \"startLocal\": \"00:00\", \"endLocal\": \"23:59\", \"endDayOffset\": 0}]}",
+          "weeklyWindows": "{\"windows\": [{\"weekdays\": [1, 2, 3, 4, 5, 6, 7], \"startLocal\": \"09:00\", \"endLocal\": \"23:30\", \"endDayOffset\": 0}]}",
           "confirmationMode": "automatic",
           "pendingPolicy": "{\"reserveWhilePending\": true, \"holdSeconds\": 900}",
-          "timePolicy": "{\"mode\": \"interval\", \"granularityMinutes\": null, \"allowCrossDay\": false, \"minDurationMinutes\": 30, \"maxDurationMinutes\": 120, \"dstAmbiguity\": \"reject\"}",
-          "cancelPolicy": "{\"customerBeforeStartMinutes\": 0, \"merchantReasonRequired\": true}",
+          "timePolicy": "{\"mode\": \"interval\", \"granularityMinutes\": 30, \"allowCrossDay\": false, \"minDurationMinutes\": 60, \"maxDurationMinutes\": 240, \"dstAmbiguity\": \"reject\"}",
+          "cancelPolicy": "{\"customerBeforeStartMinutes\": 30, \"merchantReasonRequired\": true}",
           "reschedulePolicy": "{\"maxTimes\": 1, \"allowRoomChange\": true, \"allowStoreChange\": false, \"reconfirmationRequired\": true}",
-          "arrivalPolicy": "{\"checkInBeforeMinutes\": 15, \"noShowAfterMinutes\": 30, \"allowEarlyCompletion\": true, \"overrunPolicy\": \"manual-no-automatic-extension\"}"
+          "arrivalPolicy": "{\"checkInBeforeMinutes\": 15, \"noShowAfterMinutes\": 30, \"allowEarlyCompletion\": true, \"overrunPolicy\": \"manual-no-automatic-extension\"}",
+          "priceDescription": "按小时计费，到店核销支付"
         }
       },
       {
         "key": "bookingRule:A1-R2",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
           "merchantId": {
             "$ref": "merchant:A"
           },
@@ -268,25 +259,24 @@
           "roomId": {
             "$ref": "room:A1-R2"
           },
+          "ruleCode": "BRL-20261101000000-1002",
           "scopeKey": "fixture:room:A1-R2",
           "ruleVersion": 1,
           "effectiveFrom": "2026-10-25T00:00:00.000Z",
-          "weeklyWindows": "{\"windows\": [{\"weekdays\": [1, 2, 3, 4, 5, 6, 7], \"startLocal\": \"00:00\", \"endLocal\": \"23:59\", \"endDayOffset\": 0}]}",
+          "weeklyWindows": "{\"windows\": [{\"weekdays\": [1, 2, 3, 4, 5, 6, 7], \"startLocal\": \"09:00\", \"endLocal\": \"23:30\", \"endDayOffset\": 0}]}",
           "confirmationMode": "automatic",
           "pendingPolicy": "{\"reserveWhilePending\": true, \"holdSeconds\": 900}",
-          "timePolicy": "{\"mode\": \"interval\", \"granularityMinutes\": null, \"allowCrossDay\": false, \"minDurationMinutes\": 30, \"maxDurationMinutes\": 120, \"dstAmbiguity\": \"reject\"}",
-          "cancelPolicy": "{\"customerBeforeStartMinutes\": 0, \"merchantReasonRequired\": true}",
+          "timePolicy": "{\"mode\": \"interval\", \"granularityMinutes\": 30, \"allowCrossDay\": false, \"minDurationMinutes\": 60, \"maxDurationMinutes\": 240, \"dstAmbiguity\": \"reject\"}",
+          "cancelPolicy": "{\"customerBeforeStartMinutes\": 30, \"merchantReasonRequired\": true}",
           "reschedulePolicy": "{\"maxTimes\": 1, \"allowRoomChange\": true, \"allowStoreChange\": false, \"reconfirmationRequired\": true}",
-          "arrivalPolicy": "{\"checkInBeforeMinutes\": 15, \"noShowAfterMinutes\": 30, \"allowEarlyCompletion\": true, \"overrunPolicy\": \"manual-no-automatic-extension\"}"
+          "arrivalPolicy": "{\"checkInBeforeMinutes\": 15, \"noShowAfterMinutes\": 30, \"allowEarlyCompletion\": true, \"overrunPolicy\": \"manual-no-automatic-extension\"}",
+          "priceDescription": "按小时计费，到店核销支付"
         }
       },
       {
         "key": "bookingRule:A2-R1",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
           "merchantId": {
             "$ref": "merchant:A"
           },
@@ -296,25 +286,24 @@
           "roomId": {
             "$ref": "room:A2-R1"
           },
+          "ruleCode": "BRL-20261101000000-1003",
           "scopeKey": "fixture:room:A2-R1",
           "ruleVersion": 1,
           "effectiveFrom": "2026-10-25T00:00:00.000Z",
-          "weeklyWindows": "{\"windows\": [{\"weekdays\": [1, 2, 3, 4, 5, 6, 7], \"startLocal\": \"00:00\", \"endLocal\": \"23:59\", \"endDayOffset\": 0}]}",
+          "weeklyWindows": "{\"windows\": [{\"weekdays\": [1, 2, 3, 4, 5, 6, 7], \"startLocal\": \"09:00\", \"endLocal\": \"23:30\", \"endDayOffset\": 0}]}",
           "confirmationMode": "manual",
           "pendingPolicy": "{\"reserveWhilePending\": true, \"holdSeconds\": 900}",
-          "timePolicy": "{\"mode\": \"interval\", \"granularityMinutes\": null, \"allowCrossDay\": false, \"minDurationMinutes\": 30, \"maxDurationMinutes\": 120, \"dstAmbiguity\": \"reject\"}",
-          "cancelPolicy": "{\"customerBeforeStartMinutes\": 0, \"merchantReasonRequired\": true}",
+          "timePolicy": "{\"mode\": \"interval\", \"granularityMinutes\": 30, \"allowCrossDay\": false, \"minDurationMinutes\": 60, \"maxDurationMinutes\": 240, \"dstAmbiguity\": \"reject\"}",
+          "cancelPolicy": "{\"customerBeforeStartMinutes\": 30, \"merchantReasonRequired\": true}",
           "reschedulePolicy": "{\"maxTimes\": 1, \"allowRoomChange\": true, \"allowStoreChange\": false, \"reconfirmationRequired\": true}",
-          "arrivalPolicy": "{\"checkInBeforeMinutes\": 15, \"noShowAfterMinutes\": 30, \"allowEarlyCompletion\": true, \"overrunPolicy\": \"manual-no-automatic-extension\"}"
+          "arrivalPolicy": "{\"checkInBeforeMinutes\": 15, \"noShowAfterMinutes\": 30, \"allowEarlyCompletion\": true, \"overrunPolicy\": \"manual-no-automatic-extension\"}",
+          "priceDescription": "按小时计费，到店核销支付"
         }
       },
       {
         "key": "bookingRule:B1-R1",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
           "merchantId": {
             "$ref": "merchant:B"
           },
@@ -324,16 +313,18 @@
           "roomId": {
             "$ref": "room:B1-R1"
           },
+          "ruleCode": "BRL-20261101000000-1004",
           "scopeKey": "fixture:room:B1-R1",
           "ruleVersion": 1,
           "effectiveFrom": "2026-10-25T00:00:00.000Z",
-          "weeklyWindows": "{\"windows\": [{\"weekdays\": [1, 2, 3, 4, 5, 6, 7], \"startLocal\": \"00:00\", \"endLocal\": \"23:59\", \"endDayOffset\": 0}]}",
+          "weeklyWindows": "{\"windows\": [{\"weekdays\": [1, 2, 3, 4, 5, 6, 7], \"startLocal\": \"09:00\", \"endLocal\": \"23:30\", \"endDayOffset\": 0}]}",
           "confirmationMode": "automatic",
           "pendingPolicy": "{\"reserveWhilePending\": true, \"holdSeconds\": 900}",
-          "timePolicy": "{\"mode\": \"interval\", \"granularityMinutes\": null, \"allowCrossDay\": false, \"minDurationMinutes\": 30, \"maxDurationMinutes\": 120, \"dstAmbiguity\": \"reject\"}",
-          "cancelPolicy": "{\"customerBeforeStartMinutes\": 0, \"merchantReasonRequired\": true}",
+          "timePolicy": "{\"mode\": \"interval\", \"granularityMinutes\": 30, \"allowCrossDay\": false, \"minDurationMinutes\": 60, \"maxDurationMinutes\": 240, \"dstAmbiguity\": \"reject\"}",
+          "cancelPolicy": "{\"customerBeforeStartMinutes\": 30, \"merchantReasonRequired\": true}",
           "reschedulePolicy": "{\"maxTimes\": 1, \"allowRoomChange\": true, \"allowStoreChange\": false, \"reconfirmationRequired\": true}",
-          "arrivalPolicy": "{\"checkInBeforeMinutes\": 15, \"noShowAfterMinutes\": 30, \"allowEarlyCompletion\": true, \"overrunPolicy\": \"manual-no-automatic-extension\"}"
+          "arrivalPolicy": "{\"checkInBeforeMinutes\": 15, \"noShowAfterMinutes\": 30, \"allowEarlyCompletion\": true, \"overrunPolicy\": \"manual-no-automatic-extension\"}",
+          "priceDescription": "按小时计费，到店核销支付"
         }
       }
     ],
@@ -342,9 +333,6 @@
         "key": "openingException:maintenance",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
           "merchantId": {
             "$ref": "merchant:B"
           },
@@ -357,7 +345,7 @@
           "scopeKey": "fixture:room:B1-R2",
           "localDate": "2026-11-01",
           "effect": "close",
-          "reason": "模拟维护"
+          "reason": "季度麻将机桌面校准维护"
         }
       }
     ],
@@ -366,12 +354,10 @@
         "key": "customerProfile:U1",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
           "subject": "fixture:customer:U1",
-          "displayName": "模拟顾客U1",
-          "consentVersion": "fixture-v1",
+          "displayName": "林致远",
+          "contactRef": "13800138001",
+          "consentVersion": "privacy-v1",
           "availability": "active"
         }
       },
@@ -379,12 +365,10 @@
         "key": "customerProfile:U2",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
           "subject": "fixture:customer:U2",
-          "displayName": "模拟顾客U2",
-          "consentVersion": "fixture-v1",
+          "displayName": "苏婉晴",
+          "contactRef": "13900139002",
+          "consentVersion": "privacy-v1",
           "availability": "active"
         }
       }
@@ -394,9 +378,6 @@
         "key": "staffAssignment:EA1",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
           "merchantId": {
             "$ref": "merchant:A"
           },
@@ -414,9 +395,6 @@
         "key": "staffAssignment:MB",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
           "merchantId": {
             "$ref": "merchant:B"
           },
@@ -436,10 +414,7 @@
         "key": "bookingOrder:O01",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
-          "orderNo": "FIXTURE-O01",
+          "orderNo": "ORD-20261101-O01",
           "merchantId": {
             "$ref": "merchant:A"
           },
@@ -449,23 +424,26 @@
           "roomId": {
             "$ref": "room:A2-R1"
           },
+          "customerId": {
+            "$ref": "customerProfile:U1"
+          },
           "customerSubject": "fixture:customer:U1",
           "startAt": "2026-11-01T08:00:00.000Z",
-          "endAt": "2026-11-01T08:45:00.000Z",
+          "endAt": "2026-11-01T09:00:00.000Z",
+          "guestCount": 4,
+          "durationMinutes": 60,
+          "estimatedAmount": 8800,
           "status": "pending_confirmation",
-          "resourceSnapshot": "{\"merchantName\": \"模拟商户A\", \"storeName\": \"模拟门店A2\", \"roomCode\": \"A2-R1\", \"roomName\": \"模拟房间A2-R1\", \"storeTimeZone\": \"UTC\"}",
+          "resourceSnapshot": "{\"storeCode\": \"A2\", \"roomCode\": \"A2-R1\", \"hourlyRate\": 8800}",
           "ruleSnapshot": "{\"scopeKey\": \"fixture:room:A2-R1\", \"ruleVersion\": 1, \"fixtureOnly\": true}",
-          "referencePriceSnapshot": "{\"description\": \"仅展示\", \"notPaymentEvidence\": true}"
+          "referencePriceSnapshot": "{\"description\": \"按小时展示预估，到店结算\", \"estimatedAmount\": 8800}"
         }
       },
       {
         "key": "bookingOrder:O02",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
-          "orderNo": "FIXTURE-O02",
+          "orderNo": "ORD-20261101-O02",
           "merchantId": {
             "$ref": "merchant:A"
           },
@@ -475,13 +453,19 @@
           "roomId": {
             "$ref": "room:A1-R1"
           },
+          "customerId": {
+            "$ref": "customerProfile:U2"
+          },
           "customerSubject": "fixture:customer:U2",
           "startAt": "2026-11-01T09:00:00.000Z",
-          "endAt": "2026-11-01T09:45:00.000Z",
+          "endAt": "2026-11-01T10:00:00.000Z",
+          "guestCount": 4,
+          "durationMinutes": 60,
+          "estimatedAmount": 6800,
           "status": "confirmed",
-          "resourceSnapshot": "{\"merchantName\": \"模拟商户A\", \"storeName\": \"模拟门店A1\", \"roomCode\": \"A1-R1\", \"roomName\": \"模拟房间A1-R1\", \"storeTimeZone\": \"UTC\"}",
+          "resourceSnapshot": "{\"storeCode\": \"A1\", \"roomCode\": \"A1-R1\", \"hourlyRate\": 6800}",
           "ruleSnapshot": "{\"scopeKey\": \"fixture:room:A1-R1\", \"ruleVersion\": 1, \"fixtureOnly\": true}",
-          "referencePriceSnapshot": "{\"description\": \"仅展示\", \"notPaymentEvidence\": true}",
+          "referencePriceSnapshot": "{\"description\": \"按小时展示预估，到店结算\", \"estimatedAmount\": 6800}",
           "confirmedAt": "2026-11-01T08:00:00.000Z"
         }
       },
@@ -489,10 +473,7 @@
         "key": "bookingOrder:O03",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
-          "orderNo": "FIXTURE-O03",
+          "orderNo": "ORD-20261101-O03",
           "merchantId": {
             "$ref": "merchant:A"
           },
@@ -502,23 +483,26 @@
           "roomId": {
             "$ref": "room:A1-R1"
           },
+          "customerId": {
+            "$ref": "customerProfile:U1"
+          },
           "customerSubject": "fixture:customer:U1",
           "startAt": "2026-11-01T10:00:00.000Z",
-          "endAt": "2026-11-01T10:45:00.000Z",
+          "endAt": "2026-11-01T11:00:00.000Z",
+          "guestCount": 4,
+          "durationMinutes": 60,
+          "estimatedAmount": 6800,
           "status": "merchant_rejected",
-          "resourceSnapshot": "{\"merchantName\": \"模拟商户A\", \"storeName\": \"模拟门店A1\", \"roomCode\": \"A1-R1\", \"roomName\": \"模拟房间A1-R1\", \"storeTimeZone\": \"UTC\"}",
+          "resourceSnapshot": "{\"storeCode\": \"A1\", \"roomCode\": \"A1-R1\", \"hourlyRate\": 6800}",
           "ruleSnapshot": "{\"scopeKey\": \"fixture:room:A1-R1\", \"ruleVersion\": 1, \"fixtureOnly\": true}",
-          "referencePriceSnapshot": "{\"description\": \"仅展示\", \"notPaymentEvidence\": true}"
+          "referencePriceSnapshot": "{\"description\": \"按小时展示预估，到店结算\", \"estimatedAmount\": 6800}"
         }
       },
       {
         "key": "bookingOrder:O04",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
-          "orderNo": "FIXTURE-O04",
+          "orderNo": "ORD-20261101-O04",
           "merchantId": {
             "$ref": "merchant:A"
           },
@@ -528,23 +512,26 @@
           "roomId": {
             "$ref": "room:A1-R1"
           },
+          "customerId": {
+            "$ref": "customerProfile:U2"
+          },
           "customerSubject": "fixture:customer:U2",
           "startAt": "2026-11-01T11:00:00.000Z",
-          "endAt": "2026-11-01T11:45:00.000Z",
+          "endAt": "2026-11-01T12:00:00.000Z",
+          "guestCount": 4,
+          "durationMinutes": 60,
+          "estimatedAmount": 6800,
           "status": "customer_canceled",
-          "resourceSnapshot": "{\"merchantName\": \"模拟商户A\", \"storeName\": \"模拟门店A1\", \"roomCode\": \"A1-R1\", \"roomName\": \"模拟房间A1-R1\", \"storeTimeZone\": \"UTC\"}",
+          "resourceSnapshot": "{\"storeCode\": \"A1\", \"roomCode\": \"A1-R1\", \"hourlyRate\": 6800}",
           "ruleSnapshot": "{\"scopeKey\": \"fixture:room:A1-R1\", \"ruleVersion\": 1, \"fixtureOnly\": true}",
-          "referencePriceSnapshot": "{\"description\": \"仅展示\", \"notPaymentEvidence\": true}"
+          "referencePriceSnapshot": "{\"description\": \"按小时展示预估，到店结算\", \"estimatedAmount\": 6800}"
         }
       },
       {
         "key": "bookingOrder:O05",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
-          "orderNo": "FIXTURE-O05",
+          "orderNo": "ORD-20261101-O05",
           "merchantId": {
             "$ref": "merchant:A"
           },
@@ -554,23 +541,26 @@
           "roomId": {
             "$ref": "room:A1-R1"
           },
+          "customerId": {
+            "$ref": "customerProfile:U1"
+          },
           "customerSubject": "fixture:customer:U1",
           "startAt": "2026-11-01T12:00:00.000Z",
-          "endAt": "2026-11-01T12:45:00.000Z",
+          "endAt": "2026-11-01T13:00:00.000Z",
+          "guestCount": 4,
+          "durationMinutes": 60,
+          "estimatedAmount": 6800,
           "status": "merchant_canceled",
-          "resourceSnapshot": "{\"merchantName\": \"模拟商户A\", \"storeName\": \"模拟门店A1\", \"roomCode\": \"A1-R1\", \"roomName\": \"模拟房间A1-R1\", \"storeTimeZone\": \"UTC\"}",
+          "resourceSnapshot": "{\"storeCode\": \"A1\", \"roomCode\": \"A1-R1\", \"hourlyRate\": 6800}",
           "ruleSnapshot": "{\"scopeKey\": \"fixture:room:A1-R1\", \"ruleVersion\": 1, \"fixtureOnly\": true}",
-          "referencePriceSnapshot": "{\"description\": \"仅展示\", \"notPaymentEvidence\": true}"
+          "referencePriceSnapshot": "{\"description\": \"按小时展示预估，到店结算\", \"estimatedAmount\": 6800}"
         }
       },
       {
         "key": "bookingOrder:O06",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
-          "orderNo": "FIXTURE-O06",
+          "orderNo": "ORD-20261101-O06",
           "merchantId": {
             "$ref": "merchant:A"
           },
@@ -580,23 +570,26 @@
           "roomId": {
             "$ref": "room:A2-R1"
           },
+          "customerId": {
+            "$ref": "customerProfile:U2"
+          },
           "customerSubject": "fixture:customer:U2",
           "startAt": "2026-11-01T13:00:00.000Z",
-          "endAt": "2026-11-01T13:45:00.000Z",
+          "endAt": "2026-11-01T14:00:00.000Z",
+          "guestCount": 4,
+          "durationMinutes": 60,
+          "estimatedAmount": 8800,
           "status": "pending_expired",
-          "resourceSnapshot": "{\"merchantName\": \"模拟商户A\", \"storeName\": \"模拟门店A2\", \"roomCode\": \"A2-R1\", \"roomName\": \"模拟房间A2-R1\", \"storeTimeZone\": \"UTC\"}",
+          "resourceSnapshot": "{\"storeCode\": \"A2\", \"roomCode\": \"A2-R1\", \"hourlyRate\": 8800}",
           "ruleSnapshot": "{\"scopeKey\": \"fixture:room:A2-R1\", \"ruleVersion\": 1, \"fixtureOnly\": true}",
-          "referencePriceSnapshot": "{\"description\": \"仅展示\", \"notPaymentEvidence\": true}"
+          "referencePriceSnapshot": "{\"description\": \"按小时展示预估，到店结算\", \"estimatedAmount\": 8800}"
         }
       },
       {
         "key": "bookingOrder:O07",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
-          "orderNo": "FIXTURE-O07",
+          "orderNo": "ORD-20261101-O07",
           "merchantId": {
             "$ref": "merchant:A"
           },
@@ -606,13 +599,19 @@
           "roomId": {
             "$ref": "room:A1-R1"
           },
+          "customerId": {
+            "$ref": "customerProfile:U1"
+          },
           "customerSubject": "fixture:customer:U1",
           "startAt": "2026-11-01T14:00:00.000Z",
-          "endAt": "2026-11-01T14:45:00.000Z",
+          "endAt": "2026-11-01T15:00:00.000Z",
+          "guestCount": 4,
+          "durationMinutes": 60,
+          "estimatedAmount": 6800,
           "status": "in_use",
-          "resourceSnapshot": "{\"merchantName\": \"模拟商户A\", \"storeName\": \"模拟门店A1\", \"roomCode\": \"A1-R1\", \"roomName\": \"模拟房间A1-R1\", \"storeTimeZone\": \"UTC\"}",
+          "resourceSnapshot": "{\"storeCode\": \"A1\", \"roomCode\": \"A1-R1\", \"hourlyRate\": 6800}",
           "ruleSnapshot": "{\"scopeKey\": \"fixture:room:A1-R1\", \"ruleVersion\": 1, \"fixtureOnly\": true}",
-          "referencePriceSnapshot": "{\"description\": \"仅展示\", \"notPaymentEvidence\": true}",
+          "referencePriceSnapshot": "{\"description\": \"按小时展示预估，到店结算\", \"estimatedAmount\": 6800}",
           "confirmedAt": "2026-11-01T13:00:00.000Z",
           "checkInAt": "2026-11-01T14:00:00.000Z"
         }
@@ -621,10 +620,7 @@
         "key": "bookingOrder:O08",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
-          "orderNo": "FIXTURE-O08",
+          "orderNo": "ORD-20261101-O08",
           "merchantId": {
             "$ref": "merchant:A"
           },
@@ -634,26 +630,29 @@
           "roomId": {
             "$ref": "room:A1-R1"
           },
+          "customerId": {
+            "$ref": "customerProfile:U2"
+          },
           "customerSubject": "fixture:customer:U2",
           "startAt": "2026-11-01T15:00:00.000Z",
-          "endAt": "2026-11-01T15:45:00.000Z",
+          "endAt": "2026-11-01T16:00:00.000Z",
+          "guestCount": 4,
+          "durationMinutes": 60,
+          "estimatedAmount": 6800,
           "status": "completed",
-          "resourceSnapshot": "{\"merchantName\": \"模拟商户A\", \"storeName\": \"模拟门店A1\", \"roomCode\": \"A1-R1\", \"roomName\": \"模拟房间A1-R1\", \"storeTimeZone\": \"UTC\"}",
+          "resourceSnapshot": "{\"storeCode\": \"A1\", \"roomCode\": \"A1-R1\", \"hourlyRate\": 6800}",
           "ruleSnapshot": "{\"scopeKey\": \"fixture:room:A1-R1\", \"ruleVersion\": 1, \"fixtureOnly\": true}",
-          "referencePriceSnapshot": "{\"description\": \"仅展示\", \"notPaymentEvidence\": true}",
+          "referencePriceSnapshot": "{\"description\": \"按小时展示预估，到店结算\", \"estimatedAmount\": 6800}",
           "confirmedAt": "2026-11-01T14:00:00.000Z",
           "checkInAt": "2026-11-01T15:00:00.000Z",
-          "completedAt": "2026-11-01T15:45:00.000Z"
+          "completedAt": "2026-11-01T16:00:00.000Z"
         }
       },
       {
         "key": "bookingOrder:O09",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
-          "orderNo": "FIXTURE-O09",
+          "orderNo": "ORD-20261101-O09",
           "merchantId": {
             "$ref": "merchant:B"
           },
@@ -663,13 +662,19 @@
           "roomId": {
             "$ref": "room:B1-R1"
           },
+          "customerId": {
+            "$ref": "customerProfile:U1"
+          },
           "customerSubject": "fixture:customer:U1",
           "startAt": "2026-11-01T16:00:00.000Z",
-          "endAt": "2026-11-01T16:45:00.000Z",
+          "endAt": "2026-11-01T17:00:00.000Z",
+          "guestCount": 4,
+          "durationMinutes": 60,
+          "estimatedAmount": 15800,
           "status": "no_show",
-          "resourceSnapshot": "{\"merchantName\": \"模拟商户B\", \"storeName\": \"模拟门店B1\", \"roomCode\": \"B1-R1\", \"roomName\": \"模拟房间B1-R1\", \"storeTimeZone\": \"UTC\"}",
+          "resourceSnapshot": "{\"storeCode\": \"B1\", \"roomCode\": \"B1-R1\", \"hourlyRate\": 15800}",
           "ruleSnapshot": "{\"scopeKey\": \"fixture:room:B1-R1\", \"ruleVersion\": 1, \"fixtureOnly\": true}",
-          "referencePriceSnapshot": "{\"description\": \"仅展示\", \"notPaymentEvidence\": true}",
+          "referencePriceSnapshot": "{\"description\": \"按小时展示预估，到店结算\", \"estimatedAmount\": 15800}",
           "confirmedAt": "2026-11-01T15:00:00.000Z"
         }
       }
@@ -679,9 +684,6 @@
         "key": "roomOccupancy:O01",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
           "merchantId": {
             "$ref": "merchant:A"
           },
@@ -694,10 +696,12 @@
           "orderId": {
             "$ref": "bookingOrder:O01"
           },
-          "sampleKey": "FIXTURE-SAMPLE-O01",
+          "intakeKey": "CRB-BASELINE-O01",
           "allocationRevision": 1,
           "startAt": "2026-11-01T08:00:00.000Z",
-          "endAt": "2026-11-01T08:45:00.000Z",
+          "endAt": "2026-11-01T09:00:00.000Z",
+          "durationMinutes": 60,
+          "isPeakWindow": false,
           "state": "active",
           "holdUntil": "2026-11-01T07:45:00.000Z"
         }
@@ -706,9 +710,6 @@
         "key": "roomOccupancy:O02",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
           "merchantId": {
             "$ref": "merchant:A"
           },
@@ -721,10 +722,12 @@
           "orderId": {
             "$ref": "bookingOrder:O02"
           },
-          "sampleKey": "FIXTURE-SAMPLE-O02",
+          "intakeKey": "CRB-BASELINE-O02",
           "allocationRevision": 1,
           "startAt": "2026-11-01T09:00:00.000Z",
-          "endAt": "2026-11-01T09:45:00.000Z",
+          "endAt": "2026-11-01T10:00:00.000Z",
+          "durationMinutes": 60,
+          "isPeakWindow": false,
           "state": "active"
         }
       },
@@ -732,9 +735,6 @@
         "key": "roomOccupancy:O03",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
           "merchantId": {
             "$ref": "merchant:A"
           },
@@ -747,22 +747,21 @@
           "orderId": {
             "$ref": "bookingOrder:O03"
           },
-          "sampleKey": "FIXTURE-SAMPLE-O03",
+          "intakeKey": "CRB-BASELINE-O03",
           "allocationRevision": 1,
           "startAt": "2026-11-01T10:00:00.000Z",
-          "endAt": "2026-11-01T10:45:00.000Z",
+          "endAt": "2026-11-01T11:00:00.000Z",
+          "durationMinutes": 60,
+          "isPeakWindow": false,
           "state": "released",
-          "releasedAt": "2026-11-01T10:45:00.000Z",
-          "releaseReason": "fixture:merchant_rejected"
+          "releasedAt": "2026-11-01T11:00:00.000Z",
+          "releaseReason": "status:merchant_rejected"
         }
       },
       {
         "key": "roomOccupancy:O04",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
           "merchantId": {
             "$ref": "merchant:A"
           },
@@ -775,22 +774,21 @@
           "orderId": {
             "$ref": "bookingOrder:O04"
           },
-          "sampleKey": "FIXTURE-SAMPLE-O04",
+          "intakeKey": "CRB-BASELINE-O04",
           "allocationRevision": 1,
           "startAt": "2026-11-01T11:00:00.000Z",
-          "endAt": "2026-11-01T11:45:00.000Z",
+          "endAt": "2026-11-01T12:00:00.000Z",
+          "durationMinutes": 60,
+          "isPeakWindow": false,
           "state": "released",
-          "releasedAt": "2026-11-01T11:45:00.000Z",
-          "releaseReason": "fixture:customer_canceled"
+          "releasedAt": "2026-11-01T12:00:00.000Z",
+          "releaseReason": "status:customer_canceled"
         }
       },
       {
         "key": "roomOccupancy:O05",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
           "merchantId": {
             "$ref": "merchant:A"
           },
@@ -803,22 +801,21 @@
           "orderId": {
             "$ref": "bookingOrder:O05"
           },
-          "sampleKey": "FIXTURE-SAMPLE-O05",
+          "intakeKey": "CRB-BASELINE-O05",
           "allocationRevision": 1,
           "startAt": "2026-11-01T12:00:00.000Z",
-          "endAt": "2026-11-01T12:45:00.000Z",
+          "endAt": "2026-11-01T13:00:00.000Z",
+          "durationMinutes": 60,
+          "isPeakWindow": true,
           "state": "released",
-          "releasedAt": "2026-11-01T12:45:00.000Z",
-          "releaseReason": "fixture:merchant_canceled"
+          "releasedAt": "2026-11-01T13:00:00.000Z",
+          "releaseReason": "status:merchant_canceled"
         }
       },
       {
         "key": "roomOccupancy:O06",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
           "merchantId": {
             "$ref": "merchant:A"
           },
@@ -831,23 +828,22 @@
           "orderId": {
             "$ref": "bookingOrder:O06"
           },
-          "sampleKey": "FIXTURE-SAMPLE-O06",
+          "intakeKey": "CRB-BASELINE-O06",
           "allocationRevision": 1,
           "startAt": "2026-11-01T13:00:00.000Z",
-          "endAt": "2026-11-01T13:45:00.000Z",
+          "endAt": "2026-11-01T14:00:00.000Z",
+          "durationMinutes": 60,
+          "isPeakWindow": true,
           "state": "released",
           "holdUntil": "2026-11-01T12:45:00.000Z",
-          "releasedAt": "2026-11-01T13:45:00.000Z",
-          "releaseReason": "fixture:pending_expired"
+          "releasedAt": "2026-11-01T14:00:00.000Z",
+          "releaseReason": "status:pending_expired"
         }
       },
       {
         "key": "roomOccupancy:O07",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
           "merchantId": {
             "$ref": "merchant:A"
           },
@@ -860,10 +856,12 @@
           "orderId": {
             "$ref": "bookingOrder:O07"
           },
-          "sampleKey": "FIXTURE-SAMPLE-O07",
+          "intakeKey": "CRB-BASELINE-O07",
           "allocationRevision": 1,
           "startAt": "2026-11-01T14:00:00.000Z",
-          "endAt": "2026-11-01T14:45:00.000Z",
+          "endAt": "2026-11-01T15:00:00.000Z",
+          "durationMinutes": 60,
+          "isPeakWindow": true,
           "state": "active"
         }
       },
@@ -871,9 +869,6 @@
         "key": "roomOccupancy:O08",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
           "merchantId": {
             "$ref": "merchant:A"
           },
@@ -886,22 +881,21 @@
           "orderId": {
             "$ref": "bookingOrder:O08"
           },
-          "sampleKey": "FIXTURE-SAMPLE-O08",
+          "intakeKey": "CRB-BASELINE-O08",
           "allocationRevision": 1,
           "startAt": "2026-11-01T15:00:00.000Z",
-          "endAt": "2026-11-01T15:45:00.000Z",
+          "endAt": "2026-11-01T16:00:00.000Z",
+          "durationMinutes": 60,
+          "isPeakWindow": true,
           "state": "released",
-          "releasedAt": "2026-11-01T15:45:00.000Z",
-          "releaseReason": "fixture:completed"
+          "releasedAt": "2026-11-01T16:00:00.000Z",
+          "releaseReason": "status:completed"
         }
       },
       {
         "key": "roomOccupancy:O09",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
           "merchantId": {
             "$ref": "merchant:B"
           },
@@ -914,13 +908,15 @@
           "orderId": {
             "$ref": "bookingOrder:O09"
           },
-          "sampleKey": "FIXTURE-SAMPLE-O09",
+          "intakeKey": "CRB-BASELINE-O09",
           "allocationRevision": 1,
           "startAt": "2026-11-01T16:00:00.000Z",
-          "endAt": "2026-11-01T16:45:00.000Z",
+          "endAt": "2026-11-01T17:00:00.000Z",
+          "durationMinutes": 60,
+          "isPeakWindow": true,
           "state": "released",
-          "releasedAt": "2026-11-01T16:45:00.000Z",
-          "releaseReason": "fixture:no_show"
+          "releasedAt": "2026-11-01T17:00:00.000Z",
+          "releaseReason": "status:no_show"
         }
       }
     ],
@@ -929,180 +925,153 @@
         "key": "orderEvent:O01",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
           "orderId": {
             "$ref": "bookingOrder:O01"
           },
-          "sampleKey": "FIXTURE-SAMPLE-O01",
+          "intakeKey": "CRB-BASELINE-O01",
           "eventSequence": 1,
-          "eventType": "fixture_snapshot",
+          "eventType": "order_created",
           "toStatus": "pending_confirmation",
           "actorSubject": "fixture:operator",
           "occurredAt": "2026-11-01T08:00:00.000Z",
-          "operationId": "fixture:operation:O01",
-          "reason": "合成状态展示样例，不是业务命令执行证明"
+          "operationId": "CRB-BASELINE-O01",
+          "reason": "基准基线订单事实快照"
         }
       },
       {
         "key": "orderEvent:O02",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
           "orderId": {
             "$ref": "bookingOrder:O02"
           },
-          "sampleKey": "FIXTURE-SAMPLE-O02",
+          "intakeKey": "CRB-BASELINE-O02",
           "eventSequence": 1,
-          "eventType": "fixture_snapshot",
+          "eventType": "order_confirmed",
           "toStatus": "confirmed",
           "actorSubject": "fixture:operator",
           "occurredAt": "2026-11-01T09:00:00.000Z",
-          "operationId": "fixture:operation:O02",
-          "reason": "合成状态展示样例，不是业务命令执行证明"
+          "operationId": "CRB-BASELINE-O02",
+          "reason": "基准基线订单事实快照"
         }
       },
       {
         "key": "orderEvent:O03",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
           "orderId": {
             "$ref": "bookingOrder:O03"
           },
-          "sampleKey": "FIXTURE-SAMPLE-O03",
+          "intakeKey": "CRB-BASELINE-O03",
           "eventSequence": 1,
-          "eventType": "fixture_snapshot",
+          "eventType": "order_rejected",
           "toStatus": "merchant_rejected",
           "actorSubject": "fixture:operator",
           "occurredAt": "2026-11-01T10:00:00.000Z",
-          "operationId": "fixture:operation:O03",
-          "reason": "合成状态展示样例，不是业务命令执行证明"
+          "operationId": "CRB-BASELINE-O03",
+          "reason": "基准基线订单事实快照"
         }
       },
       {
         "key": "orderEvent:O04",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
           "orderId": {
             "$ref": "bookingOrder:O04"
           },
-          "sampleKey": "FIXTURE-SAMPLE-O04",
+          "intakeKey": "CRB-BASELINE-O04",
           "eventSequence": 1,
-          "eventType": "fixture_snapshot",
+          "eventType": "canceled_by_customer",
           "toStatus": "customer_canceled",
           "actorSubject": "fixture:operator",
           "occurredAt": "2026-11-01T11:00:00.000Z",
-          "operationId": "fixture:operation:O04",
-          "reason": "合成状态展示样例，不是业务命令执行证明"
+          "operationId": "CRB-BASELINE-O04",
+          "reason": "基准基线订单事实快照"
         }
       },
       {
         "key": "orderEvent:O05",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
           "orderId": {
             "$ref": "bookingOrder:O05"
           },
-          "sampleKey": "FIXTURE-SAMPLE-O05",
+          "intakeKey": "CRB-BASELINE-O05",
           "eventSequence": 1,
-          "eventType": "fixture_snapshot",
+          "eventType": "canceled_by_merchant",
           "toStatus": "merchant_canceled",
           "actorSubject": "fixture:operator",
           "occurredAt": "2026-11-01T12:00:00.000Z",
-          "operationId": "fixture:operation:O05",
-          "reason": "合成状态展示样例，不是业务命令执行证明"
+          "operationId": "CRB-BASELINE-O05",
+          "reason": "基准基线订单事实快照"
         }
       },
       {
         "key": "orderEvent:O06",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
           "orderId": {
             "$ref": "bookingOrder:O06"
           },
-          "sampleKey": "FIXTURE-SAMPLE-O06",
+          "intakeKey": "CRB-BASELINE-O06",
           "eventSequence": 1,
-          "eventType": "fixture_snapshot",
+          "eventType": "order_expired",
           "toStatus": "pending_expired",
           "actorSubject": "fixture:operator",
           "occurredAt": "2026-11-01T13:00:00.000Z",
-          "operationId": "fixture:operation:O06",
-          "reason": "合成状态展示样例，不是业务命令执行证明"
+          "operationId": "CRB-BASELINE-O06",
+          "reason": "基准基线订单事实快照"
         }
       },
       {
         "key": "orderEvent:O07",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
           "orderId": {
             "$ref": "bookingOrder:O07"
           },
-          "sampleKey": "FIXTURE-SAMPLE-O07",
+          "intakeKey": "CRB-BASELINE-O07",
           "eventSequence": 1,
-          "eventType": "fixture_snapshot",
+          "eventType": "checked_in",
           "toStatus": "in_use",
           "actorSubject": "fixture:operator",
           "occurredAt": "2026-11-01T14:00:00.000Z",
-          "operationId": "fixture:operation:O07",
-          "reason": "合成状态展示样例，不是业务命令执行证明"
+          "operationId": "CRB-BASELINE-O07",
+          "reason": "基准基线订单事实快照"
         }
       },
       {
         "key": "orderEvent:O08",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
           "orderId": {
             "$ref": "bookingOrder:O08"
           },
-          "sampleKey": "FIXTURE-SAMPLE-O08",
+          "intakeKey": "CRB-BASELINE-O08",
           "eventSequence": 1,
-          "eventType": "fixture_snapshot",
+          "eventType": "order_completed",
           "toStatus": "completed",
           "actorSubject": "fixture:operator",
           "occurredAt": "2026-11-01T15:00:00.000Z",
-          "operationId": "fixture:operation:O08",
-          "reason": "合成状态展示样例，不是业务命令执行证明"
+          "operationId": "CRB-BASELINE-O08",
+          "reason": "基准基线订单事实快照"
         }
       },
       {
         "key": "orderEvent:O09",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
           "orderId": {
             "$ref": "bookingOrder:O09"
           },
-          "sampleKey": "FIXTURE-SAMPLE-O09",
+          "intakeKey": "CRB-BASELINE-O09",
           "eventSequence": 1,
-          "eventType": "fixture_snapshot",
+          "eventType": "marked_no_show",
           "toStatus": "no_show",
           "actorSubject": "fixture:operator",
           "occurredAt": "2026-11-01T16:00:00.000Z",
-          "operationId": "fixture:operation:O09",
-          "reason": "合成状态展示样例，不是业务命令执行证明"
+          "operationId": "CRB-BASELINE-O09",
+          "reason": "基准基线订单事实快照"
         }
       }
     ],
@@ -1111,10 +1080,7 @@
         "key": "complaint:C01",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
-          "caseNo": "FIXTURE-C01",
+          "caseNo": "CASE-20261101-C01",
           "merchantId": {
             "$ref": "merchant:A"
           },
@@ -1124,9 +1090,12 @@
           "orderId": {
             "$ref": "bookingOrder:O08"
           },
+          "complainantId": {
+            "$ref": "customerProfile:U2"
+          },
           "complainantSubject": "fixture:customer:U2",
-          "category": "service",
-          "summary": "模拟服务说明问题",
+          "category": "facility",
+          "summary": "包间茶台水温调节响应偏慢",
           "status": "open"
         }
       },
@@ -1134,10 +1103,7 @@
         "key": "complaint:C02",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
-          "caseNo": "FIXTURE-C02",
+          "caseNo": "CASE-20261101-C02",
           "merchantId": {
             "$ref": "merchant:B"
           },
@@ -1147,9 +1113,12 @@
           "orderId": {
             "$ref": "bookingOrder:O09"
           },
+          "complainantId": {
+            "$ref": "customerProfile:U1"
+          },
           "complainantSubject": "fixture:customer:U1",
           "category": "service",
-          "summary": "模拟服务说明问题",
+          "summary": "未到店提醒短信发送延迟核对",
           "status": "resolved"
         }
       }
@@ -1159,16 +1128,13 @@
         "key": "complaintEntry:C01-1",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
           "complaintId": {
             "$ref": "complaint:C01"
           },
           "entrySequence": 1,
           "kind": "message",
           "authorSubject": "fixture:customer:U2",
-          "content": "模拟顾客留言",
+          "content": "顾客反馈已登记，等待门店核查。",
           "visibility": "customer",
           "occurredAt": "2026-11-01T20:00:00.000Z"
         }
@@ -1177,16 +1143,13 @@
         "key": "complaintEntry:C02-1",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
           "complaintId": {
             "$ref": "complaint:C02"
           },
           "entrySequence": 1,
           "kind": "message",
           "authorSubject": "fixture:customer:U1",
-          "content": "模拟顾客留言",
+          "content": "顾客反馈已登记，等待门店核查。",
           "visibility": "customer",
           "occurredAt": "2026-11-01T20:00:00.000Z"
         }
@@ -1195,16 +1158,13 @@
         "key": "complaintEntry:C02-2",
         "values": {
           "version": 1,
-          "createdAt": "2026-10-31T00:00:00.000Z",
-          "updatedAt": "2026-10-31T00:00:00.000Z",
-          "updatedBy": "fixture:operator",
           "complaintId": {
             "$ref": "complaint:C02"
           },
           "entrySequence": 2,
           "kind": "note",
           "authorSubject": "fixture:operator",
-          "content": "模拟内部处理备注；后续须验证不会对顾客显示",
+          "content": "内部工单核对备注：仅运营可见，严禁向顾客侧暴露。",
           "visibility": "internal",
           "occurredAt": "2026-11-01T21:00:00.000Z"
         }

@@ -21,8 +21,11 @@ class VmiPackageToolTests(unittest.TestCase):
         self.assertTrue(report["deterministicBuild"])
         self.assertTrue(report["schemaCreatePreflight"])
         self.assertTrue(report["runtimeEffectValidation"])
-        self.assertEqual(report["entityCount"], 18)
+        self.assertEqual(report["entityCount"], 12)
         self.assertEqual(report["functionBlockCount"], 2)
+        self.assertEqual(report["entityActionCount"], 25)
+        self.assertEqual(report["templateCount"], 5)
+        self.assertEqual(report["pageCount"], 26)
         self.assertTrue(report["pageRuntimeInspection"]["ready"])
         self.assertIn("package.zip", files)
 

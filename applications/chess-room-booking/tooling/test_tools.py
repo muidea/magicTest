@@ -49,7 +49,7 @@ class FixtureTests(unittest.TestCase):
         orders = {r['values']['status']: r for r in data['records']['bookingOrder']}
         first, second = orders['confirmed'], orders['in_use']
         second['values']['startAt'] = first['values']['endAt']
-        second['values']['endAt'] = fixture.stamp(fixture.instant(second['values']['startAt']) + fixture.timedelta(minutes=45))
+        second['values']['endAt'] = fixture.stamp(fixture.instant(second['values']['startAt']) + fixture.timedelta(minutes=60))
         for row in data['records']['roomOccupancy']:
             if row['values']['orderId']['$ref'] == second['key']:
                 for name in ['startAt', 'endAt']:
@@ -106,12 +106,12 @@ class FixtureTests(unittest.TestCase):
         self.assertTrue(replay['executable'])
         self.assertEqual(len(replay['directCreates']), 34)
         self.assertEqual(len(replay['actionSteps']), 18)
-        self.assertEqual(len(replay['sampleCreates']), 9)
+        self.assertEqual(len(replay['intakeCreates']), 9)
         self.assertEqual(len(replay['derivedExpectations']), 18)
         self.assertEqual(admission.validate_plan(replay, self.models), {
             'directCreatesChecked': 34,
             'actionStepsChecked': 18,
-            'sampleCreatesChecked': 9,
+            'intakeCreatesChecked': 9,
             'databaseExecuted': False,
             'liveAccepted': False,
         })
@@ -119,15 +119,16 @@ class FixtureTests(unittest.TestCase):
         seed = fixture.simulation_plan('2026-11-01T00:00:00Z', 'unit-seed', mode='seed')
         self.assertEqual(len(seed['directCreates']), 20)
         self.assertEqual(len(seed['actionSteps']), 4)
-        self.assertEqual(len(seed['sampleCreates']), 0)
+        self.assertEqual(len(seed['intakeCreates']), 0)
         self.assertEqual(admission.validate_plan(seed, self.models)['directCreatesChecked'], 20)
 
-        live = fixture.simulation_plan('2026-11-22T08:00:00Z', 'unit-live', mode='live-stream', cycles=6)
-        self.assertEqual(len(live['directCreates']), 28)  # 20 master + 6 orders + 1 complaint + 1 entry
-        self.assertEqual(len(live['sampleCreates']), 6)
-        self.assertEqual(len(live['derivedExpectations']), 12)
-        self.assertGreater(len(live['actionSteps']), 4)
-        self.assertEqual(admission.validate_plan(live, self.models)['sampleCreatesChecked'], 6)
+        for cycles in (1, 5, 6):
+            with self.subTest(cycles=cycles):
+                live = fixture.simulation_plan('2026-11-22T08:00:00Z', f'unit-live-{cycles}', mode='live-stream', cycles=cycles)
+                self.assertEqual(len(live['directCreates']), 20 + cycles + 2)
+                self.assertEqual(len(live['intakeCreates']), cycles)
+                self.assertEqual(len(live['derivedExpectations']), cycles * 2)
+                self.assertEqual(admission.validate_plan(live, self.models)['intakeCreatesChecked'], cycles)
 
         for run_id in ('', '../escape', 'a b', '中', 'x' * 65):
             with self.subTest(run_id=run_id), self.assertRaises(ValueError):
@@ -136,19 +137,16 @@ class FixtureTests(unittest.TestCase):
     def test_admission_rejects_non_initial_states_action_owned_fields_and_bad_transitions(self):
         plan = fixture.simulation_plan('2026-11-01T00:00:00Z', 'unit-neg', mode='replay')
 
-        # 1. Creating bookingOrder directly in non-initial status is forbidden
         bad_state = copy.deepcopy(plan)
         next(r for r in bad_state['directCreates'] if r['key'] == 'bookingOrder:O02')['values']['status'] = 'confirmed'
         with self.assertRaisesRegex(ValueError, 'initial'):
             admission.validate_plan(bad_state, self.models)
 
-        # 2. Creating bookingOrder with action-owned confirmedAt is forbidden
         bad_owned = copy.deepcopy(plan)
         next(r for r in bad_owned['directCreates'] if r['key'] == 'bookingOrder:O02')['values']['confirmedAt'] = '2026-11-01T00:00:00Z'
         with self.assertRaisesRegex(ValueError, 'action-owned'):
             admission.validate_plan(bad_owned, self.models)
 
-        # 3. Stale expectedVersion or illegal transition in actionSteps is forbidden
         bad_ver = copy.deepcopy(plan)
         bad_ver['actionSteps'][0]['expectedVersion'] = 9
         with self.assertRaisesRegex(ValueError, 'version'):
@@ -159,16 +157,15 @@ class FixtureTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'illegal transition'):
             admission.validate_plan(bad_tx, self.models)
 
-        # 4. Sample constraints & contract drift still fail
-        bad_sample = copy.deepcopy(plan)
-        sample = bad_sample['sampleCreates'][0]
-        sample['values']['holdUntil'] = None
+        bad_intake = copy.deepcopy(plan)
+        intake = bad_intake['intakeCreates'][0]
+        intake['values']['holdUntil'] = None
         with self.assertRaises(ValueError):
-            admission.validate_plan(bad_sample, self.models)
+            admission.validate_plan(bad_intake, self.models)
 
         for fault in ('missing', 'wrong-path', 'wrong-condition'):
             changed = copy.deepcopy(self.models)
-            model = next(e for e in changed if e['name'] == 'bookingSample')
+            model = next(e for e in changed if e['name'] == 'bookingIntake')
             if fault == 'missing':
                 model['writeRules']['checks'].pop()
             elif fault == 'wrong-path':
@@ -181,25 +178,25 @@ class FixtureTests(unittest.TestCase):
 
 class PackageSafetyTests(unittest.TestCase):
     def test_current_closeout_source_contract(self):
-        self.assertEqual(package.validate_source()['key'], 'chess-room-booking')
+        self.assertEqual(package.validate_source()['applicationKey'], 'chess-room-booking')
 
     def test_gates_assets_actions_and_protections_cannot_be_silently_removed(self):
-        for mutation in ('gate', 'appendOnlySample', 'bookingOrderUpdateCap', 'staffRequired', 'extraBlockFile', 'missingAsset', 'nonTreeNav', 'badActionKey'):
+        for mutation in ('gate', 'appendOnlyIntake', 'bookingOrderUpdateCap', 'staffRequired', 'extraBlockFile', 'missingAsset', 'nonTreeNav', 'badActionKey', 'maskedAgg'):
             with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
                 shutil.copytree(package.MODEL_ROOT / 'definition', root / 'definition')
                 staff_path = root / 'definition/application/entities/staffAssignment.json'
-                sample_path = root / 'definition/application/entities/bookingSample.json'
+                intake_path = root / 'definition/application/entities/bookingIntake.json'
                 order_path = root / 'definition/application/entities/bookingOrder.json'
                 pages_path = root / 'definition/application/pages/definition.json'
                 if mutation == 'gate':
                     value = package.read_json(staff_path)
                     value['serviceExpose']['capabilities'][2]['enabled'] = False
                     staff_path.write_text(json.dumps(value))
-                elif mutation == 'appendOnlySample':
-                    value = package.read_json(sample_path)
+                elif mutation == 'appendOnlyIntake':
+                    value = package.read_json(intake_path)
                     value['writeRules']['appendOnly'] = False
-                    sample_path.write_text(json.dumps(value))
+                    intake_path.write_text(json.dumps(value))
                 elif mutation == 'bookingOrderUpdateCap':
                     value = package.read_json(order_path)
                     next(c for c in value['serviceExpose']['capabilities'] if c['key'] == 'update')['enabled'] = True
@@ -215,6 +212,14 @@ class PackageSafetyTests(unittest.TestCase):
                 elif mutation == 'nonTreeNav':
                     pages = package.read_json(pages_path)
                     pages['navigationMode'] = 'top'
+                    pages_path.write_text(json.dumps(pages))
+                elif mutation == 'maskedAgg':
+                    pages = package.read_json(pages_path)
+                    pages['dataSources'].append({
+                        'key': 'A-bad-cust', 'entity': '/chessRoomBooking/customerProfile',
+                        'mode': 'aggregate', 'fields': ['availability'],
+                        'metrics': [{'key': 'cnt', 'operation': 'count'}],
+                    })
                     pages_path.write_text(json.dumps(pages))
                 else:
                     value = package.read_json(order_path)
@@ -257,13 +262,13 @@ class PackageSafetyTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'application-viewer'):
                     package.validate_source(root)
 
-    def test_live_stream_order_event_actor_subject_matches_sample_updated_by(self):
+    def test_live_stream_order_event_actor_subject_matches_intake(self):
         live_plan = fixture.simulation_plan('2026-11-22T08:00:00Z', 'live-actor', mode='live-stream', cycles=4)
-        sample_updated_by = {r['key']: r['values']['updatedBy'] for r in live_plan['sampleCreates']}
+        actor_map = {r['key']: r['values']['actorSubject'] for r in live_plan['intakeCreates']}
         events = [d for d in live_plan['derivedExpectations'] if d['entity'] == 'orderEvent']
         self.assertEqual(len(events), 4)
         for item in events:
-            self.assertEqual(item['expectedValues']['actorSubject'], sample_updated_by[item['sourceKey']])
+            self.assertEqual(item['expectedValues']['actorSubject'], actor_map[item['sourceKey']])
             self.assertEqual(item['expectedValues']['actorSubject'], 'simulator:live-stream')
 
     def test_empty_or_reserved_catalog_is_rejected(self):

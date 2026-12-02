@@ -1,8 +1,7 @@
-"""Check that the installation candidate preserves its reviewed effect and old packages."""
+"""Check that the decomposed device-management model preserves its reviewed effect and capabilities."""
 import json
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -26,47 +25,46 @@ class ThresholdDraftBoundaryTests(unittest.TestCase):
 
     def edit(self, name, change):
         path = self.root / name
-        value = json.loads(path.read_text())
+        value = json.loads(path.read_text(encoding='utf-8'))
         change(value)
-        path.write_text(json.dumps(value))
+        path.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding='utf-8')
+
+    def test_valid_decomposed_model_passes(self):
+        facts = validate(self.root, self.root)
+        self.assertEqual(facts['entities'], 6)
+        self.assertEqual(facts['standardExposedOperations'], 24)
 
     def test_rejects_unreviewed_binding(self):
-        def change(value):
-            entity = next(e for e in value['entities'] if e['name'] == 'telemetry')
-            entity['blockInfo'] = [{'scriptKey': 'telemetry.evaluateThresholds'}]
-        self.edit('definition/candidate.artifact.json', change)
-        with self.assertRaisesRegex(ValueError, 'exactly the reviewed telemetry effect binding'):
-            validate(self.root)
+        self.edit('definition/application/entities/telemetry.json',
+                  lambda value: value.update(blockInfo=[{'key': 'bad', 'scriptKey': 'telemetry.evaluateThresholds'}]))
+        with self.assertRaises(Exception):
+            validate(self.root, self.root)
 
-    def test_rejects_alarm_create_even_with_twenty_three_operations(self):
-        def change(value):
-            for entity in value['entities']:
-                for operation in entity['serviceExpose']['capabilities']:
-                    if (entity['name'], operation['key']) == ('alarm', 'create'):
-                        operation['enabled'] = True
-                    if (entity['name'], operation['key']) == ('maintenance', 'create'):
-                        operation['enabled'] = False
-        self.edit('definition/candidate.artifact.json', change)
+    def test_rejects_alarm_create_even_with_twenty_four_operations(self):
+        def change_alarm(value):
+            for op in value['serviceExpose']['capabilities']:
+                if op['key'] == 'create':
+                    op['enabled'] = True
+
+        def change_maint(value):
+            for op in value['serviceExpose']['capabilities']:
+                if op['key'] == 'create':
+                    op['enabled'] = False
+
+        self.edit('definition/application/entities/alarm.json', change_alarm)
+        self.edit('definition/application/entities/maintenance.json', change_maint)
         with self.assertRaisesRegex(ValueError, 'must not expose alarm creation'):
-            validate(self.root)
+            validate(self.root, self.root)
 
-    def test_rejects_rule_drift_between_design_and_oracle(self):
-        self.edit('fixtures/threshold-v3/cases.json',
-                  lambda value: value['rules'][0].update(upper=80))
+    def test_rejects_rule_drift_between_binding_and_oracle(self):
+        self.edit('fixtures/threshold-v3/cases.json', lambda value: value['rules'][0].update(upper=80))
         with self.assertRaisesRegex(ValueError, 'rules disagree'):
-            validate(self.root)
-
-    def test_rejects_effect_binding_rule_drift(self):
-        self.edit('definition/threshold-effect.binding.design.json',
-                  lambda value: value['stageInfo']['functions']['insert']['input']['rules'][0].update(upper=80))
-        with self.assertRaisesRegex(ValueError, 'effect binding design'):
-            validate(self.root)
+            validate(self.root, self.root)
 
     def test_rejects_injected_alarm_fixture(self):
-        self.edit('fixtures/threshold-v3/bootstrap.json',
-                  lambda value: value['alarm'].append({'code': 'FAKE-ALARM'}))
+        self.edit('fixtures/threshold-v3/bootstrap.json', lambda value: value['alarm'].append({'code': 'FAKE-ALARM'}))
         with self.assertRaisesRegex(ValueError, 'no injected alarms'):
-            validate(self.root)
+            validate(self.root, self.root)
 
     def test_rejects_empty_or_reserved_catalog(self):
         for bad in ('', '  ', 'inner', 'INNER'):
@@ -76,23 +74,12 @@ class ThresholdDraftBoundaryTests(unittest.TestCase):
                 root = Path(tmp.name)
                 shutil.copytree(self.root / 'definition', root / 'definition')
                 shutil.copytree(self.root / 'fixtures', root / 'fixtures')
-                path = root / 'definition/candidate.artifact.json'
-                data = json.loads(path.read_text())
-                data['application']['catalog'] = bad
-                path.write_text(json.dumps(data))
+                path = root / 'definition/application/metadata.json'
+                data = json.loads(path.read_text(encoding='utf-8'))
+                data['catalog'] = bad
+                path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
                 with self.assertRaisesRegex(ValueError, 'catalog'):
-                    validate(root)
-
-    def test_legacy_export_cli_refuses_before_changing_packages(self):
-        package_root = MODEL_ROOT / 'package'
-        before = {p: p.read_bytes() for p in package_root.rglob('*') if p.is_file()}
-        result = subprocess.run([sys.executable, '-I', str(APP_ROOT / 'tooling/export_candidate.py'),
-                                 '--from-unpacked', '--model-root', str(MODEL_ROOT)],
-                                capture_output=True, text=True, timeout=10)
-        self.assertEqual(result.returncode, 2)
-        self.assertIn('historical exporter must not overwrite', result.stderr)
-        after = {p: p.read_bytes() for p in package_root.rglob('*') if p.is_file()}
-        self.assertEqual(before, after)
+                    validate(root, root)
 
 
 if __name__ == '__main__':

@@ -715,7 +715,11 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
 
     def test_vmi_app_spec_and_reuse_existing_inspect(self):
         self.assertIn("vmi", bsa.APP_SPECS)
-        self.assertEqual(bsa.parse_apps("device-management,chess-room-booking,vmi"), ["device-management", "chess-room-booking", "vmi"])
+        self.assertIn("member-loyalty", bsa.APP_SPECS)
+        self.assertEqual(
+            bsa.parse_apps("device-management,chess-room-booking,vmi,member-loyalty"),
+            ["device-management", "chess-room-booking", "vmi", "member-loyalty"],
+        )
 
         sim_tool_dir = APPLICATIONS_ROOT / "vmi/tooling"
         if str(sim_tool_dir) not in sys.path:
@@ -734,9 +738,10 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
                 "state_dir": Path("/tmp/bsa-dry-run"),
             })(),
             bsa.resolve_platform_root(),
-            ["vmi"],
+            ["vmi", "member-loyalty"],
         )
-        self.assertEqual(len(plan["apps"]["vmi"]["serviceProfiles"]), 6)
+        self.assertEqual(len(plan["apps"]["vmi"]["serviceProfiles"]), 4)
+        self.assertEqual(plan["apps"]["member-loyalty"]["uuid"], "b411754ba4b45c26bf09d85f4351e43f")
 
         with tempfile.TemporaryDirectory(prefix="bsa-vmi-") as tmp:
             state_dir = bsa.ensure_private_dir(Path(tmp) / "state")
@@ -773,9 +778,9 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
             self.assertIn("--service-map", seen_cmds[0])
             self.assertEqual(res["vmi"]["status"], "reused_non_empty_readonly_inspected")
             self.assertEqual(res["vmi"]["inspect"]["totalRecords"], 18)
-            self.assertEqual(len(res["vmi"]["serviceUrls"]), 6)
+            self.assertEqual(len(res["vmi"]["serviceUrls"]), 4)
 
-    def test_vmi_provisions_six_disjoint_domain_services_and_portal_subscriptions(self):
+    def test_vmi_provisions_four_disjoint_domain_services_and_portal_subscriptions(self):
         sim_tool_dir = APPLICATIONS_ROOT / "vmi/tooling"
         if str(sim_tool_dir) not in sys.path:
             sys.path.insert(0, str(sim_tool_dir))
@@ -934,7 +939,7 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
                 self.assertEqual(mock_state["panel_hub_subscription_calls"], 0)
                 self.assertEqual(len(mock_state["converge_bodies"]), 1)
                 items = mock_state["converge_bodies"][0]["items"]
-                self.assertEqual(len(items), 6)
+                self.assertEqual(len(items), 4)
                 self.assertTrue(all(str(it["service"].get("description") or "").strip() for it in items))
                 all_bound_cap_ids = [cid for it in items for cid in it["capabilityIDs"]]
                 self.assertEqual(len(all_bound_cap_ids), len(set(all_bound_cap_ids)))
@@ -942,10 +947,10 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
 
                 vmi_info = provisioned["vmi"]
                 self.assertEqual(vmi_info["mode"], "domain-services")
-                self.assertEqual(len(vmi_info["services"]), 6)
-                self.assertEqual(len(mock_state["subscribed_service_ids"]), 6)
-                self.assertEqual(len(mock_state["published_ids"]), 6)
-                self.assertEqual(len(mock_state["endpoint_role_puts"]), 6)
+                self.assertEqual(len(vmi_info["services"]), 4)
+                self.assertEqual(len(mock_state["subscribed_service_ids"]), 4)
+                self.assertEqual(len(mock_state["published_ids"]), 4)
+                self.assertEqual(len(mock_state["endpoint_role_puts"]), 4)
                 for svc_key, info in vmi_info["services"].items():
                     key_path = Path(info["apiKeyFile"])
                     self.assertEqual(key_path.name, f"vmi.{svc_key}.api-key")
@@ -1127,7 +1132,7 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
             plan = json.loads(buf.getvalue())
             self.assertEqual(
                 list(plan["apps"].keys()),
-                ["device-management", "chess-room-booking", "vmi"],
+                ["device-management", "chess-room-booking", "vmi", "member-loyalty"],
             )
             self.assertEqual(plan["importsOriginalDefinitions"], expect_defs)
 

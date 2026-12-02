@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import subprocess
@@ -18,7 +19,19 @@ if str(APPLICATIONS_ROOT) not in sys.path:
 
 from platform_paths import resolve_app_model_root, resolve_platform_root
 
-ALL_APPS = ('device-management', 'chess-room-booking')
+ALL_APPS = ('device-management', 'chess-room-booking', 'vmi', 'member-loyalty')
+
+
+def _load_module(alias: str, path: Path):
+    parent = str(path.parent)
+    if parent not in sys.path:
+        sys.path.insert(0, parent)
+    spec = importlib.util.spec_from_file_location(alias, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f'failed to load module from {path}')
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def verify_package_bundle(model_root: Path) -> dict:
@@ -80,12 +93,9 @@ def _preflight_device_management(model_root: Path) -> dict:
 
 
 def _preflight_chess_room_booking(model_root: Path) -> dict:
-    tooling_dir = APPLICATIONS_ROOT / 'chess-room-booking/tooling'
-    if str(tooling_dir) not in sys.path:
-        sys.path.insert(0, str(tooling_dir))
-    import admission_contract as crb_admission
-    import fixture_tool as crb_fixture
-    import package_tool as crb_package
+    crb_admission = _load_module('crb_admission_contract', APPLICATIONS_ROOT / 'chess-room-booking/tooling/admission_contract.py')
+    crb_fixture = _load_module('crb_fixture_tool', APPLICATIONS_ROOT / 'chess-room-booking/tooling/fixture_tool.py')
+    crb_package = _load_module('crb_package_tool', APPLICATIONS_ROOT / 'chess-room-booking/tooling/package_tool.py')
 
     bundle = verify_package_bundle(model_root)
     profile = crb_package.validate_source(model_root)
@@ -100,9 +110,44 @@ def _preflight_chess_room_booking(model_root: Path) -> dict:
     return {
         'app': 'chess-room-booking',
         'bundle': bundle,
-        'profileRevision': profile['modelRevision'],
+        'profileRevision': profile.get('modelRevision') or crb_package.read_json(model_root / 'definition/application/pages/definition.json')['modelRevision'],
         'baselineRecords': baseline_result['totalRecords'],
         'planCheck': plan_check,
+        'status': 'offline-preflight-passed',
+    }
+
+
+def _preflight_vmi(model_root: Path) -> dict:
+    vmi_pkg = _load_module('vmi_package_tool', APPLICATIONS_ROOT / 'vmi/tooling/package_tool.py')
+    vmi_sim = _load_module('vmi_simulation_tool', APPLICATIONS_ROOT / 'vmi/tooling/simulation_tool.py')
+    bundle = verify_package_bundle(model_root)
+    profile = vmi_pkg.validate_source(model_root)
+    vmi_sim.validate_domain_services(model_root)
+    replay_plan = vmi_sim.simulation_plan('2026-11-01T00:00:00Z', 'dryrun-replay', mode='replay')
+    return {
+        'app': 'vmi',
+        'bundle': bundle,
+        'profileRevision': profile['modelRevision'],
+        'domainServices': len(replay_plan['domainServices']),
+        'creates': len(replay_plan['creates']),
+        'actions': len(replay_plan['actions']),
+        'status': 'offline-preflight-passed',
+    }
+
+
+def _preflight_member_loyalty(model_root: Path) -> dict:
+    ml_pkg = _load_module('ml_package_tool', APPLICATIONS_ROOT / 'member-loyalty/tooling/package_tool.py')
+    ml_sim = _load_module('ml_simulation_tool', APPLICATIONS_ROOT / 'member-loyalty/tooling/simulation_tool.py')
+    bundle = verify_package_bundle(model_root)
+    profile = ml_pkg.validate_source(model_root)
+    ml_sim.validate_service_entities(model_root)
+    replay_plan = ml_sim.simulation_plan('2026-11-01T00:00:00Z', 'dryrun-replay', mode='replay', vmi_store_codes='VMI-ST-01')
+    return {
+        'app': 'member-loyalty',
+        'bundle': bundle,
+        'profileRevision': profile['modelRevision'],
+        'creates': len(replay_plan['creates']),
+        'actions': len(replay_plan['actions']),
         'status': 'offline-preflight-passed',
     }
 
@@ -115,6 +160,10 @@ def run_dry_run(platform_root: Path, apps: list[str]) -> dict:
             results[app] = _preflight_device_management(model_root)
         elif app == 'chess-room-booking':
             results[app] = _preflight_chess_room_booking(model_root)
+        elif app == 'vmi':
+            results[app] = _preflight_vmi(model_root)
+        elif app == 'member-loyalty':
+            results[app] = _preflight_member_loyalty(model_root)
         else:
             raise ValueError(f'unsupported app: {app}')
     return {
@@ -204,6 +253,62 @@ def run_live(args: argparse.Namespace, platform_root: Path, apps: list[str]) -> 
             'passed': passed,
         }
 
+    if 'vmi' in apps:
+        if not (args.vmi_state_dir and args.vmi_service_map and args.vmi_action_token_file):
+            raise ValueError(
+                '--vmi-state-dir, --vmi-service-map, and --vmi-action-token-file are required '
+                'for live vmi verification'
+            )
+        vmi_sim = APPLICATIONS_ROOT / 'vmi/tooling/simulation_tool.py'
+        common_flags = [
+            '--mode', args.vmi_mode,
+            '--service-map', str(args.vmi_service_map),
+            '--action-url', args.vmi_action_url,
+            '--state-dir', str(args.vmi_state_dir),
+            '--action-token-file', str(args.vmi_action_token_file),
+        ]
+        if args.ca_file:
+            common_flags.extend(['--ca-file', str(args.ca_file)])
+        if args.trust_leaf:
+            common_flags.append('--trust-leaf')
+        plan_file = Path(args.vmi_state_dir) / 'plan.json'
+        Path(args.vmi_state_dir).mkdir(parents=True, exist_ok=True)
+        plan_res = _run_subprocess([sys.executable, '-I', str(vmi_sim), '--mode', args.vmi_mode, '--output', str(plan_file), 'plan'], MAGIC_TEST_ROOT)
+        run_res = _run_subprocess([sys.executable, '-I', str(vmi_sim), '--plan', str(plan_file), *common_flags, 'run'], MAGIC_TEST_ROOT) if plan_res['returncode'] == 0 else plan_res
+        verify_res = _run_subprocess([sys.executable, '-I', str(vmi_sim), '--plan', str(plan_file), '--wait-seconds', '60', *common_flags, 'verify'], MAGIC_TEST_ROOT) if run_res['returncode'] == 0 else None
+        passed = plan_res['returncode'] == 0 and run_res['returncode'] == 0 and (verify_res is None or verify_res['returncode'] == 0)
+        overall_passed = overall_passed and passed
+        live_results['vmi'] = {'run': run_res, 'verify': verify_res, 'passed': passed}
+
+    if 'member-loyalty' in apps:
+        if not (args.ml_state_dir and args.ml_api_key_file and args.ml_action_token_file):
+            raise ValueError(
+                '--ml-state-dir, --ml-api-key-file, and --ml-action-token-file are required '
+                'for live member-loyalty verification'
+            )
+        ml_sim = APPLICATIONS_ROOT / 'member-loyalty/tooling/simulation_tool.py'
+        common_flags = [
+            '--mode', args.ml_mode,
+            '--service-url', args.ml_gateway_url,
+            '--action-url', args.ml_action_url,
+            '--state-dir', str(args.ml_state_dir),
+            '--api-key-file', str(args.ml_api_key_file),
+            '--action-token-file', str(args.ml_action_token_file),
+        ]
+        if args.ca_file:
+            common_flags.extend(['--ca-file', str(args.ca_file)])
+        if args.trust_leaf:
+            common_flags.append('--trust-leaf')
+        plan_file = Path(args.ml_state_dir) / 'plan.json'
+        Path(args.ml_state_dir).mkdir(parents=True, exist_ok=True)
+        plan_cmd = [sys.executable, '-I', str(ml_sim), '--mode', args.ml_mode, '--output', str(plan_file), 'plan']
+        plan_res = _run_subprocess(plan_cmd, MAGIC_TEST_ROOT)
+        run_res = _run_subprocess([sys.executable, '-I', str(ml_sim), '--plan', str(plan_file), *common_flags, 'run'], MAGIC_TEST_ROOT) if plan_res['returncode'] == 0 else plan_res
+        verify_res = _run_subprocess([sys.executable, '-I', str(ml_sim), '--plan', str(plan_file), '--wait-seconds', '60', *common_flags, 'verify'], MAGIC_TEST_ROOT) if run_res['returncode'] == 0 else None
+        passed = plan_res['returncode'] == 0 and run_res['returncode'] == 0 and (verify_res is None or verify_res['returncode'] == 0)
+        overall_passed = overall_passed and passed
+        live_results['member-loyalty'] = {'run': run_res, 'verify': verify_res, 'passed': passed}
+
     return {
         'schemaVersion': 'magic.dual-apps-e2e/v1',
         'mode': 'live',
@@ -235,7 +340,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--platform-root', type=Path, help='path to magicPlatform checkout')
     parser.add_argument('--output-dir', type=Path, help='directory for E2E summary report (never overwrites existing summary)')
-    parser.add_argument('--apps', default=','.join(ALL_APPS), help='comma-separated list from device-management,chess-room-booking')
+    parser.add_argument('--apps', default=','.join(ALL_APPS), help='comma-separated list from device-management,chess-room-booking,vmi,member-loyalty')
     parser.add_argument('--dry-run', action='store_true', help='run offline model/package/fixture preflight without live calls')
     parser.add_argument('--cycles', type=int, default=4, help='simulation cycles for live-stream runs')
     parser.add_argument('--dm-config', type=Path, help='device-management simulator config.json for live run')
@@ -249,6 +354,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--crb-anchor-utc', default=None)
     parser.add_argument('--crb-run-id', default=None)
     parser.add_argument('--crb-wait-seconds', type=int, default=60)
+    parser.add_argument('--vmi-mode', choices=('seed', 'replay', 'live-stream'), default='replay')
+    parser.add_argument('--vmi-service-map', type=Path, help='VMI 4-domain service-map JSON')
+    parser.add_argument('--vmi-action-url', default='https://panel.local.vpc/api/v1/apps/entity/action/execute/')
+    parser.add_argument('--vmi-state-dir', type=Path, help='VMI simulator state directory')
+    parser.add_argument('--vmi-action-token-file', type=Path, help='VMI Apps Bearer token file (0600)')
+    parser.add_argument('--ml-mode', choices=('seed', 'replay', 'live-stream'), default='replay')
+    parser.add_argument('--ml-gateway-url', default='https://panel.local.vpc/api/v1/gateway/services/member_loyalty_service')
+    parser.add_argument('--ml-action-url', default='https://panel.local.vpc/api/v1/apps/entity/action/execute/')
+    parser.add_argument('--ml-state-dir', type=Path, help='member-loyalty simulator state directory')
+    parser.add_argument('--ml-api-key-file', type=Path, help='member-loyalty Gateway API key file (0600)')
+    parser.add_argument('--ml-action-token-file', type=Path, help='member-loyalty Apps Bearer token file (0600)')
     parser.add_argument('--ca-file', type=Path, help='TLS CA / leaf certificate file')
     parser.add_argument('--trust-leaf', action='store_true')
     args = parser.parse_args(argv)

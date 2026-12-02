@@ -15,9 +15,10 @@ def stored_row(value):
 
 
 class Runner:
-    def __init__(self, config, plan, journal, gateway, progress=None):
+    def __init__(self, config, plan, journal, gateway, progress=None, action_client=None):
         self.config, self.plan, self.journal, self.gateway = config, plan, journal, gateway
         self.progress = progress or (lambda *_: None)
+        self.action_client = action_client
         self.inventory = None
 
     def preflight(self):
@@ -45,7 +46,13 @@ class Runner:
                 value_id = payload['id']
             else:
                 require(entity != 'telemetry', 'unknown telemetry create without returned ID; stop for owner reconciliation (no uniqueness proof)')
-                matches = [row for row in self.gateway.scan(entity) if row.get('code') == payload['fields']['code']]
+                if 'code' in payload['fields']:
+                    matches = [row for row in self.gateway.scan(entity) if row.get('code') == payload['fields']['code']]
+                else:
+                    matches = [row for row in self.gateway.scan(entity)
+                               if identity(row.get('device', {}).get('id')) == payload['fields']['device']['id']
+                               and instant(row.get('performedAt')) == instant(payload['fields']['performedAt'])
+                               and row.get('summary') == payload['fields'].get('summary')]
                 require(len(matches) == 1, 'unknown create is absent/ambiguous; never automatically resend it')
                 value_id = identity(matches[0]['id'])
         row = self.gateway.get(entity, value_id)
@@ -86,6 +93,10 @@ class Runner:
             for row in self.inventory[entity]:
                 if 'code' in fields:
                     collision = row.get('code') == fields['code']
+                elif entity == 'maintenance':
+                    collision = (identity(row.get('device', {}).get('id')) == fields['device']['id']
+                                 and instant(row.get('performedAt')) == instant(fields['performedAt'])
+                                 and row.get('summary') == fields.get('summary'))
                 else:
                     collision = (identity(row.get('device', {}).get('id')) == fields['device']['id']
                                  and instant(row.get('sampledAt')) == instant(fields['sampledAt']))
@@ -95,6 +106,10 @@ class Runner:
         self.journal.prepare(op, payload)
         try:
             response = self.gateway.call(entity, kind, fields=fields, value_id=value_id)
+            receipt = response.get('receipt')
+            if isinstance(receipt, dict) and isinstance(receipt.get('identity'), dict) and self.journal.meta('executionIdentity') is None:
+                with self.journal.db:
+                    self.journal.set_meta('executionIdentity', receipt['identity'])
             row = response.get('value')
             require(isinstance(row, dict), 'write returned no value')
             value_id = identity(row.get('id'))
@@ -189,6 +204,80 @@ class Runner:
                 'derived alarm counts disagree with replay oracle')
         return {'status': 'pass', 'idempotentRetry': 'passed', 'conflictRejection': 'passed',
                 'derivedAlarms': derived, 'verification': verification}
+
+    def execute_actions(self):
+        """Exercise device lifecycle and alarm actions via Apps EntityAction when configured."""
+        if self.action_client is None:
+            return {'status': 'skipped', 'reason': 'no actionClient configured'}
+        scope = self.journal.meta('executionIdentity')
+        require(isinstance(scope, dict) and scope.get('deploymentId'), 'missing executionIdentity from Gateway create receipts')
+        executed = self.journal.meta('executedActions', {})
+        mapping = self.journal.mapping()
+
+        def _op_id(key):
+            return digest({'runId': self.config['run']['runId'], 'actionKey': key}).removeprefix('sha256:')[:32]
+
+        def _run_action(step_key, entity, action, record_id, fields=None):
+            if step_key in executed:
+                return executed[step_key]
+            current = self.gateway.get(entity, record_id)
+            ver = int(identity(current['version']))
+            res = self.action_client.execute(scope, entity, action, record_id, ver, _op_id(step_key), fields=fields)
+            executed[step_key] = {'entity': entity, 'action': action, 'id': identity(record_id), 'version': ver + 1}
+            with self.journal.db:
+                self.journal.set_meta('executedActions', executed)
+            return res
+
+        # 1. Activate DEV-001..DEV-008 if live-stream-v1, or DTA-DEVICE-001 if replay-v3
+        scenario = self.config['run']['scenario']
+        if scenario == 'live-stream-v1':
+            for n in range(1, 9):
+                dev_id = mapping.get(f'device:DEV-{n:03}')
+                if dev_id:
+                    row = self.gateway.get('device', dev_id)
+                    if row.get('lifecycleStatus') == 'standby':
+                        _run_action(f'activate:DEV-{n:03}', 'device', 'activate', dev_id)
+            if mapping.get('device:DEV-009'):
+                d9 = self.gateway.get('device', mapping['device:DEV-009'])
+                if d9.get('lifecycleStatus') == 'standby':
+                    _run_action('enter-maintenance:DEV-009', 'device', 'enter-maintenance', mapping['device:DEV-009'],
+                                {'actionReason': '定期轴承点检与动平衡校验'})
+            if mapping.get('device:DEV-012'):
+                d12 = self.gateway.get('device', mapping['device:DEV-012'])
+                if d12.get('lifecycleStatus') != 'retired':
+                    _run_action('retire:DEV-012', 'device', 'retire', mapping['device:DEV-012'],
+                                {'actionReason': '设备达到报废年限退出运行'})
+                # Negative probe: retired device cannot accept telemetry or maintenance
+                for probe_entity, probe_fields in (
+                    ('telemetry', {'device': {'id': identity(mapping['device:DEV-012'])},
+                                   'sampledAt': utc(datetime.now(timezone.utc)), 'temperature': 30.0}),
+                    ('maintenance', {'device': {'id': identity(mapping['device:DEV-012'])},
+                                     'kind': 'inspection', 'performedAt': utc(datetime.now(timezone.utc)),
+                                     'technician': '张明远', 'summary': '报废设备禁止派单探针'}),
+                ):
+                    rejected = False
+                    try:
+                        self.gateway.call(probe_entity, 'create', fields=probe_fields)
+                    except RemoteFailure:
+                        rejected = True
+                    require(rejected, f'retired device unexpectedly accepted {probe_entity} create')
+        elif scenario == 'replay-v3' and mapping.get('device:DTA-DEVICE-001'):
+            d1 = self.gateway.get('device', mapping['device:DTA-DEVICE-001'])
+            if d1.get('lifecycleStatus') == 'standby':
+                _run_action('activate:DTA-DEVICE-001', 'device', 'activate', mapping['device:DTA-DEVICE-001'])
+
+        # 2. Acknowledge and resolve at least one owned open alarm
+        owned_device_ids = {v for k, v in mapping.items() if k.startswith('device:')}
+        alarms = [r for r in self.gateway.scan('alarm') if identity(r.get('device', {}).get('id')) in owned_device_ids]
+        if alarms:
+            first_alarm = alarms[0]
+            aid = identity(first_alarm['id'])
+            if first_alarm.get('status') == 'open':
+                _run_action(f'ack:{aid}', 'alarm', 'acknowledge', aid)
+            refreshed = self.gateway.get('alarm', aid)
+            if refreshed.get('status') == 'acknowledged':
+                _run_action(f'resolve:{aid}', 'alarm', 'resolve', aid, {'resolution': '已完成现场参数排查与阈值复归'})
+        return {'status': 'passed', 'executedCount': len(executed)}
 
     def update(self, entity, logical, fields, expected):
         allowed = {

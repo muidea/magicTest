@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bootstrap, import definitions, provision, seed, and verify simulated apps (device-management, chess-room-booking, vmi) against a live magicPlatform."""
+"""Bootstrap, import definitions, provision, seed, and verify simulated apps (device-management, chess-room-booking, vmi, member-loyalty) against a live magicPlatform."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -68,57 +68,49 @@ APP_SPECS: dict[str, dict[str, Any]] = {
         "instanceKey": "vmi",
         "instanceName": "VMI 供应商管理库存模拟实例",
         "serviceKeys": (
-            "vmi_partner_service",
             "vmi_catalog_service",
             "vmi_warehouse_service",
             "vmi_inventory_service",
-            "vmi_order_service",
-            "vmi_loyalty_service",
+            "vmi_replenishment_service",
         ),
         "serviceProfiles": (
             {
-                "key": "vmi_partner_service",
-                "domain": "partner",
-                "showName": "VMI 合作方与会员服务",
-                "description": "管理 VMI 分销合作方层级关系与终端会员档案",
-                "entities": ("partner", "member"),
-            },
-            {
                 "key": "vmi_catalog_service",
                 "domain": "catalog",
-                "showName": "VMI 商品目录与规格服务",
-                "description": "维护 VMI 标准商品目录、保质效期及 SKU 规格价格",
-                "entities": ("product", "productInfo"),
+                "showName": "VMI 供应商与商品目录服务",
+                "description": "维护多级供应商体系、标准商品目录、保质效期及 SKU 规格价格",
+                "entities": ("supplier", "product", "productSpec"),
             },
             {
                 "key": "vmi_warehouse_service",
                 "domain": "warehouse",
                 "showName": "VMI 仓储与货架库位服务",
-                "description": "维护区域中心仓库及货架库位容量配置",
+                "description": "维护区域中心仓库及温区货架库位容量配置",
                 "entities": ("warehouse", "shelf"),
             },
             {
                 "key": "vmi_inventory_service",
                 "domain": "inventory",
-                "showName": "VMI 门店商品与出入库告警服务",
-                "description": "管理门店在库商品、出入库单据流水及自动库存告警",
-                "entities": ("store", "goods", "stockin", "stockout", "goodsInfo", "inventoryAlert"),
+                "showName": "VMI 门店库存与出入库告警服务",
+                "description": "管理补货门店、在库 SKU 水位、出入库流水及自动派生库存告警",
+                "entities": ("store", "storeInventory", "stockMovement", "inventoryAlert"),
             },
             {
-                "key": "vmi_order_service",
-                "domain": "order",
-                "showName": "VMI 销售订单与履约服务",
-                "description": "处理门店销售订单、履约流转与订单商品明细",
-                "entities": ("order", "goodsItem"),
-            },
-            {
-                "key": "vmi_loyalty_service",
-                "domain": "loyalty",
-                "showName": "VMI 激励策略与积分报表服务",
-                "description": "维护积分返利策略、会员积分流水、奖励发放与月度结算单",
-                "entities": ("rewardPolicy", "credit", "creditReward", "creditReport"),
+                "key": "vmi_replenishment_service",
+                "domain": "replenishment",
+                "showName": "VMI 调拨通知与补货订单服务",
+                "description": "处理调拨通知单（自动编号/累计器/待办）、补货订单审批履约及订单明细",
+                "entities": ("consignmentNote", "replenishmentOrder", "replenishmentLine"),
             },
         ),
+        "storageRequired": True,
+    },
+    "member-loyalty": {
+        "uuid": "b411754ba4b45c26bf09d85f4351e43f",
+        "instanceKey": "member-loyalty",
+        "instanceName": "渠道会员积分中心模拟实例",
+        "serviceKeys": ("member_loyalty_service",),
+        "serviceDescription": "渠道分销树、会员自动编号脱敏、消费回传奖励派生与月度积分结算服务",
         "storageRequired": True,
     },
 }
@@ -1026,7 +1018,7 @@ def _ensure_endpoint_role_binding(
         templates,
         subject_type="endpoint",
         deployment_id=deployment_id,
-        preferred_keys=("collector", "channel-ingestor", "vmi-ingestor"),
+        preferred_keys=("collector", "channel-ingestor", "vmi-ingestor", "loyalty-ingestor"),
     )
     if ep_tpl is None:
         raise BootstrapError(f"no enabled CAS endpoint role template found for deployment {deployment_id}")
@@ -1056,7 +1048,7 @@ def _ensure_endpoint_role_binding(
             templates,
             subject_type="account",
             deployment_id=deployment_id,
-            preferred_keys=("operator", "master-data", "platform-ops", "store-manager", "vmi-manager"),
+            preferred_keys=("operator", "master-data", "platform-ops", "store-manager", "supply-manager", "loyalty-manager"),
             required_role_keys=("application-data-write",),
         )
         if acc_tpl is None:
@@ -1679,6 +1671,12 @@ def run_seed_and_verify(
                     "--service-url", dm_svc_url,
                     *_sim_tls_args_for_dm(base_url, ca_file, trust_leaf),
                 ]
+                dm_tok_file = secrets_dir / "dm-operator.token"
+                if dm_tok_file.exists():
+                    init_cmd.extend([
+                        "--action-url", f"{base_url}/api/v1/apps/entity/action/execute/",
+                        "--action-token-file", str(dm_tok_file),
+                    ])
                 _run_subprocess(init_cmd, env)
             _run_subprocess([sys.executable, "-B", str(dm_tool), "seed", "--config", str(dm_cfg)], env)
             _run_subprocess([sys.executable, "-B", str(dm_tool), "backfill", "--config", str(dm_cfg)], env)
@@ -1867,6 +1865,98 @@ def run_seed_and_verify(
                 "serviceUrls": {k: v["serviceUrl"] for k, v in service_map_entries.items()},
             }
 
+    if "member-loyalty" in apps:
+        sim_tool = APPLICATIONS_ROOT / "member-loyalty/tooling/simulation_tool.py"
+        app_state_dir = ensure_private_dir(state_dir / "runs/member-loyalty")
+        plan_path = state_dir / "runs/ml-plan.json"
+        key_file = Path(services_info["member-loyalty"]["apiKeyFile"]) if "member-loyalty" in services_info else (secrets_dir / "member-loyalty.api-key")
+        tok_file = secrets_dir / "ml-operator.token"
+        svc_key = services_info.get("member-loyalty", {}).get("serviceKey", "member_loyalty_service")
+        svc_url = f"{base_url}/api/v1/gateway/services/{svc_key}"
+        act_url = f"{base_url}/api/v1/apps/entity/action/execute/"
+        tls_args = _sim_tls_args_for_crb(ca_file, trust_leaf)
+
+        vmi_store_codes: list[str] = []
+        vmi_plan_file = state_dir / "runs/vmi-plan.json"
+        if vmi_plan_file.is_file():
+            try:
+                vmi_plan = json.loads(vmi_plan_file.read_text(encoding="utf-8"))
+                vmi_store_codes = [
+                    str(step["values"]["code"])
+                    for step in (vmi_plan.get("creates") or [])
+                    if step.get("entity") == "store" and step.get("values", {}).get("code")
+                ]
+            except (OSError, json.JSONDecodeError, KeyError):
+                vmi_store_codes = []
+
+        skipped_ml_reuse = False
+        if reuse_existing and action in ("seed-data", "all"):
+            inspect_raw = _run_subprocess([
+                sys.executable, "-B", str(sim_tool),
+                "--service-url", svc_url,
+                "--api-key-file", str(key_file),
+                *tls_args,
+                "inspect",
+            ], env)
+            inspect_doc = json.loads(inspect_raw)
+            if inspect_doc.get("empty") is False:
+                results["member-loyalty"] = {
+                    "status": "reused_non_empty_readonly_inspected",
+                    "seedSkippedReason": "remote member-loyalty instance already contains business records; preserved without writes",
+                    "inspect": inspect_doc,
+                    "stateDir": str(app_state_dir),
+                    "serviceUrl": svc_url,
+                }
+                skipped_ml_reuse = True
+
+        if not skipped_ml_reuse:
+            if action in ("seed-data", "all"):
+                if not plan_path.exists():
+                    plan_cmd = [
+                        sys.executable, "-B", str(sim_tool),
+                        "--mode", "seed",
+                        "--output", str(plan_path),
+                        "plan",
+                    ]
+                    if anchor_utc:
+                        plan_cmd[3:3] = ["--anchor-utc", anchor_utc]
+                    if vmi_store_codes:
+                        plan_cmd[3:3] = ["--vmi-store-codes", ",".join(vmi_store_codes)]
+                    _run_subprocess(plan_cmd, env)
+                _run_subprocess([
+                    sys.executable, "-B", str(sim_tool),
+                    "--mode", "seed",
+                    "--plan", str(plan_path),
+                    "--service-url", svc_url,
+                    "--action-url", act_url,
+                    "--state-dir", str(app_state_dir),
+                    "--api-key-file", str(key_file),
+                    "--action-token-file", str(tok_file),
+                    *tls_args,
+                    "run",
+                ], env)
+
+            if action in ("verify", "all"):
+                if not plan_path.exists():
+                    raise BootstrapError(f"missing member-loyalty plan for verify: {plan_path}")
+                _run_subprocess([
+                    sys.executable, "-B", str(sim_tool),
+                    "--mode", "seed",
+                    "--plan", str(plan_path),
+                    "--service-url", svc_url,
+                    "--state-dir", str(app_state_dir),
+                    "--api-key-file", str(key_file),
+                    "--wait-seconds", "60",
+                    *tls_args,
+                    "verify",
+                ], env)
+            results["member-loyalty"] = {
+                "stateDir": str(app_state_dir),
+                "planFile": str(plan_path),
+                "serviceUrl": svc_url,
+                "vmiStoreCodes": vmi_store_codes,
+            }
+
     return results
 
 
@@ -1959,7 +2049,7 @@ def main(argv: list[str] | None = None) -> int:
     common.add_argument("--trust-leaf", action="store_true", help="Trust --ca-file as a self-signed leaf certificate")
     common.add_argument("--target-address", default=os.environ.get("MAGICTEST_TARGET_ADDRESS") or None, help="Optional target IP/host override while preserving Host and TLS SNI")
     common.add_argument("--reuse-existing", action="store_true", help="Explicitly allow reusing already-ready definitions and installations")
-    common.add_argument("--apps", default="device-management,chess-room-booking,vmi", help="Comma-separated simulated app keys")
+    common.add_argument("--apps", default="device-management,chess-room-booking,vmi,member-loyalty", help="Comma-separated simulated app keys")
     common.add_argument("--cycles", type=int, default=2, help="device-management live-stream cycles (default: 2)")
     common.add_argument("--anchor-utc", default=None, help="Optional UTC anchor ISO timestamp for chess-room-booking")
     common.add_argument("--timeout", type=int, default=30, help="Per-HTTP request timeout in seconds")
@@ -2056,6 +2146,37 @@ def main(argv: list[str] | None = None) -> int:
                 password_source=password_source,
                 on_password_created=on_password_created,
             )
+        if "device-management" in apps:
+            dm_inst = _resolve_ready_installations(session, ["device-management"], installations_info)["device-management"]
+            dm_account = "dm-sim-operator"
+            op_pw_path = secrets_dir / f"{dm_account}.password"
+            password_source = "provided"
+            on_password_created = None
+            if args.operator_password_file is not None:
+                op_pw = read_secret_file(args.operator_password_file, label="operator password")
+                write_secret_file(op_pw_path, op_pw)
+            elif op_pw_path.exists():
+                op_pw = read_secret_file(op_pw_path, label="operator password")
+            else:
+                op_pw = "SimOp!" + secrets.token_urlsafe(18)
+                password_source = "generated"
+                on_password_created = lambda new_pw, p=op_pw_path: write_secret_file(p, new_pw)
+            summary["dmOperator"] = ensure_app_operator_token(
+                session,
+                secrets_dir,
+                app_key="device-management",
+                namespace=args.namespace,
+                deployment_id=dm_inst["deploymentId"],
+                operator_account=dm_account,
+                operator_password=op_pw,
+                ssl_context=ssl_ctx,
+                preferred_template_keys=("operator",),
+                pkce_client_name="dm-sim-pkce-client",
+                token_filename="dm-operator.token",
+                on_password_changed=lambda new_pw, p=op_pw_path: write_secret_file(p, new_pw),
+                password_source=password_source,
+                on_password_created=on_password_created,
+            )
         if "vmi" in apps:
             vmi_inst = _resolve_ready_installations(session, ["vmi"], installations_info)["vmi"]
             vmi_account = "vmi-sim-operator"
@@ -2080,9 +2201,40 @@ def main(argv: list[str] | None = None) -> int:
                 operator_account=vmi_account,
                 operator_password=op_pw,
                 ssl_context=ssl_ctx,
-                preferred_template_keys=("vmi-manager", "warehouse-operator", "store-clerk"),
+                preferred_template_keys=("supply-manager", "warehouse-operator", "store-clerk"),
                 pkce_client_name="vmi-sim-pkce-client",
                 token_filename="vmi-operator.token",
+                on_password_changed=lambda new_pw, p=op_pw_path: write_secret_file(p, new_pw),
+                password_source=password_source,
+                on_password_created=on_password_created,
+            )
+        if "member-loyalty" in apps:
+            ml_inst = _resolve_ready_installations(session, ["member-loyalty"], installations_info)["member-loyalty"]
+            ml_account = "ml-sim-operator"
+            op_pw_path = secrets_dir / f"{ml_account}.password"
+            password_source = "provided"
+            on_password_created = None
+            if args.operator_password_file is not None:
+                op_pw = read_secret_file(args.operator_password_file, label="operator password")
+                write_secret_file(op_pw_path, op_pw)
+            elif op_pw_path.exists():
+                op_pw = read_secret_file(op_pw_path, label="operator password")
+            else:
+                op_pw = "SimOp!" + secrets.token_urlsafe(18)
+                password_source = "generated"
+                on_password_created = lambda new_pw, p=op_pw_path: write_secret_file(p, new_pw)
+            summary["mlOperator"] = ensure_app_operator_token(
+                session,
+                secrets_dir,
+                app_key="member-loyalty",
+                namespace=args.namespace,
+                deployment_id=ml_inst["deploymentId"],
+                operator_account=ml_account,
+                operator_password=op_pw,
+                ssl_context=ssl_ctx,
+                preferred_template_keys=("loyalty-manager", "loyalty-clerk"),
+                pkce_client_name="ml-sim-pkce-client",
+                token_filename="ml-operator.token",
                 on_password_changed=lambda new_pw, p=op_pw_path: write_secret_file(p, new_pw),
                 password_source=password_source,
                 on_password_created=on_password_created,

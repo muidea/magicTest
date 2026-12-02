@@ -19,7 +19,8 @@ MODEL_ROOT = resolve_app_model_root("vmi")
 WORKSPACE = resolve_workspace_root()
 
 ACTION_KEY_RE = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
-EXPECTED_TEMPLATES = {"vmi-viewer", "warehouse-operator", "store-clerk", "vmi-manager", "vmi-ingestor"}
+BLOCK_KEY_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9.-]{0,63}$")
+EXPECTED_TEMPLATES = {"vmi-viewer", "warehouse-operator", "store-clerk", "supply-manager", "vmi-ingestor"}
 
 
 def read_json(path: Path):
@@ -59,20 +60,19 @@ def validate_source(root: Path = MODEL_ROOT):
 
     entities = [read_json(p) for p in sorted((base / "entities").glob("*.json"))]
     expected = {
-        "partner", "warehouse", "shelf", "product", "productInfo", "store",
-        "member", "goods", "stockin", "stockout", "goodsInfo", "order",
-        "goodsItem", "rewardPolicy", "credit", "creditReward", "creditReport",
-        "inventoryAlert",
+        "supplier", "warehouse", "shelf", "product", "productSpec", "store",
+        "storeInventory", "consignmentNote", "stockMovement",
+        "replenishmentOrder", "replenishmentLine", "inventoryAlert",
     }
     if {e["name"] for e in entities} != expected or len(entities) != len(expected):
-        raise ValueError("expected 18 VMI business entities")
+        raise ValueError("expected 12 core VMI business entities")
 
     expected_members = {"metadata.json", "pages/definition.json", "blocks/index.json"}
     expected_members.update(f"entities/{name}.json" for name in expected)
     refs = {item["key"]: item["definition"] for item in blocks["definitions"]}
     if refs != {
-        "goodsInfo.alert": "goods-movement-alert/definition.json",
-        "goodsItem.alert": "order-item-alert/definition.json",
+        "stockMovement.alert": "movement-alert/definition.json",
+        "replenishmentLine.alert": "line-alert/definition.json",
     }:
         raise ValueError("expected two VMI CreateEffect blocks")
     for key, name in refs.items():
@@ -103,10 +103,14 @@ def validate_source(root: Path = MODEL_ROOT):
             raise ValueError("entity namespace/version mismatch: " + e["name"])
         caps = {c["key"]: c["enabled"] for c in e["serviceExpose"]["capabilities"]}
         enabled += sum(caps.values())
-        for blk in e.get("blockInfo") or []:
-            bk = str(blk.get("key") or "")
-            if not ACTION_KEY_RE.fullmatch(bk):
+        blk_keys = {str(blk.get("key") or "") for blk in (e.get("blockInfo") or [])}
+        for bk in blk_keys:
+            if not BLOCK_KEY_RE.fullmatch(bk):
                 raise ValueError(f"invalid block binding key on {e['name']}: {bk!r}")
+        if e["name"] == "consignmentNote" and blk_keys != {"codeGenerator", "totalizator", "todo", "operationlog"}:
+            raise ValueError(f"consignmentNote missing expected builtin blocks: {sorted(blk_keys)}")
+        if e["name"] == "supplier" and blk_keys != {"operationlog"}:
+            raise ValueError(f"supplier missing operationlog block: {sorted(blk_keys)}")
         for act in e.get("writeRules", {}).get("actions", []):
             k = act["key"]
             if not ACTION_KEY_RE.fullmatch(k):
@@ -136,8 +140,8 @@ def validate_source(root: Path = MODEL_ROOT):
     readiness = read_json(root / "definition/readiness.json")
     if enabled != readiness["enabledCapabilities"] or readiness["liveReady"] or readiness["businessReady"]:
         raise ValueError("capability readiness mismatch")
-    if pages.get("navigationMode") != "tree" or len(pages.get("navigation", [])) != 6:
-        raise ValueError("pages must declare navigationMode=tree with 6 groups")
+    if pages.get("navigationMode") != "tree" or len(pages.get("navigation", [])) != 5 or len(pages.get("pages", [])) != 26:
+        raise ValueError("pages must declare navigationMode=tree with 5 groups and 26 pages")
     return profile
 
 

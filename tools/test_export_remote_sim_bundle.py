@@ -35,6 +35,7 @@ class ExportRemoteSimBundleTests(unittest.TestCase):
             (fake_test / "applications/chess-room-booking/tooling").mkdir(parents=True)
             (fake_test / "applications/chess-room-booking/fixtures").mkdir(parents=True)
             (fake_test / "applications/vmi/tooling").mkdir(parents=True)
+            (fake_test / "applications/member-loyalty/tooling").mkdir(parents=True)
             (fake_test / "load").mkdir(parents=True)
             (fake_test / "reports").mkdir(parents=True)
 
@@ -65,6 +66,8 @@ class ExportRemoteSimBundleTests(unittest.TestCase):
             (fake_test / "applications/vmi/README.md").write_text("# vmi\n", encoding="utf-8")
             (fake_test / "applications/vmi/tooling/sim.py").write_text("# vmi sim\n", encoding="utf-8")
             (fake_test / "applications/vmi/tooling/test_vmi.py").write_text("# excluded\n", encoding="utf-8")
+            (fake_test / "applications/member-loyalty/README.md").write_text("# ml\n", encoding="utf-8")
+            (fake_test / "applications/member-loyalty/tooling/sim.py").write_text("# ml sim\n", encoding="utf-8")
             (fake_test / "load/__init__.py").write_text("", encoding="utf-8")
             (fake_test / "load/run_load.py").write_text("# load\n", encoding="utf-8")
             (fake_test / "load/apm_client.py").write_text("# apm\n", encoding="utf-8")
@@ -94,6 +97,8 @@ class ExportRemoteSimBundleTests(unittest.TestCase):
                 self.assertIn("magic-sim-bundle/magicTest/load/apm_client.py", names)
                 self.assertIn("magic-sim-bundle/magicPlatform/apps/models/device-management/package/package.zip", names)
                 self.assertIn("magic-sim-bundle/magicPlatform/apps/models/chess-room-booking/package/package.zip", names)
+                self.assertIn("magic-sim-bundle/magicPlatform/apps/models/vmi/package/package.zip", names)
+                self.assertIn("magic-sim-bundle/magicPlatform/apps/models/member-loyalty/package/package.zip", names)
                 self.assertIn("magic-sim-bundle/magicPlatform/scripts/deployment-health.sh", names)
 
                 for forbidden_sub in ("__pycache__", ".pyc", "test_live_e2e.py", "test_simulator.py", "test_mqtt_sim.py", "test_load.py", "validate.go.txt", "leaked.key", "/reports/", "unpacked"):

@@ -1,0 +1,12 @@
+{
+  "identity": {
+    "namespace": "t001",
+    "deploymentId": "0123456789abcdef0123456789abcdef",
+    "installationId": 1,
+    "runtimeApplicationUuid": "91bc30d3ee955b09b75fdaffc0231e25",
+    "generation": 1,
+    "executionEpoch": 1,
+    "artifactDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "operationId": "0123456789abcdef0123456789abcdef"
+}

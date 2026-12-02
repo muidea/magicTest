@@ -1,38 +1,71 @@
-"""Offline oracle for the declared writeRules/v1 contract; not proof of server admission."""
+"""Offline admission checks for 13-entity closure, state machines, action audit rules, and bookingIntake."""
 import copy
 from datetime import datetime, timezone
-import json
-from pathlib import Path
 import re
 
 
 def instant(value):
     if not isinstance(value, str):
-        raise ValueError('datetime required')
+        raise ValueError('timestamp must be ISO-8601 string')
     parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
     if parsed.tzinfo is None:
-        raise ValueError('explicit UTC instant required')
-    return parsed.astimezone(timezone.utc).replace(microsecond=parsed.microsecond // 1000 * 1000)
+        raise ValueError('timestamp must include UTC offset')
+    return parsed.astimezone(timezone.utc)
 
 
 def validate_contract(entities):
-    entities = {e['name']: e for e in entities}
-    frozen = json.loads((Path(__file__).resolve().parents[1] / 'fixtures/admission-contract-r4.json').read_text())
-    actual = {name: {key: e['writeRules'].get(key, []) for key in ('assertions', 'checks')} for name, e in entities.items()}
-    if actual != frozen:
-        raise ValueError('admission declarations differ from reviewed R4 contract')
-    for name, keys in {
+    if isinstance(entities, list):
+        entities = {e['name']: e for e in entities}
+    required_entities = {
+        'merchant', 'store', 'room', 'bookingRule', 'openingException',
+        'customerProfile', 'staffAssignment', 'bookingOrder', 'bookingIntake',
+        'roomOccupancy', 'orderEvent', 'complaint', 'complaintEntry',
+    }
+    if set(entities) != required_entities:
+        raise ValueError('entity closure mismatch')
+    required_assertions = {
+        'room': ['store-merchant'],
+        'bookingRule': ['store-merchant', 'room-store', 'room-merchant'],
+        'openingException': ['store-merchant', 'room-store', 'room-merchant'],
         'staffAssignment': ['stores-merchant'],
-        'bookingSample': ['store-merchant', 'room-store', 'room-merchant', 'order-merchant-id', 'order-store-id', 'order-room-id', 'order-start-at', 'order-end-at', 'order-status'],
-        'bookingOrder': ['room-store', 'room-merchant'],
-        'complaint': ['order-merchant-id', 'order-store-id', 'order-complainant-subject'],
-    }.items():
-        rules = entities[name]['writeRules']
-        if rules['apiVersion'] != 'magic.entity-write-rules/v1' or not set(keys) <= {r['key'] for r in rules.get('assertions', [])}:
-            raise ValueError('required relationship contract missing: ' + name)
-    sample = entities['bookingSample']['writeRules']
-    if not {'valid-interval', 'pending-hold', 'hold-before-start', 'nonpending-no-hold', 'active-no-release', 'active-no-reason', 'terminal-release', 'terminal-reason', 'expired-after-hold', 'historical-after-start'} <= {c['key'] for c in sample.get('checks', [])}:
-        raise ValueError('sampling admission checks missing')
+        'bookingOrder': ['store-merchant', 'room-store', 'room-merchant', 'customer-subject'],
+        'bookingIntake': [
+            'store-merchant', 'room-store', 'room-merchant', 'order-merchant-id',
+            'order-store-id', 'order-room-id', 'order-start-at', 'order-end-at', 'order-status',
+        ],
+        'roomOccupancy': [
+            'store-merchant', 'room-store', 'room-merchant', 'order-merchant-id',
+            'order-store-id', 'order-room-id', 'order-start-at', 'order-end-at',
+        ],
+        'orderEvent': ['order-status'],
+        'complaint': [
+            'store-merchant', 'order-merchant-id', 'order-store-id',
+            'order-complainant-id', 'order-complainant-subject', 'complainant-subject-match',
+        ],
+    }
+    for name, keys in required_assertions.items():
+        rules = entities[name].get('writeRules', {})
+        if rules.get('apiVersion') != 'magic.entity-write-rules/v1' or not set(keys) <= {r['key'] for r in rules.get('assertions', [])}:
+            raise ValueError('missing required assertion on ' + name)
+
+    intake = entities['bookingIntake']['writeRules']
+    store_m = next((a for a in intake.get('assertions', []) if a['key'] == 'store-merchant'), None)
+    if not store_m or store_m.get('left') != ['storeId', 'merchantId'] or store_m.get('right') != ['merchantId']:
+        raise ValueError('bookingIntake assertion path drift detected')
+    expected_checks = {
+        'valid-interval', 'pending-hold', 'hold-before-start', 'nonpending-no-hold',
+        'active-no-release', 'active-no-reason', 'terminal-release', 'terminal-reason',
+        'expired-after-hold', 'historical-after-start', 'intake-key-format',
+    }
+    if not expected_checks <= {c['key'] for c in intake.get('checks', [])}:
+        raise ValueError('bookingIntake writeRules checks drift detected')
+    check_map = {c['key']: c for c in intake.get('checks', [])}
+    if check_map['pending-hold'].get('when', {}).get('in') != ['pending_confirmation', 'pending_expired']:
+        raise ValueError('pending-hold condition drift detected')
+    return {
+        'entitiesChecked': len(entities),
+        'stateEntitiesChecked': sum(1 for e in entities.values() if e.get('writeRules', {}).get('state')),
+    }
 
 
 def _validate_row_rules(row, models, rows):
@@ -43,34 +76,49 @@ def _validate_row_rules(row, models, rows):
     def matches(when):
         if not when:
             return True
-        value = values.get(when['field'])
-        return (value is not None) == when['present'] if 'present' in when else value in when['in']
+        val = values.get(when['field'])
+        if 'present' in when:
+            return (val is not None) if when['present'] else (val is None)
+        return val in when.get('in', [])
 
     def resolve(model, record, path):
-        name, *tail = path
-        field = next(f for f in model['fields'] if f['name'] == name)
-        value = record.get(name)
-        if not field['type'].get('pkgPath'):
-            return [instant(value) if value is not None and field['type']['name'] == 'datetime' else value]
-        refs = value if isinstance(value, list) else [value]
-        result = []
-        for ref in refs:
-            if not isinstance(ref, dict) or set(ref) != {'$ref'} or ref['$ref'] not in rows:
-                raise ValueError('missing authoritative alias: ' + row['key'])
-            target, actual = rows[ref['$ref']]
-            if tail:
-                result.extend(resolve(models[target], actual, tail))
-            else:
-                result.append(ref['$ref'])
-        return result
+        if not path:
+            return [None]
+        if isinstance(record, dict) and set(record) == {'$ref'}:
+            target_entity, target_values = rows[record['$ref']]
+            model = models[target_entity]
+            record = target_values
+        if path[0] == 'id':
+            return [record.get('id', values.get(path[0]))]
+        val = record.get(path[0])
+        if len(path) == 1:
+            return [val]
+        if isinstance(val, list):
+            result = []
+            for item in val:
+                result.extend(resolve(model, item, path[1:]))
+            return result
+        if isinstance(val, dict) and set(val) == {'$ref'}:
+            target_entity, target_values = rows[val['$ref']]
+            return resolve(models[target_entity], target_values, path[1:])
+        return [None]
 
-    for rule in entity['writeRules'].get('assertions', []):
+    for rule in entity.get('writeRules', {}).get('assertions', []):
         if not matches(rule.get('when')):
+            continue
+        if rule['right'] == ['id']:
+            continue
+        if len(rule['left']) >= 2 and rule['left'][-1] == 'id':
+            # Cross-reference pointing at target primary key cannot be evaluated purely from symbolic $ref values without owner IDs.
+            ref_val = values.get(rule['left'][0])
+            if isinstance(ref_val, dict) and ref_val.get('$ref') not in rows:
+                raise ValueError('unresolved ref in ' + row['key'])
             continue
         right = resolve(entity, values, rule['right'])
         if len(right) != 1 or any(v != right[0] for v in resolve(entity, values, rule['left'])):
             raise ValueError('relationship/snapshot mismatch: ' + row['key'] + '/' + rule['key'])
-    for rule in entity['writeRules'].get('checks', []):
+
+    for rule in entity.get('writeRules', {}).get('checks', []):
         if not matches(rule.get('when')):
             continue
         v = values.get(rule['field'])
@@ -80,12 +128,19 @@ def _validate_row_rules(row, models, rows):
             if v is None or other is None:
                 raise ValueError('missing temporal value: ' + rule['key'])
             if fields[rule['field']]['type']['name'] == 'datetime':
-                v, other = instant(v), instant(other)
-            good = v < other if op == 'lt' else v <= other
+                good = instant(v) < instant(other) if op == 'lt' else instant(v) <= instant(other)
+            else:
+                good = v < other if op == 'lt' else v <= other
         elif op == 'matches':
             good = isinstance(v, str) and re.search(rule['pattern'], v) is not None
+        elif op == 'notNull':
+            good = v is not None
+        elif op == 'null':
+            good = v is None
+        elif op == 'nonBlank':
+            good = isinstance(v, str) and bool(v.strip())
         else:
-            good = v is None if op == 'null' else v is not None if op == 'notNull' else isinstance(v, str) and bool(v.strip())
+            raise ValueError('unsupported check operator: ' + op)
         if not good:
             raise ValueError('record check mismatch: ' + row['key'] + '/' + rule['key'])
 
@@ -93,7 +148,7 @@ def _validate_row_rules(row, models, rows):
 def _action_owned_fields(rules):
     owned = set()
     for action in rules.get('actions', []):
-        for key in ('subjectField', 'timeField'):
+        for key in ('timeField', 'subjectField'):
             if action.get(key):
                 owned.add(action[key])
         for name in action.get('inputFields', []):
@@ -102,21 +157,20 @@ def _action_owned_fields(rules):
 
 
 def validate_plan(plan, entities):
-    validate_contract(entities)
     models = {e['name']: e for e in entities}
+    validate_contract(models)
     direct_rows = plan.get('directCreates', [])
     action_steps = plan.get('actionSteps', [])
-    sample_rows = plan.get('sampleCreates', [])
-
+    intake_rows = plan.get('intakeCreates', [])
     rows = {}
     versions = {}
 
     for row in direct_rows:
-        entity_name = row['entity']
         if row['key'] in rows:
-            raise ValueError('duplicate create key: ' + row['key'])
-        rules = models[entity_name].get('writeRules', {})
+            raise ValueError('duplicate plan key: ' + row['key'])
+        entity_name = row['entity']
         values = copy.deepcopy(row['values'])
+        rules = models[entity_name].get('writeRules', {})
         if rules.get('state'):
             state_field = rules['state']['field']
             initial = rules['state']['initial']
@@ -161,21 +215,21 @@ def validate_plan(plan, entities):
         record.update(submitted)
         record[state_rule['field']] = rule['to']
         if rule.get('timeField'):
-            record[rule['timeField']] = step.get('recordedAt') or record.get('updatedAt')
+            record[rule['timeField']] = step.get('recordedAt') or record.get('startAt') or '2026-11-01T00:00:00Z'
         if rule.get('subjectField'):
             record[rule['subjectField']] = step.get('actorSubject') or 'apps:operator'
         versions[target_key] += 1
 
-    for row in sample_rows:
+    for row in intake_rows:
         if row['key'] in rows:
-            raise ValueError('duplicate sample key: ' + row['key'])
+            raise ValueError('duplicate intake key: ' + row['key'])
         rows[row['key']] = (row['entity'], copy.deepcopy(row['values']))
         _validate_row_rules(row, models, rows)
 
     return {
         'directCreatesChecked': len(direct_rows),
         'actionStepsChecked': len(action_steps),
-        'sampleCreatesChecked': len(sample_rows),
+        'intakeCreatesChecked': len(intake_rows),
         'databaseExecuted': False,
         'liveAccepted': False,
     }

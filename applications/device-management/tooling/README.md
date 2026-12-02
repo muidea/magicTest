@@ -23,19 +23,16 @@ python3 ~/codespace/magicTest/applications/device-management/tooling/threshold_p
 
 示例部署 ID 仅作离线演示。未来在线执行须先配套正式授权／执行／恢复消费者，再提供有界等待和原意图回查；禁止用旧 backfill／collect 直接灌告警冒充派生。39项 Python 工具回归通过，源码与本地验证见本批证据（历史临时归档已清理）。
 
-## V3 阈值候选离线核对
+## 权威包校验与 V3 阈值离线核对
 
-[validate_threshold_candidate.py](~/codespace/magicTest/applications/device-management/tooling/validate_threshold_candidate.py)执行引用／版本／服务声明检查，通过 Go overlay 加载 [Go 核对程序](~/codespace/magicTest/applications/device-management/tooling/validate_threshold_candidate.go.txt)，使用 Runner 默认 vendor 模式下的正式 Build／Parse、Base 脚本 Validate／Debug 和 ORM PostgreSQL builder。全程不连接服务或数据库，不写模型包，不在共享仓库创建或删除临时测试文件；overlay与临时输入在命令退出后清理。
+[package_tool.py](~/codespace/magicTest/applications/device-management/tooling/package_tool.py) 与 [Go 编解码校验模板](~/codespace/magicTest/applications/device-management/tooling/package_codec_test.go.txt) 通过 Runner 默认 vendor 模式下的正式 `modelpackage.Build`/`Parse`/`ParseUnpacked`、`applicationpagecapability`、`FreezeApplicationAuthorization`、ORM PostgreSQL builder 及 `scripteffect` 全量检验当前拆分定义与多文件块；[validate_threshold_candidate.py](~/codespace/magicTest/applications/device-management/tooling/validate_threshold_candidate.py) 复核服务能力矩阵与 `threshold-v3` 规则一致性。
 
 ```bash
-python3 -I ~/codespace/magicTest/applications/device-management/tooling/validate_threshold_candidate.py
+python3 -B ~/codespace/magicTest/applications/device-management/tooling/package_tool.py check
+python3 -B ~/codespace/magicTest/applications/device-management/tooling/validate_threshold_candidate.py
 ```
 
-默认打印报告；可用 --report 指向尚不存在的包外文件保存新一轮证据，不覆盖已有报告。修改定义后需重新核对并另存新报告；报告区分纯计算、DDL生成、真实持久化及Live，可靠效果运行时仍为not-implemented。
-
-[新样例](~/codespace/magicTest/applications/device-management/fixtures/threshold-v3/README.md)不是旧模拟器输入。下面的模拟器命令继续属于 **V2**；V3 telemetry-only 在线执行与效果回读仍待实现，禁止直接用于新版服务。
-
-已扩展为同时验证[未激活效果绑定设计](~/dataspace/magicPlatform/apps/models/device-management/definition/threshold-effect.binding.design.json)：真实脚本→通用冻结计划→九个待执行创建候选，检查完整编号、来源追溯、精确大整数引用、重算一致性及发布门禁。新增输出 frozenEffectPlan／mappedCandidateCreates／effectDigests；它们不表示业务持久化、幂等或恢复通过。绑定设计不进入当前正式包，数据库与Live仍为not-run，同时包含 `frozenEffectSnapshot` 严格往返验证。
+[新样例](~/codespace/magicTest/applications/device-management/fixtures/threshold-v3/README.md) 用于 `replay-v3` 阈值回放核对；[simulator.py](~/codespace/magicTest/applications/device-management/tooling/simulator.py) 支持 `live-stream-v1` 与 `replay-v3`，并可传入 `--action-url` 与 `--action-token-file` 联跑设备全生命周期及告警动作。
 
 本目录维护包外模拟器、固定样例工具及配套测试；工具和运行数据不加入应用模型ZIP。
 
@@ -80,6 +77,6 @@ python3 -I -m unittest discover \
   -s ~/codespace/magicTest/applications/device-management/tooling -p 'test_*.py'
 ```
 
-测试文件与工具相邻保留，便于现有导入和独立运行。[export_candidate.py](~/codespace/magicTest/applications/device-management/tooling/export_candidate.py)及[Go模板](~/codespace/magicTest/applications/device-management/tooling/export_candidate_test.go.txt)属于历史阻塞候选研究，仍含旧拒绝断言，不作为当前正式包刷新命令。正式模型包的来源和更新流程见[模型包说明](~/dataspace/magicPlatform/apps/models/device-management/package/README.md)。
+测试文件与工具相邻保留，便于现有导入和独立运行。正式模型包的来源和更新流程见[模型包说明](~/dataspace/magicPlatform/apps/models/device-management/package/README.md)。
 
 [返回设备管理](~/codespace/magicTest/applications/device-management/README.md)

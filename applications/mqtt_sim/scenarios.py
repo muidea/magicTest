@@ -1,4 +1,4 @@
-"""Business-aligned MQTT simulation scenarios and assertions for all 3 standard simulated apps."""
+"""Business-aligned MQTT simulation scenarios and assertions for all 4 standard simulated apps."""
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
@@ -16,9 +16,9 @@ from typing import Any, Callable
 from transport import MQTTClient, MQTTError, read_secret_0600
 
 
-APP_ORDER = ("device-management", "vmi", "chess-room-booking")
+APP_ORDER = ("device-management", "vmi", "chess-room-booking", "member-loyalty")
 
-# Authoritative MQTT business-data mapping for the 3 platform simulated apps.
+# Authoritative MQTT business-data mapping for the 4 platform simulated apps.
 MQTT_APP_SPECS: dict[str, dict[str, Any]] = {
     "device-management": {
         "showName": "设备管理",
@@ -36,15 +36,14 @@ MQTT_APP_SPECS: dict[str, dict[str, Any]] = {
         "showName": "VMI 供应商管理库存",
         "instanceKey": "vmi",
         "pkgPath": "vmi",
-        "serviceKeys": ("vmi_inventory_service", "vmi_order_service", "vmi_partner_service"),
+        "serviceKeys": ("vmi_inventory_service", "vmi_replenishment_service"),
         "defaultKeyFiles": {
             "inventory": "vmi.vmi_inventory_service.api-key",
-            "order": "vmi.vmi_order_service.api-key",
-            "partner": "vmi.vmi_partner_service.api-key",
+            "replenishment": "vmi.vmi_replenishment_service.api-key",
         },
         "suitableData": {
-            "goodsInfo": "warehouse PDA / RFID scan movement lines + movement-alert CreateEffect",
-            "goodsItem": "store POS / self-checkout order item stream + order-item-alert CreateEffect",
+            "stockMovement": "warehouse PDA / RFID scan movement lines + movement-alert CreateEffect",
+            "replenishmentLine": "store replenishment line stream + line-alert CreateEffect",
         },
         "protocols": ["5.0", "3.1.1"],
     },
@@ -55,7 +54,18 @@ MQTT_APP_SPECS: dict[str, dict[str, Any]] = {
         "serviceKeys": ("chess_room_booking_simulation", "chess_room_booking_service"),
         "defaultKeyFiles": {"primary": "chess-room-booking.api-key"},
         "suitableData": {
-            "bookingSample": "kiosk / multi-channel booking sampling + dual CreateEffect (roomOccupancy + orderEvent)",
+            "bookingIntake": "kiosk / multi-channel booking intake + dual CreateEffect (roomOccupancy + orderEvent)",
+        },
+        "protocols": ["5.0", "3.1.1"],
+    },
+    "member-loyalty": {
+        "showName": "渠道会员积分中心",
+        "instanceKey": "member-loyalty",
+        "pkgPath": "memberLoyalty",
+        "serviceKeys": ("member_loyalty_service",),
+        "defaultKeyFiles": {"primary": "member-loyalty.api-key"},
+        "suitableData": {
+            "loyaltyOrderSync": "POS / omni-channel order sync + loyalty.calculateReward CreateEffect (creditReward)",
         },
         "protocols": ["5.0", "3.1.1"],
     },
@@ -136,14 +146,14 @@ def build_offline_plan(
                 "serviceKeys": list(spec["serviceKeys"]),
                 "suitableEntities": dict(spec["suitableData"]),
                 "inboundTopics": [
-                    f"{base}/goods/query",
-                    f"{base}/stockin/query",
-                    f"{base}/order/query",
-                    f"{base}/goodsInfo/create",
-                    f"{base}/goodsItem/create",
+                    f"{base}/storeInventory/query",
+                    f"{base}/consignmentNote/query",
+                    f"{base}/replenishmentOrder/query",
+                    f"{base}/stockMovement/create",
+                    f"{base}/replenishmentLine/create",
                     f"{base}/inventoryAlert/query",
                 ],
-                "outboundEvents": [f"{base}/goodsInfo/created", f"{base}/goodsItem/created"],
+                "outboundEvents": [f"{base}/stockMovement/created", f"{base}/replenishmentLine/created"],
                 "negativeProbes": [f"{base}/inventoryAlert/create"],
                 "protocols": list(spec["protocols"]),
                 "mode": mode,
@@ -156,12 +166,28 @@ def build_offline_plan(
                 "inboundTopics": [
                     f"{base}/bookingOrder/query",
                     f"{base}/bookingOrder/create",
-                    f"{base}/bookingSample/create",
+                    f"{base}/bookingIntake/create",
                     f"{base}/roomOccupancy/query",
                     f"{base}/orderEvent/query",
                 ],
-                "outboundEvents": [f"{base}/bookingSample/created"],
+                "outboundEvents": [f"{base}/bookingIntake/created"],
                 "negativeProbes": [f"{base}/roomOccupancy/create"],
+                "protocols": list(spec["protocols"]),
+                "mode": mode,
+                "cycles": cycles,
+            }
+        elif app == "member-loyalty":
+            plan_apps[app] = {
+                "serviceKeys": list(spec["serviceKeys"]),
+                "suitableEntities": dict(spec["suitableData"]),
+                "inboundTopics": [
+                    f"{base}/member/query",
+                    f"{base}/rewardPolicy/query",
+                    f"{base}/loyaltyOrderSync/create",
+                    f"{base}/creditReward/query",
+                ],
+                "outboundEvents": [f"{base}/loyaltyOrderSync/created"],
+                "negativeProbes": [f"{base}/creditReward/create"],
                 "protocols": list(spec["protocols"]),
                 "mode": mode,
                 "cycles": cycles,
@@ -195,8 +221,6 @@ def resolve_app_api_keys(
             if path is None:
                 path = secrets_dir / filename
             if not Path(path).expanduser().exists():
-                if role == "partner" and app == "vmi":
-                    continue
                 raise MQTTError(
                     f"missing ApiKey secret file for {app} ({role}): {path}; run bootstrap_simulated_apps.py first"
                 )
@@ -743,71 +767,40 @@ def _run_device_management(
 
 def _find_or_open_vmi_order(
     *,
-    mqtt_url: str,
-    namespace: str,
     run_id: str,
     store_id: int,
-    api_keys: dict[str, str],
-    ca_file: Path | None,
-    trust_leaf: bool,
-    target_address: str | None,
+    warehouse_id: int,
     timeout: float,
-    order_client: MQTTClient,
+    replenishment_client: MQTTClient,
     ledger: LedgerWriter,
-    now_iso: str,
 ) -> int:
     base = "vmi/vmi"
     orders_res = _call_and_record(
-        order_client, ledger, app="vmi", role="lookup-order",
-        topic=f"{base}/order/query", payload={"pageSize": 50},
+        replenishment_client, ledger, app="vmi", role="lookup-replenishmentOrder",
+        topic=f"{base}/replenishmentOrder/query", payload={"pageSize": 50},
         expected_statuses=("succeeded",), timeout=timeout,
     )
     open_order = next(
         (
             o for o in (orders_res.get("values") or [])
             if extract_id(o.get("storeId")) == store_id
-            and str(o.get("status") or "") in ("pending_payment", "paid", "fulfilling")
+            and str(o.get("status") or "") in ("pending_approval", "approved", "fulfilling")
         ),
         None,
     )
     if open_order is not None:
         return extract_id(open_order["id"])
 
-    partner_key = api_keys.get("partner")
-    require_cond(bool(partner_key), "no open VMI order found for store and vmi.vmi_partner_service.api-key unavailable")
-    partner_cid = f"vmi-partner-{run_id}"
-    with _open_client(
-        mqtt_url=mqtt_url,
-        namespace=namespace,
-        client_id=partner_cid,
-        api_key=str(partner_key),
-        protocol="5.0",
-        ca_file=ca_file,
-        trust_leaf=trust_leaf,
-        target_address=target_address,
-        timeout=timeout,
-        subscriptions=[f"replies/{partner_cid}"],
-    ) as partner_cli:
-        members = _call_and_record(
-            partner_cli, ledger, app="vmi", role="lookup-member",
-            topic=f"{base}/member/query", payload={"pageSize": 20},
-            expected_statuses=("succeeded",), timeout=timeout,
-        ).get("values") or []
-    require_cond(len(members) > 0, "no VMI member found to open POS order")
-    member_id = extract_id(members[0]["id"])
     created = _call_and_record(
-        order_client, ledger, app="vmi", role="open-pos-order",
-        topic=f"{base}/order/create",
+        replenishment_client, ledger, app="vmi", role="open-replenishmentOrder",
+        topic=f"{base}/replenishmentOrder/create",
         payload={
-            "orderNo": f"VMI-MQTT-ORD-{run_id.upper()}",
+            "orderNo": f"VMI-MQTT-RO-{run_id.upper()}",
             "storeId": {"id": store_id},
-            "customerId": {"id": member_id},
+            "warehouseId": {"id": warehouse_id},
             "totalCost": 1580.0,
             "totalItems": 20,
-            "status": "pending_payment",
-            "createdAt": now_iso,
-            "updatedAt": now_iso,
-            "updatedBy": "vmi:mqtt-pos",
+            "status": "pending_approval",
         },
         expected_statuses=("succeeded",), timeout=timeout,
     )
@@ -833,14 +826,14 @@ def _run_vmi(
 ) -> dict[str, Any]:
     base = "vmi/vmi"
     inv_key = api_keys["inventory"]
-    ord_key = api_keys["order"]
+    rep_key = api_keys["replenishment"]
 
     inv_id = f"vmi-pda-{run_id}"
-    ord_id = f"vmi-pos-{run_id}"
+    rep_id = f"vmi-pos-{run_id}"
     obs_id = f"vmi-board-{run_id}"
 
-    goods_info_created = 0
-    goods_item_created = 0
+    movements_created = 0
+    lines_created = 0
     events_observed = 0
     negative_probes_passed = 0
     alerts_observed = 0
@@ -856,7 +849,7 @@ def _run_vmi(
         trust_leaf=trust_leaf,
         target_address=target_address,
         timeout=timeout,
-        subscriptions=[f"{base}/goodsInfo/created"],
+        subscriptions=[f"{base}/stockMovement/created"],
     ) as inv_observer, _open_client(
         mqtt_url=mqtt_url,
         namespace=namespace,
@@ -871,55 +864,49 @@ def _run_vmi(
     ) as inv_cli, _open_client(
         mqtt_url=mqtt_url,
         namespace=namespace,
-        client_id=ord_id,
-        api_key=ord_key,
+        client_id=rep_id,
+        api_key=rep_key,
         protocol="5.0",
         ca_file=ca_file,
         trust_leaf=trust_leaf,
         target_address=target_address,
         timeout=timeout,
-        subscriptions=[f"replies/{ord_id}", f"{base}/goodsItem/created"],
-    ) as ord_cli:
-        goods_res = _call_and_record(
-            inv_cli, ledger, app="vmi", role="lookup-goods",
-            topic=f"{base}/goods/query", payload={"pageSize": 50},
+        subscriptions=[f"replies/{rep_id}", f"{base}/replenishmentLine/created"],
+    ) as rep_cli:
+        inv_res = _call_and_record(
+            inv_cli, ledger, app="vmi", role="lookup-storeInventory",
+            topic=f"{base}/storeInventory/query", payload={"pageSize": 50},
             expected_statuses=("succeeded",), timeout=timeout,
         )
-        goods_row = next(
-            (g for g in (goods_res.get("values") or []) if str(g.get("status") or "") in ("on_shelf", "low_stock")),
+        inv_row = next(
+            (g for g in (inv_res.get("values") or []) if str(g.get("status") or "") in ("on_shelf", "low_stock")),
             None,
         )
-        require_cond(goods_row is not None, "no active on_shelf/low_stock goods in VMI; seed master data first")
-        goods_id = extract_id(goods_row["id"])
-        store_id = extract_id(goods_row["storeId"])
-        product_info_id = extract_id(goods_row["productInfoId"])
+        require_cond(inv_row is not None, "no active on_shelf/low_stock storeInventory in VMI; seed master data first")
+        inventory_id = extract_id(inv_row["id"])
+        store_id = extract_id(inv_row["storeId"])
+        warehouse_id = extract_id(inv_row["warehouseId"])
+        product_spec_id = extract_id(inv_row["productSpecId"])
 
-        stockin_res = _call_and_record(
-            inv_cli, ledger, app="vmi", role="lookup-stockin",
-            topic=f"{base}/stockin/query", payload={"pageSize": 20},
+        note_res = _call_and_record(
+            rep_cli, ledger, app="vmi", role="lookup-consignmentNote",
+            topic=f"{base}/consignmentNote/query", payload={"pageSize": 20},
             expected_statuses=("succeeded",), timeout=timeout,
         )
-        stockin_rows = stockin_res.get("values") or []
-        stockin_id = extract_id(stockin_rows[0]["id"]) if stockin_rows else None
+        note_rows = note_res.get("values") or []
+        note_id = extract_id(note_rows[0]["id"]) if note_rows else None
 
         now = datetime.now(timezone.utc) - timedelta(seconds=max(2, cycles) * 2 + 5)
-        now_iso = utc_iso(now)
         open_order_id = _find_or_open_vmi_order(
-            mqtt_url=mqtt_url,
-            namespace=namespace,
             run_id=run_id,
             store_id=store_id,
-            api_keys=api_keys,
-            ca_file=ca_file,
-            trust_leaf=trust_leaf,
-            target_address=target_address,
+            warehouse_id=warehouse_id,
             timeout=timeout,
-            order_client=ord_cli,
+            replenishment_client=rep_cli,
             ledger=ledger,
-            now_iso=now_iso,
         )
 
-        # Replay & live-stream both emit goodsInfo + goodsItem streams
+        # Replay & live-stream both emit stockMovement + replenishmentLine streams
         stream_start = time.monotonic()
         stream_deadline = (stream_start + duration_seconds) if (mode == "live-stream" and duration_seconds is not None and duration_seconds > 0) else None
         prev_dt: datetime | None = None
@@ -932,118 +919,109 @@ def _run_vmi(
             stamp = utc_iso(cycle_dt)
             # Normal scan line (< 100)
             if mode == "replay" or (spike_every == 0 or (idx + 1) % spike_every != 0):
-                gi_norm: dict[str, Any] = {
+                mv_norm: dict[str, Any] = {
                     "lineNo": f"VMI-MQTT-MV-{run_id.upper()}-{idx:04d}N",
                     "direction": "in",
                     "storeId": {"id": store_id},
-                    "goodsId": {"id": goods_id},
-                    "productInfoId": {"id": product_info_id},
+                    "inventoryId": {"id": inventory_id},
+                    "productSpecId": {"id": product_spec_id},
                     "quantity": 18,
                     "unitPrice": 68.5,
                     "occurredAt": stamp,
-                    "createdAt": stamp,
-                    "updatedAt": stamp,
-                    "updatedBy": "vmi:mqtt-pda",
                 }
-                if stockin_id is not None:
-                    gi_norm["stockinId"] = {"id": stockin_id}
+                if note_id is not None:
+                    mv_norm["consignmentNoteId"] = {"id": note_id}
                 if mode == "live-stream":
                     r_norm, rec = _call_and_record_resilient(
                         inv_cli, ledger, app="vmi", role="pda-normal-scan",
-                        topic=f"{base}/goodsInfo/create", payload=gi_norm,
+                        topic=f"{base}/stockMovement/create", payload=mv_norm,
                         expected_statuses=("succeeded", "accepted"), timeout=timeout,
                     )
                     reconnects += rec
                 else:
                     r_norm = _call_and_record(
                         inv_cli, ledger, app="vmi", role="pda-normal-scan",
-                        topic=f"{base}/goodsInfo/create", payload=gi_norm,
+                        topic=f"{base}/stockMovement/create", payload=mv_norm,
                         expected_statuses=("succeeded", "accepted"), timeout=timeout,
                     )
-                goods_info_created += 1
+                movements_created += 1
                 if inv_observer.wait_event(
-                    lambda m, rid=str(r_norm.get("id")): m.topic == f"{base}/goodsInfo/created" and str(m.json().get("id")) == rid,
+                    lambda m, rid=str(r_norm.get("id")): m.topic == f"{base}/stockMovement/created" and str(m.json().get("id")) == rid,
                     timeout=min(timeout, 8.0),
                 ) is not None:
                     events_observed += 1
 
             # High-quantity movement scan (>= 100 triggers movement-alert CreateEffect)
             if mode == "replay" or (spike_every > 0 and (idx + 1) % spike_every == 0):
-                gi_spike: dict[str, Any] = {
+                mv_spike: dict[str, Any] = {
                     "lineNo": f"VMI-MQTT-MV-{run_id.upper()}-{idx:04d}H",
                     "direction": "in",
                     "storeId": {"id": store_id},
-                    "goodsId": {"id": goods_id},
-                    "productInfoId": {"id": product_info_id},
+                    "inventoryId": {"id": inventory_id},
+                    "productSpecId": {"id": product_spec_id},
                     "quantity": 160,
                     "unitPrice": 68.5,
                     "occurredAt": stamp,
-                    "createdAt": stamp,
-                    "updatedAt": stamp,
-                    "updatedBy": "vmi:mqtt-pda",
                 }
-                if stockin_id is not None:
-                    gi_spike["stockinId"] = {"id": stockin_id}
+                if note_id is not None:
+                    mv_spike["consignmentNoteId"] = {"id": note_id}
                 if mode == "live-stream":
                     r_spike, rec = _call_and_record_resilient(
                         inv_cli, ledger, app="vmi", role="pda-spike-scan",
-                        topic=f"{base}/goodsInfo/create", payload=gi_spike,
+                        topic=f"{base}/stockMovement/create", payload=mv_spike,
                         expected_statuses=("accepted",), timeout=timeout,
                     )
                     reconnects += rec
                 else:
                     r_spike = _call_and_record(
                         inv_cli, ledger, app="vmi", role="pda-spike-scan",
-                        topic=f"{base}/goodsInfo/create", payload=gi_spike,
+                        topic=f"{base}/stockMovement/create", payload=mv_spike,
                         expected_statuses=("accepted",), timeout=timeout,
                     )
-                require_cond(int(r_spike.get("effectCount") or 0) >= 1, f"expected VMI goodsInfo alert effectCount >= 1, got {r_spike}")
-                goods_info_created += 1
+                require_cond(int(r_spike.get("effectCount") or 0) >= 1, f"expected VMI stockMovement alert effectCount >= 1, got {r_spike}")
+                movements_created += 1
                 ev_spike = inv_observer.wait_event(
-                    lambda m, rid=str(r_spike.get("id")): m.topic == f"{base}/goodsInfo/created" and str(m.json().get("id")) == rid,
+                    lambda m, rid=str(r_spike.get("id")): m.topic == f"{base}/stockMovement/created" and str(m.json().get("id")) == rid,
                     timeout=min(timeout, 8.0),
                 )
                 if mode == "replay":
-                    require_cond(ev_spike is not None, "did not observe outbound goodsInfo/created event")
+                    require_cond(ev_spike is not None, "did not observe outbound stockMovement/created event")
                 if ev_spike is not None:
                     events_observed += 1
 
-                # High-subtotal POS goodsItem (>= 1000 triggers order-item-alert CreateEffect)
-                item_payload = {
-                    "itemCode": f"VMI-MQTT-POS-{run_id.upper()}-{idx:04d}",
+                # High-subtotal replenishmentLine (>= 1000 triggers line-alert CreateEffect)
+                line_payload = {
+                    "itemCode": f"VMI-MQTT-RL-{run_id.upper()}-{idx:04d}",
                     "orderId": {"id": open_order_id},
                     "storeId": {"id": store_id},
-                    "goodsId": {"id": goods_id},
+                    "inventoryId": {"id": inventory_id},
                     "quantity": 20,
                     "unitPrice": 79.0,
                     "subtotal": 1580.0,
                     "occurredAt": stamp,
-                    "createdAt": stamp,
-                    "updatedAt": stamp,
-                    "updatedBy": "vmi:mqtt-pos",
                 }
                 if mode == "live-stream":
-                    r_item, rec = _call_and_record_resilient(
-                        ord_cli, ledger, app="vmi", role="pos-item-create",
-                        topic=f"{base}/goodsItem/create", payload=item_payload,
+                    r_line, rec = _call_and_record_resilient(
+                        rep_cli, ledger, app="vmi", role="pos-line-create",
+                        topic=f"{base}/replenishmentLine/create", payload=line_payload,
                         expected_statuses=("accepted",), timeout=timeout,
                     )
                     reconnects += rec
                 else:
-                    r_item = _call_and_record(
-                        ord_cli, ledger, app="vmi", role="pos-item-create",
-                        topic=f"{base}/goodsItem/create", payload=item_payload,
+                    r_line = _call_and_record(
+                        rep_cli, ledger, app="vmi", role="pos-line-create",
+                        topic=f"{base}/replenishmentLine/create", payload=line_payload,
                         expected_statuses=("accepted",), timeout=timeout,
                     )
-                require_cond(int(r_item.get("effectCount") or 0) >= 1, f"expected VMI goodsItem alert effectCount >= 1, got {r_item}")
-                goods_item_created += 1
-                ev_item = ord_cli.wait_event(
-                    lambda m, rid=str(r_item.get("id")): m.topic == f"{base}/goodsItem/created" and str(m.json().get("id")) == rid,
+                require_cond(int(r_line.get("effectCount") or 0) >= 1, f"expected VMI replenishmentLine alert effectCount >= 1, got {r_line}")
+                lines_created += 1
+                ev_line = rep_cli.wait_event(
+                    lambda m, rid=str(r_line.get("id")): m.topic == f"{base}/replenishmentLine/created" and str(m.json().get("id")) == rid,
                     timeout=min(timeout, 8.0),
                 )
                 if mode == "replay":
-                    require_cond(ev_item is not None, "did not observe outbound goodsItem/created event")
-                if ev_item is not None:
+                    require_cond(ev_line is not None, "did not observe outbound replenishmentLine/created event")
+                if ev_line is not None:
                     events_observed += 1
 
             if mode == "replay":
@@ -1093,10 +1071,10 @@ def _run_vmi(
     return {
         "status": "passed",
         "storeId": store_id,
-        "goodsId": goods_id,
+        "inventoryId": inventory_id,
         "orderId": open_order_id,
-        "goodsInfoCreated": goods_info_created,
-        "goodsItemCreated": goods_item_created,
+        "stockMovementsCreated": movements_created,
+        "replenishmentLinesCreated": lines_created,
         "outboundEventsObserved": events_observed,
         "negativeProbesPassed": negative_probes_passed,
         "derivedAlertsObserved": alerts_observed,
@@ -1104,23 +1082,25 @@ def _run_vmi(
     }
 
 
-def _build_booking_sample_from_order(order_row: dict[str, Any], sample_key: str, stamp: str) -> dict[str, Any]:
-    """Mirror bookingOrder state into a bookingSample passing all 9 assertions & 11 checks."""
+def _build_booking_intake_from_order(order_row: dict[str, Any], intake_key: str, *, sequence: int = 1) -> dict[str, Any]:
+    """Mirror bookingOrder state into a bookingIntake passing CRB writeRules & CreateEffect contracts."""
     status = str(order_row["status"])
     start_dt = _parse_utc_datetime(order_row["startAt"])
     end_dt = _parse_utc_datetime(order_row["endAt"])
     payload: dict[str, Any] = {
-        "sampleKey": sample_key,
+        "intakeKey": intake_key,
         "merchantId": {"id": extract_id(order_row["merchantId"])},
         "storeId": {"id": extract_id(order_row["storeId"])},
         "roomId": {"id": extract_id(order_row["roomId"])},
         "orderId": {"id": extract_id(order_row["id"])},
+        "allocationRevision": 1,
+        "eventSequence": sequence,
+        "eventType": "channel_sync",
+        "actorSubject": "crb:mqtt-kiosk",
+        "reason": "MQTT channel booking intake sync",
         "startAt": utc_iso(start_dt),
         "endAt": utc_iso(end_dt),
         "status": status,
-        "createdAt": stamp,
-        "updatedAt": stamp,
-        "updatedBy": "crb:mqtt-kiosk",
     }
     if status == "pending_confirmation":
         payload["holdUntil"] = (
@@ -1179,7 +1159,7 @@ def _run_chess_room_booking(
     obs_id = f"crb-board-{run_id}"
 
     orders_created = 0
-    samples_created = 0
+    intakes_created = 0
     events_observed = 0
     negative_probes_passed = 0
     derived_occupancies = 0
@@ -1196,7 +1176,7 @@ def _run_chess_room_booking(
         trust_leaf=trust_leaf,
         target_address=target_address,
         timeout=timeout,
-        subscriptions=[f"{base}/bookingSample/created"],
+        subscriptions=[f"{base}/bookingIntake/created"],
     ) as observer, _open_client(
         mqtt_url=mqtt_url,
         namespace=namespace,
@@ -1220,10 +1200,10 @@ def _run_chess_room_booking(
         stream_start = time.monotonic()
         stream_deadline = (stream_start + duration_seconds) if (mode == "live-stream" and duration_seconds is not None and duration_seconds > 0) else None
         prev_dt: datetime | None = None
-        last_sample_key = ""
+        last_intake_key = ""
         last_order_id = 0
         created_order_ids: set[int] = set()
-        created_sample_keys: set[str] = set()
+        created_intake_keys: set[str] = set()
         base_start = datetime.now(timezone.utc) + timedelta(hours=24)
         idx = 0
         while True:
@@ -1233,9 +1213,9 @@ def _run_chess_room_booking(
             merchant_id = extract_id(tpl["merchantId"])
             store_id = extract_id(tpl["storeId"])
             room_id = extract_id(tpl["roomId"])
+            customer_id = extract_id(tpl["customerId"])
             stamp_dt = _monotonic_utc_now(prev_dt)
             prev_dt = stamp_dt
-            stamp = utc_iso(stamp_dt)
             slot_start = utc_iso(base_start + timedelta(hours=idx * 2))
             slot_end = utc_iso(base_start + timedelta(hours=idx * 2, minutes=45))
             order_payload = {
@@ -1243,16 +1223,17 @@ def _run_chess_room_booking(
                 "merchantId": {"id": merchant_id},
                 "storeId": {"id": store_id},
                 "roomId": {"id": room_id},
-                "customerSubject": "fixture:customer:U1",
+                "customerId": {"id": customer_id},
+                "customerSubject": str(tpl.get("customerSubject") or "fixture:customer:U1"),
                 "startAt": slot_start,
                 "endAt": slot_end,
+                "guestCount": int(tpl.get("guestCount") or 4),
+                "durationMinutes": 45,
+                "estimatedAmount": int(tpl.get("estimatedAmount") or 180),
                 "status": "pending_confirmation",
                 "resourceSnapshot": tpl.get("resourceSnapshot") or json.dumps({"fixture": True}),
                 "ruleSnapshot": tpl.get("ruleSnapshot") or json.dumps({"ruleVersion": 1, "fixtureOnly": True}),
                 "referencePriceSnapshot": tpl.get("referencePriceSnapshot") or json.dumps({"description": "仅展示", "notPaymentEvidence": True}, ensure_ascii=False),
-                "createdAt": stamp,
-                "updatedAt": stamp,
-                "updatedBy": "crb:mqtt-kiosk",
             }
             if mode == "live-stream":
                 order_res, rec = _call_and_record_resilient(
@@ -1281,31 +1262,31 @@ def _run_chess_room_booking(
                 "endAt": slot_end,
                 "status": "pending_confirmation",
             }
-            sample_key = f"FIXTURE-SAMPLE-MQTT{safe_run}-C{idx+1}"
-            last_sample_key = sample_key
-            created_sample_keys.add(sample_key)
-            payload = _build_booking_sample_from_order(order_row, sample_key, stamp)
+            intake_key = f"FIXTURE-INTAKE-MQTT{safe_run}-C{idx+1}"
+            last_intake_key = intake_key
+            created_intake_keys.add(intake_key)
+            payload = _build_booking_intake_from_order(order_row, intake_key, sequence=idx + 1)
             if mode == "live-stream":
                 res, rec = _call_and_record_resilient(
-                    kiosk, ledger, app="chess-room-booking", role=f"bookingSample-create-{idx+1}",
-                    topic=f"{base}/bookingSample/create", payload=payload,
+                    kiosk, ledger, app="chess-room-booking", role=f"bookingIntake-create-{idx+1}",
+                    topic=f"{base}/bookingIntake/create", payload=payload,
                     expected_statuses=("accepted",), timeout=timeout,
                 )
                 reconnects += rec
             else:
                 res = _call_and_record(
-                    kiosk, ledger, app="chess-room-booking", role=f"bookingSample-create-{idx+1}",
-                    topic=f"{base}/bookingSample/create", payload=payload,
+                    kiosk, ledger, app="chess-room-booking", role=f"bookingIntake-create-{idx+1}",
+                    topic=f"{base}/bookingIntake/create", payload=payload,
                     expected_statuses=("accepted",), timeout=timeout,
                 )
-            require_cond(int(res.get("effectCount") or 0) == 2, f"expected bookingSample dual CreateEffect count=2, got {res}")
-            samples_created += 1
+            require_cond(int(res.get("effectCount") or 0) == 2, f"expected bookingIntake dual CreateEffect count=2, got {res}")
+            intakes_created += 1
             ev = observer.wait_event(
-                lambda m, rid=str(res.get("id")): m.topic == f"{base}/bookingSample/created" and str(m.json().get("id")) == rid,
+                lambda m, rid=str(res.get("id")): m.topic == f"{base}/bookingIntake/created" and str(m.json().get("id")) == rid,
                 timeout=min(timeout, 8.0),
             )
             if mode == "replay":
-                require_cond(ev is not None, "did not observe outbound bookingSample/created event")
+                require_cond(ev is not None, "did not observe outbound bookingIntake/created event")
             if ev is not None:
                 events_observed += 1
             if mode == "replay":
@@ -1331,8 +1312,8 @@ def _run_chess_room_booking(
 
         # Independent readback of dual derived targets via MQTT query
         target_order_ids = created_order_ids if mode == "live-stream" else {last_order_id}
-        target_sample_keys = created_sample_keys if mode == "live-stream" else {last_sample_key}
-        evt_filters = {"operationId": last_sample_key} if mode == "replay" else None
+        target_intake_keys = created_intake_keys if mode == "live-stream" else {last_intake_key}
+        evt_filters = {"operationId": last_intake_key} if mode == "replay" else None
         deadline = time.monotonic() + max(timeout, 25.0)
         while True:
             evts, evt_matched, rec2 = _query_last_page_or_find(
@@ -1342,7 +1323,7 @@ def _run_chess_room_booking(
                     e for e in rows
                     if e.get("orderId") is not None
                     and extract_id(e.get("orderId")) in target_order_ids
-                    and (e.get("operationId") in target_sample_keys or e.get("sampleKey") in target_sample_keys)
+                    and (e.get("operationId") in target_intake_keys or e.get("intakeKey") in target_intake_keys)
                 ],
                 timeout=timeout,
                 resilient=(mode == "live-stream"),
@@ -1355,7 +1336,7 @@ def _run_chess_room_booking(
                     o for o in rows
                     if o.get("orderId") is not None
                     and extract_id(o.get("orderId")) in target_order_ids
-                    and str(o.get("sampleKey") or "").startswith(("CRB-S-", "OCC-", "FIXTURE-SAMPLE-"))
+                    and str(o.get("intakeKey") or "").startswith(("CRB-I-", "OCC-", "FIXTURE-INTAKE-"))
                 ],
                 timeout=timeout,
                 resilient=(mode == "live-stream"),
@@ -1367,7 +1348,7 @@ def _run_chess_room_booking(
                 break
             if time.monotonic() >= deadline:
                 raise ScenarioAssertionError(
-                    f"expected derived roomOccupancy & orderEvent for orderId={last_order_id} sampleKey={last_sample_key}, "
+                    f"expected derived roomOccupancy & orderEvent for orderId={last_order_id} intakeKey={last_intake_key}, "
                     f"got occs={len(occs)} evts={len(evts)}"
                 )
             time.sleep(0.5)
@@ -1375,11 +1356,183 @@ def _run_chess_room_booking(
     return {
         "status": "passed",
         "bookingOrdersCreated": orders_created,
-        "bookingSamplesCreated": samples_created,
+        "bookingIntakesCreated": intakes_created,
         "outboundEventsObserved": events_observed,
         "negativeProbesPassed": negative_probes_passed,
         "derivedOccupanciesMatched": derived_occupancies,
         "derivedOrderEventsMatched": derived_events,
+        "reconnects": reconnects,
+    }
+
+
+def _run_member_loyalty(
+    *,
+    mode: str,
+    cycles: int,
+    interval_seconds: float,
+    spike_every: int,
+    duration_seconds: float | None = None,
+    run_id: str,
+    namespace: str,
+    mqtt_url: str,
+    api_keys: dict[str, str],
+    ca_file: Path | None,
+    trust_leaf: bool,
+    target_address: str | None,
+    timeout: float,
+    ledger: LedgerWriter,
+) -> dict[str, Any]:
+    api_key = api_keys["primary"]
+    base = "member-loyalty/memberLoyalty"
+    pos_id = f"ml-pos-{run_id}"
+    obs_id = f"ml-board-{run_id}"
+
+    syncs_created = 0
+    events_observed = 0
+    negative_probes_passed = 0
+    rewards_observed = 0
+    reconnects = 0
+
+    with _open_client(
+        mqtt_url=mqtt_url,
+        namespace=namespace,
+        client_id=obs_id,
+        api_key=api_key,
+        protocol="5.0",
+        ca_file=ca_file,
+        trust_leaf=trust_leaf,
+        target_address=target_address,
+        timeout=timeout,
+        subscriptions=[f"{base}/loyaltyOrderSync/created"],
+    ) as observer, _open_client(
+        mqtt_url=mqtt_url,
+        namespace=namespace,
+        client_id=pos_id,
+        api_key=api_key,
+        protocol="5.0",
+        ca_file=ca_file,
+        trust_leaf=trust_leaf,
+        target_address=target_address,
+        timeout=timeout,
+        subscriptions=[f"replies/{pos_id}"],
+    ) as pos_cli:
+        members = _call_and_record(
+            pos_cli, ledger, app="member-loyalty", role="lookup-member",
+            topic=f"{base}/member/query", payload={"pageSize": 20},
+            expected_statuses=("succeeded",), timeout=timeout,
+        ).get("values") or []
+        member_row = next((m for m in members if str(m.get("status") or "active") == "active"), None)
+        require_cond(member_row is not None, "no active member in member-loyalty; seed master data first")
+        member_id = extract_id(member_row["id"])
+
+        policies = _call_and_record(
+            pos_cli, ledger, app="member-loyalty", role="lookup-rewardPolicy",
+            topic=f"{base}/rewardPolicy/query", payload={"pageSize": 20},
+            expected_statuses=("succeeded",), timeout=timeout,
+        ).get("values") or []
+        policy_row = next((p for p in policies if str(p.get("status") or "active") == "active"), None)
+        require_cond(policy_row is not None, "no active rewardPolicy in member-loyalty; seed master data first")
+        policy_id = extract_id(policy_row["id"])
+
+        now = datetime.now(timezone.utc) - timedelta(seconds=max(2, cycles) * 2 + 5)
+        stream_start = time.monotonic()
+        stream_deadline = (stream_start + duration_seconds) if (mode == "live-stream" and duration_seconds is not None and duration_seconds > 0) else None
+        prev_dt: datetime | None = None
+        idx = 0
+        while True:
+            if mode == "live-stream" and _ensure_connected(observer):
+                reconnects += 1
+            cycle_dt = _monotonic_utc_now(prev_dt) if mode == "live-stream" else (now + timedelta(seconds=idx * 2 + 1))
+            prev_dt = cycle_dt
+            stamp = utc_iso(cycle_dt)
+
+            if mode == "replay" or (spike_every == 0 or (idx + 1) % spike_every != 0):
+                norm_payload = {
+                    "syncNo": f"ML-MQTT-SY-{run_id.upper()}-{idx:04d}N",
+                    "externalStoreCode": "VMI-ST-MQTT-01",
+                    "externalOrderNo": f"VMI-MQTT-RO-{run_id.upper()}-{idx:04d}N",
+                    "memberId": {"id": member_id},
+                    "policyId": {"id": policy_id},
+                    "orderAmount": 80.0,
+                    "occurredAt": stamp,
+                }
+                r_norm = _call_and_record(
+                    pos_cli, ledger, app="member-loyalty", role="sync-below-threshold",
+                    topic=f"{base}/loyaltyOrderSync/create", payload=norm_payload,
+                    expected_statuses=("succeeded", "accepted"), timeout=timeout,
+                )
+                syncs_created += 1
+                if observer.wait_event(
+                    lambda m, rid=str(r_norm.get("id")): m.topic == f"{base}/loyaltyOrderSync/created" and str(m.json().get("id")) == rid,
+                    timeout=min(timeout, 8.0),
+                ) is not None:
+                    events_observed += 1
+
+            if mode == "replay" or (spike_every > 0 and (idx + 1) % spike_every == 0):
+                high_payload = {
+                    "syncNo": f"ML-MQTT-SY-{run_id.upper()}-{idx:04d}H",
+                    "externalStoreCode": "VMI-ST-MQTT-01",
+                    "externalOrderNo": f"VMI-MQTT-RO-{run_id.upper()}-{idx:04d}H",
+                    "memberId": {"id": member_id},
+                    "policyId": {"id": policy_id},
+                    "orderAmount": 1280.0,
+                    "occurredAt": stamp,
+                }
+                r_high = _call_and_record(
+                    pos_cli, ledger, app="member-loyalty", role="sync-reward-trigger",
+                    topic=f"{base}/loyaltyOrderSync/create", payload=high_payload,
+                    expected_statuses=("accepted",), timeout=timeout,
+                )
+                require_cond(int(r_high.get("effectCount") or 0) >= 1, f"expected loyaltyOrderSync effectCount >= 1, got {r_high}")
+                syncs_created += 1
+                ev_high = observer.wait_event(
+                    lambda m, rid=str(r_high.get("id")): m.topic == f"{base}/loyaltyOrderSync/created" and str(m.json().get("id")) == rid,
+                    timeout=min(timeout, 8.0),
+                )
+                if mode == "replay":
+                    require_cond(ev_high is not None, "did not observe outbound loyaltyOrderSync/created event")
+                if ev_high is not None:
+                    events_observed += 1
+
+            if mode == "replay":
+                break
+            if not _sleep_until_next_cycle(
+                stream_start=stream_start,
+                idx=idx,
+                interval_seconds=interval_seconds,
+                cycles=cycles,
+                stream_deadline=stream_deadline,
+            ):
+                break
+            idx += 1
+
+        if mode == "replay":
+            _call_and_record(
+                pos_cli, ledger, app="member-loyalty", role="neg-closed-reward-create",
+                topic=f"{base}/creditReward/create",
+                payload={"rewardCode": f"RW-FORGE-{run_id}", "memberId": {"id": member_id}, "policyId": {"id": policy_id}, "rewardPoints": 100.0},
+                expected_statuses=("rejected",), timeout=timeout,
+            )
+            negative_probes_passed += 1
+
+        rewards_res = _call_and_record(
+            pos_cli, ledger, app="member-loyalty", role="readback-creditReward",
+            topic=f"{base}/creditReward/query", payload={"pageSize": 100},
+            expected_statuses=("succeeded",), timeout=timeout,
+        )
+        rewards = rewards_res.get("values") or []
+        if mode == "replay":
+            require_cond(len(rewards) >= 1, "expected derived creditReward rows after loyaltyOrderSync")
+        rewards_observed = len(rewards)
+
+    return {
+        "status": "passed",
+        "memberId": member_id,
+        "policyId": policy_id,
+        "orderSyncsCreated": syncs_created,
+        "outboundEventsObserved": events_observed,
+        "negativeProbesPassed": negative_probes_passed,
+        "derivedRewardsObserved": rewards_observed,
         "reconnects": reconnects,
     }
 
@@ -1426,6 +1579,13 @@ def run_scenarios(
         if app == "chess-room-booking":
             return _run_chess_room_booking(
                 mode=mode, cycles=cycles, interval_seconds=interval_seconds,
+                duration_seconds=duration_seconds, run_id=rid, namespace=namespace, mqtt_url=mqtt_url,
+                api_keys=keys, ca_file=ca_file, trust_leaf=trust_leaf, target_address=target_address,
+                timeout=timeout, ledger=ledger,
+            )
+        if app == "member-loyalty":
+            return _run_member_loyalty(
+                mode=mode, cycles=cycles, interval_seconds=interval_seconds, spike_every=spike_every,
                 duration_seconds=duration_seconds, run_id=rid, namespace=namespace, mqtt_url=mqtt_url,
                 api_keys=keys, ca_file=ca_file, trust_leaf=trust_leaf, target_address=target_address,
                 timeout=timeout, ledger=ledger,

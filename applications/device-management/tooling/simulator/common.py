@@ -10,12 +10,13 @@ from pathlib import Path
 
 ENTITIES = ('location', 'category', 'device', 'telemetry', 'alarm', 'maintenance')
 RELATIONS = {'location': {'parent': 'location'}, 'device': {'category': 'category', 'location': 'location'},
-             'telemetry': {'device': 'device'}, 'alarm': {'device': 'device'}, 'maintenance': {'device': 'device'}}
+             'telemetry': {'device': 'device'}, 'alarm': {'device': 'device'},
+             'maintenance': {'device': 'device', 'alarm': 'alarm'}}
 OPERATIONS = {
     e: ('query', 'get', 'create', 'update')
-    if e in ENTITIES[:3]
+    if e in ('location', 'category', 'device', 'maintenance')
     else ('query', 'get', 'create')
-    if e in ('telemetry', 'maintenance')
+    if e == 'telemetry'
     else ('query', 'get')
     for e in ENTITIES
 }
@@ -74,7 +75,7 @@ def gateway_result(value):
 
     Do not relax configuration/input timestamp parsing or infer the process timezone.
     """
-    datetime_fields = {'sampledAt', 'occurredAt', 'performedAt', 'lastSeenAt', 'acknowledgedAt', 'resolvedAt'}
+    datetime_fields = {'sampledAt', 'occurredAt', 'performedAt', 'completedAt', 'lastSeenAt', 'acknowledgedAt', 'resolvedAt', 'maintainedAt', 'retiredAt'}
     if isinstance(value, dict):
         result = {}
         for key, item in value.items():

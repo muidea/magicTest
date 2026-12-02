@@ -8,7 +8,7 @@ import sys
 
 # Support `python3 -I ~/.../simulator.py` without importing from the caller's cwd.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from simulator.client import Gateway
+from simulator.client import ActionClient, Gateway
 from simulator.common import Failure, dumps, home_path, load, private_directory, require, write_json
 from simulator.config import DEFAULT_URL, SCENARIOS, configure, validate
 from simulator.journal import Journal
@@ -23,6 +23,8 @@ def parser():
     init.add_argument('--api-key-file', required=True)
     init.add_argument('--run-dir', required=True)
     init.add_argument('--service-url', default=DEFAULT_URL)
+    init.add_argument('--action-url', default=None)
+    init.add_argument('--action-token-file', default=None)
     init.add_argument('--run-id', default=None)
     init.add_argument('--anchor', default=None)
     init.add_argument('--scenario', choices=SCENARIOS, default='live-stream-v1')
@@ -47,7 +49,7 @@ def main(argv=None):
         directory = home_path(args.run_dir)
         require(not directory.exists(), 'run directory already exists; use its config to resume')
         config = configure(args.service_url, args.api_key_file, str(directory), args.run_id or secrets.token_hex(6).upper(),
-                           args.anchor, args.scenario)
+                           args.anchor, args.scenario, action_url=args.action_url, action_token_file=args.action_token_file)
         config['tls'] = {'caFile': args.ca_file, 'trustLeaf': not args.ca_is_root}
         validate(config)
         plan = build(config)
@@ -71,8 +73,10 @@ def main(argv=None):
         runner = None
         try:
             client = Gateway(config, journal)
+            action_client = ActionClient(config, journal) if config.get('actionUrl') else None
             runner = Runner(config, plan, journal, client,
-                            lambda phase, done, total: print(dumps({'phase': phase, 'done': done, 'total': total}), flush=True))
+                            lambda phase, done, total: print(dumps({'phase': phase, 'done': done, 'total': total}), flush=True),
+                            action_client=action_client)
             totals = runner.preflight()
             if args.mode == 'probe':
                 print(dumps({'status': 'reachable', 'serviceUrl': config['serviceUrl'], 'totals': totals,
@@ -84,7 +88,10 @@ def main(argv=None):
             elif args.mode == 'collect':
                 runner.collect(args.cycles)
             elif args.mode == 'replay':
-                print(dumps(runner.replay_checks()))
+                replay_res = runner.replay_checks()
+                if action_client is not None:
+                    replay_res['actions'] = runner.execute_actions()
+                print(dumps(replay_res))
             elif args.mode == 'update':
                 changes = load(home_path(args.changes), limit=65536)
                 runner.update(args.entity, args.logical_code, changes.get('fields'), changes.get('expectedFields'))
@@ -94,6 +101,8 @@ def main(argv=None):
                 runner.phase('bootstrap')
                 runner.phase('backfill')
                 runner.collect(args.cycles)
+                if action_client is not None:
+                    runner.execute_actions()
                 print(dumps(runner.verify()))
             print(dumps(journal.summary()))
         finally:

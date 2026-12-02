@@ -202,7 +202,7 @@ func TestVMIDefinitionTool(t *testing.T) {
 				}
 			}
 		}
-		if failure := orm.PreflightSchemaChange(context.Background(), nil, model, p, "vmi_definition_offline"); failure != nil {
+		if failure := orm.PreflightSchemaChange(context.Background(), nil, model, p, application.PkgPrefix); failure != nil {
 			t.Fatalf("%s PreflightSchemaChange: %v", model.GetName(), failure)
 		}
 		schemaPreflight[model.GetName()] = "official public ORM create preflight passed; no SQL exported or executed"
@@ -230,8 +230,8 @@ func TestVMIDefinitionTool(t *testing.T) {
 		t.Fatalf("ValidateRuntimeModels: %v", err)
 	}
 
-	// Verify slice reference rules are preserved on store & goods
-	for _, name := range []string{"store", "goods"} {
+	// Verify slice reference rules are preserved on store & storeInventory, and builtin blocks on consignmentNote
+	for _, name := range []string{"store", "storeInventory"} {
 		ent := byName[name]
 		if ent == nil || ent.WriteRules == nil {
 			t.Fatal("missing entity", name)
@@ -245,33 +245,42 @@ func TestVMIDefinitionTool(t *testing.T) {
 		if !hasSliceRef {
 			t.Fatalf("%s missing shelfIds slice reference rule", name)
 		}
+		if len(ent.WriteRules.Assertions) == 0 {
+			t.Fatalf("%s missing warehouse assertion", name)
+		}
+	}
+	noteEnt := byName["consignmentNote"]
+	if noteEnt == nil || len(noteEnt.BlockInfo) != 4 {
+		t.Fatalf("consignmentNote expected 4 builtin blocks, got %v", noteEnt)
 	}
 
 	// Execute both CreateEffect blocks cleanly across threshold, zero-emit, and invalid inputs
 	positiveCases, negativeCases := 0, 0
-	movementPlan, err := scripteffect.Freeze(byName["goodsInfo"], byName["inventoryAlert"], byName["goodsInfo"].BlockInfo[0])
+	movementPlan, err := scripteffect.Freeze(byName["stockMovement"], byName["inventoryAlert"], byName["stockMovement"].BlockInfo[0])
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		qty      int64
-		expected int
-		severity string
+		direction string
+		qty       int64
+		price     float64
+		expected  int
 	}{
-		{20, 0, ""},
-		{150, 1, "warning"},
-		{600, 1, "critical"},
+		{"out", 20, 68.5, 0},
+		{"in", 150, 68.5, 1},
+		{"out", 60, 120.0, 1},
+		{"in", 600, 68.5, 1},
 	} {
 		rec := map[string]any{
-			"id": "9007199254741001", "lineNo": "MV-TEST-01", "direction": "in",
-			"storeId": "9007199254741002", "goodsId": "9007199254741003", "productInfoId": "9007199254741004",
-			"quantity": tc.qty, "unitPrice": 12.5, "occurredAt": "2026-11-01T00:00:00Z",
-			"version": 1, "createdAt": "2026-11-01T00:00:00Z", "updatedAt": "2026-11-01T00:00:00Z", "updatedBy": "fixture:ops",
+			"id": "9007199254741001", "lineNo": "MV-TEST-01", "direction": tc.direction,
+			"storeId": "9007199254741002", "inventoryId": "9007199254741003", "productSpecId": "9007199254741004",
+			"quantity": tc.qty, "unitPrice": tc.price, "occurredAt": "2026-11-01T00:00:00Z",
+			"version": 1,
 		}
 		raw, _ := json.Marshal(rec)
 		res, err := movementPlan.Calculate(context.Background(), "0123456789abcdef0123456789abcdef", raw)
 		if err != nil || len(res) != tc.expected {
-			t.Fatalf("movement qty %d failed: %v %v", tc.qty, res, err)
+			t.Fatalf("movement %s qty %d failed: %v %v", tc.direction, tc.qty, res, err)
 		}
 		if tc.expected == 1 {
 			if !strings.HasPrefix(res[0].Identity, "VMI-MV-") {
@@ -282,16 +291,16 @@ func TestVMIDefinitionTool(t *testing.T) {
 	}
 	badMove, _ := json.Marshal(map[string]any{
 		"id": "9007199254741001", "lineNo": "MV-BAD", "direction": "invalid",
-		"storeId": "9007199254741002", "goodsId": "9007199254741003", "productInfoId": "9007199254741004",
+		"storeId": "9007199254741002", "inventoryId": "9007199254741003", "productSpecId": "9007199254741004",
 		"quantity": 200, "unitPrice": 12.5, "occurredAt": "2026-11-01T00:00:00Z",
-		"version": 1, "createdAt": "2026-11-01T00:00:00Z", "updatedAt": "2026-11-01T00:00:00Z", "updatedBy": "fixture:ops",
+		"version": 1,
 	})
 	if _, err := movementPlan.Calculate(context.Background(), "0123456789abcdef0123456789abcdef", badMove); err == nil {
 		t.Fatal("invalid movement direction accepted")
 	}
 	negativeCases++
 
-	orderPlan, err := scripteffect.Freeze(byName["goodsItem"], byName["inventoryAlert"], byName["goodsItem"].BlockInfo[0])
+	linePlan, err := scripteffect.Freeze(byName["replenishmentLine"], byName["inventoryAlert"], byName["replenishmentLine"].BlockInfo[0])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,31 +313,31 @@ func TestVMIDefinitionTool(t *testing.T) {
 		{5200.0, 1},
 	} {
 		rec := map[string]any{
-			"id": "9007199254741010", "itemCode": "IT-TEST-01",
-			"orderId": "9007199254741011", "storeId": "9007199254741002", "goodsId": "9007199254741003",
+			"id": "9007199254741010", "itemCode": "RL-TEST-01",
+			"orderId": "9007199254741011", "storeId": "9007199254741002", "inventoryId": "9007199254741003",
 			"quantity": 10, "unitPrice": tc.subtotal / 10, "subtotal": tc.subtotal, "occurredAt": "2026-11-01T00:00:00Z",
-			"version": 1, "createdAt": "2026-11-01T00:00:00Z", "updatedAt": "2026-11-01T00:00:00Z", "updatedBy": "fixture:ops",
+			"version": 1,
 		}
 		raw, _ := json.Marshal(rec)
-		res, err := orderPlan.Calculate(context.Background(), "0123456789abcdef0123456789abcdef", raw)
+		res, err := linePlan.Calculate(context.Background(), "0123456789abcdef0123456789abcdef", raw)
 		if err != nil || len(res) != tc.expected {
-			t.Fatalf("order item subtotal %v failed: %v %v", tc.subtotal, res, err)
+			t.Fatalf("replenishment line subtotal %v failed: %v %v", tc.subtotal, res, err)
 		}
 		if tc.expected == 1 {
-			if !strings.HasPrefix(res[0].Identity, "VMI-OR-") {
-				t.Fatalf("unexpected order alert identity: %s", res[0].Identity)
+			if !strings.HasPrefix(res[0].Identity, "VMI-RL-") {
+				t.Fatalf("unexpected replenishment line alert identity: %s", res[0].Identity)
 			}
 			positiveCases++
 		}
 	}
-	badItem, _ := json.Marshal(map[string]any{
-		"id": "9007199254741010", "itemCode": "IT-BAD",
-		"orderId": "9007199254741011", "storeId": "9007199254741002", "goodsId": "9007199254741003",
+	badLine, _ := json.Marshal(map[string]any{
+		"id": "9007199254741010", "itemCode": "RL-BAD",
+		"orderId": "9007199254741011", "storeId": "9007199254741002", "inventoryId": "9007199254741003",
 		"quantity": 0, "unitPrice": 100.0, "subtotal": 2000.0, "occurredAt": "2026-11-01T00:00:00Z",
-		"version": 1, "createdAt": "2026-11-01T00:00:00Z", "updatedAt": "2026-11-01T00:00:00Z", "updatedBy": "fixture:ops",
+		"version": 1,
 	})
-	if _, err := orderPlan.Calculate(context.Background(), "0123456789abcdef0123456789abcdef", badItem); err == nil {
-		t.Fatal("invalid order item quantity 0 accepted")
+	if _, err := linePlan.Calculate(context.Background(), "0123456789abcdef0123456789abcdef", badLine); err == nil {
+		t.Fatal("invalid replenishment line quantity 0 accepted")
 	}
 	negativeCases++
 

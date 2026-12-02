@@ -40,18 +40,20 @@ class FakeGateway:
                 raise sim.Failure('Gateway HTTP 400; body withheld')
         value_id = 9007199254740993 + self.writes
         stored = {'id': value_id, 'version': 1, **copy.deepcopy(fields)}
+        if entity == 'bookingRule' and not stored.get('ruleCode'):
+            stored['ruleCode'] = f'BRL-20261101000000-{1000 + self.writes}'
         if state_rule and state_rule['field'] not in stored:
             stored[state_rule['field']] = state_rule['initial']
         self.records[entity].append(stored)
         receipt = {
-            'apiVersion': 'magic.entity-source-write/v1' if entity == 'bookingSample' else 'magic.entity-value-write/v1',
+            'apiVersion': 'magic.entity-source-write/v1' if entity == 'bookingIntake' else 'magic.entity-value-write/v1',
             'operationId': CONTRACT['operationId'],
             'operation': 'create',
             'entity': '/chessRoomBooking/' + entity,
             'id': str(value_id),
             'version': '1',
             'identity': copy.deepcopy(SCOPE),
-            'effectCount': 2 if entity == 'bookingSample' else 0,
+            'effectCount': 2 if entity == 'bookingIntake' else 0,
         }
         if self.failure == 'identity':
             receipt['identity']['generation'] = 2
@@ -85,7 +87,7 @@ class FakeActionClient:
         if fields:
             record.update(copy.deepcopy(fields))
         if rule.get('timeField'):
-            record[rule['timeField']] = record.get('updatedAt')
+            record[rule['timeField']] = '2026-11-01T00:00:00Z'
         if rule.get('subjectField'):
             record[rule['subjectField']] = 'apps:operator'
         record['version'] += 1
@@ -119,20 +121,23 @@ class SimulationTests(unittest.TestCase):
         self.journal.close()
         self.temp.cleanup()
 
-    def add_effects(self):
-        sources = {r['key']: r for r in self.plan['sampleCreates']}
-        for index, item in enumerate(self.plan['derivedExpectations']):
-            expected = sim.resolve(item['expectedValues'], self.journal.data['records'])
-            expected['sampleKey'] = sim.derived_identity(SCOPE['deploymentId'], sources[item['sourceKey']]['values']['sampleKey'])
-            expected['id'] = 9007199254741993 + index
-            self.gateway.records[item['entity']].append(expected)
+    def add_effects(self, plan=None, gateway=None, journal=None, base_id=9007199254741993):
+        plan = plan or self.plan
+        gateway = gateway or self.gateway
+        journal = journal or self.journal
+        sources = {r['key']: r for r in plan['intakeCreates']}
+        for index, item in enumerate(plan['derivedExpectations']):
+            expected = sim.resolve(item['expectedValues'], journal.data['records'])
+            expected['intakeKey'] = sim.derived_identity(SCOPE['deploymentId'], sources[item['sourceKey']]['values']['intakeKey'])
+            expected['id'] = base_id + index
+            gateway.records[item['entity']].append(expected)
 
     def test_full_three_stage_replay_and_no_rewrites(self):
         res = sim.run(self.plan, self.models, self.gateway, self.journal, action_client=self.actions)
         self.assertEqual(res['directConfirmed'], 34)
         self.assertEqual(res['actionsConfirmed'], 18)
-        self.assertEqual(res['samplesConfirmed'], 9)
-        self.assertEqual(self.gateway.writes, 43)  # 34 direct + 9 bookingSample
+        self.assertEqual(res['intakesConfirmed'], 9)
+        self.assertEqual(self.gateway.writes, 43)
         self.assertEqual(self.actions.calls, 18)
 
         self.add_effects()
@@ -143,7 +148,6 @@ class SimulationTests(unittest.TestCase):
         self.assertFalse(verified['taskReceiptsVerified'])
         self.assertFalse(verified['liveAccepted'])
 
-        # Re-running does zero additional writes or actions
         sim.run(self.plan, self.models, self.gateway, self.journal, action_client=self.actions)
         self.assertEqual(self.gateway.writes, 43)
         self.assertEqual(self.actions.calls, 18)
@@ -153,7 +157,7 @@ class SimulationTests(unittest.TestCase):
         self.assertTrue(all(e['id'].isdigit() for e in self.journal.data['records'].values()))
         self.assertEqual(self.journal.path.stat().st_mode & 0o777, 0o600)
 
-    def test_seed_and_live_stream_modes_execute_cleanly(self):
+    def test_seed_and_live_stream_and_incremental_modes_execute_cleanly(self):
         for mode, cycles in (('seed', 4), ('live-stream', 3)):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
                 gw = FakeGateway(self.models)
@@ -165,18 +169,27 @@ class SimulationTests(unittest.TestCase):
                     if mode == 'seed':
                         self.assertEqual(res['directConfirmed'], 20)
                         self.assertEqual(res['actionsConfirmed'], 4)
-                        self.assertEqual(res['samplesConfirmed'], 0)
+                        self.assertEqual(res['intakesConfirmed'], 0)
                         v = sim.verify(p, self.models, gw, jn)
                         self.assertEqual(v['totalRecords'], 20)
+
+                        # Now run an incremental live-stream batch on the same populated instance!
+                        with tempfile.TemporaryDirectory() as tmp2:
+                            jn2 = sim.Journal(Path(tmp2) / 'live-inc', {'mode': 'live-stream'})
+                            try:
+                                p2 = sim.checked_plan(sim.simulation_plan('2026-11-22T10:00:00Z', 'run-inc-01', mode='live-stream', cycles=2), self.models)
+                                res2 = sim.run(p2, self.models, gw, jn2, action_client=ac, allow_existing=True)
+                                self.assertEqual(res2['directConfirmed'], 24)
+                                self.assertEqual(res2['intakesConfirmed'], 2)
+                                self.add_effects(p2, gw, jn2, base_id=9007199254748000)
+                                v2 = sim.verify(p2, self.models, gw, jn2, allow_existing=True)
+                                self.assertEqual(v2['derivedReadbackConfirmed'], 4)
+                            finally:
+                                jn2.close()
                     else:
-                        self.assertEqual(res['directConfirmed'], 25)  # 20 + 3 orders + 1 complaint + 1 entry
-                        self.assertEqual(res['samplesConfirmed'], 3)
-                        sources = {r['key']: r for r in p['sampleCreates']}
-                        for idx, item in enumerate(p['derivedExpectations']):
-                            exp = sim.resolve(item['expectedValues'], jn.data['records'])
-                            exp['sampleKey'] = sim.derived_identity(SCOPE['deploymentId'], sources[item['sourceKey']]['values']['sampleKey'])
-                            exp['id'] = 9007199254745000 + idx
-                            gw.records[item['entity']].append(exp)
+                        self.assertEqual(res['directConfirmed'], 25)
+                        self.assertEqual(res['intakesConfirmed'], 3)
+                        self.add_effects(p, gw, jn, base_id=9007199254745000)
                         v = sim.verify(p, self.models, gw, jn)
                         self.assertEqual(v['derivedReadbackConfirmed'], 6)
                         self.assertEqual(v['totalRecords'], 34)

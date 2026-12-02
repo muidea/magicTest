@@ -37,7 +37,7 @@ func TestChessRoomDefinitionTool(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, ok := target.(*pc.ApplicationDefinitionView); ok {
-			err = definitionjson.DecodeProjection(raw, target) // Same legacy metadata projection as Parse.
+			err = definitionjson.DecodeProjection(raw, target)
 		} else {
 			err = definitionjson.Decode(raw, target)
 		}
@@ -169,8 +169,8 @@ func TestChessRoomDefinitionTool(t *testing.T) {
 	if parsed.Artifact.Pages.NavigationMode != rc.PageNavigationModeTree {
 		t.Fatalf("expected navigationMode tree, got %q", parsed.Artifact.Pages.NavigationMode)
 	}
-	if len(parsed.Artifact.Pages.Pages) != 19 {
-		t.Fatalf("expected 19 pages, got %d", len(parsed.Artifact.Pages.Pages))
+	if len(parsed.Artifact.Pages.Pages) != 24 {
+		t.Fatalf("expected 24 pages, got %d", len(parsed.Artifact.Pages.Pages))
 	}
 	if err := applicationpagecapability.Validate(parsed.Artifact.Pages); err != nil {
 		t.Fatalf("applicationpagecapability.Validate: %v", err)
@@ -178,13 +178,13 @@ func TestChessRoomDefinitionTool(t *testing.T) {
 	runtime := applicationpagecapability.Inspect(parsed.Artifact.Pages)
 	if !runtime.Ready {
 		raw, _ := json.MarshalIndent(runtime, "", "  ")
-		t.Fatalf("page runtime capability: %s", raw)
+		t.Fatalf("pageRuntimeInspection not ready: %s", raw)
 	}
 	if err := pc.FreezeApplicationAuthorization(parsed.Artifact.Application, parsed.Artifact.Entities); err != nil {
 		t.Fatalf("pc.FreezeApplicationAuthorization: %v", err)
 	}
-	if len(parsed.Artifact.Application.Authorization.EntityActions) != 19 {
-		t.Fatalf("expected 19 entityActions, got %d", len(parsed.Artifact.Application.Authorization.EntityActions))
+	if len(parsed.Artifact.Application.Authorization.EntityActions) != 24 {
+		t.Fatalf("expected 24 entityActions, got %d", len(parsed.Artifact.Application.Authorization.EntityActions))
 	}
 	if len(parsed.Artifact.Application.Authorization.Templates) != 5 {
 		t.Fatalf("expected 5 CAS templates, got %d", len(parsed.Artifact.Application.Authorization.Templates))
@@ -235,7 +235,7 @@ func TestChessRoomDefinitionTool(t *testing.T) {
 	if err := scripteffect.ValidateRuntimeModels(projected); err != nil {
 		t.Fatal(err)
 	}
-	source := byName["bookingSample"]
+	source := byName["bookingIntake"]
 	positiveCases, negativeCases := 0, 0
 	for _, block := range source.BlockInfo {
 		targetKey := block.StageInfo.Functions[bc.Insert].CreateEffect.TargetEntity
@@ -246,14 +246,23 @@ func TestChessRoomDefinitionTool(t *testing.T) {
 		}
 		for _, status := range []string{"pending_confirmation", "confirmed", "in_use", "completed", "merchant_rejected", "customer_canceled", "merchant_canceled", "pending_expired", "no_show"} {
 			for _, precision := range []string{"", ".000", ".1", ".125"} {
-				record := map[string]any{"id": "9007199254740993", "sampleKey": "FIXTURE-SAMPLE-offline-" + status, "merchantId": "9007199254740995", "storeId": "9007199254740997", "roomId": "9007199254740999", "orderId": "9007199254741001", "startAt": "2026-10-26T08:00:00" + precision + "Z", "endAt": "2026-10-26T08:45:00" + precision + "Z", "status": status, "holdUntil": nil, "releasedAt": nil, "releaseReason": nil, "version": 1, "createdAt": "2026-10-26T00:00:00Z", "updatedAt": "2026-10-26T00:00:00Z", "updatedBy": "fixture:operator"}
+				record := map[string]any{
+					"id": "9007199254740993", "intakeKey": "CRB-CHK-" + strings.ToUpper(status),
+					"merchantId": "9007199254740995", "storeId": "9007199254740997",
+					"roomId": "9007199254740999", "orderId": "9007199254741001",
+					"allocationRevision": 1, "eventSequence": 1, "eventType": "channel_sync",
+					"actorSubject": "simulator:check", "reason": "渠道同步校验",
+					"startAt": "2026-10-26T12:00:00" + precision + "Z",
+					"endAt": "2026-10-26T13:00:00" + precision + "Z",
+					"status": status, "holdUntil": nil, "releasedAt": nil, "releaseReason": nil, "version": 1,
+				}
 				active := status == "pending_confirmation" || status == "confirmed" || status == "in_use"
 				if status == "pending_confirmation" || status == "pending_expired" {
-					record["holdUntil"] = "2026-10-26T07:45:00Z"
+					record["holdUntil"] = "2026-10-26T11:45:00" + precision + "Z"
 				}
 				if !active {
-					record["releasedAt"] = "2026-10-26T08:45:00" + precision + "Z"
-					record["releaseReason"] = "fixture:" + status
+					record["releasedAt"] = "2026-10-26T13:00:00" + precision + "Z"
+					record["releaseReason"] = "intake:" + status
 				}
 				calculate := func(values map[string]any, deployment string) []scripteffect.CandidateCreate {
 					raw, err := json.Marshal(values)
@@ -274,7 +283,7 @@ func TestChessRoomDefinitionTool(t *testing.T) {
 					t.Fatal("derived identity escaped deployment isolation")
 				}
 				item := candidates[0]
-				if item.Entity != targetKey || !strings.HasPrefix(item.Identity, "CRB-S-") {
+				if item.Entity != targetKey || !strings.HasPrefix(item.Identity, "CRB-I-") {
 					t.Fatal("wrong target/identity")
 				}
 				fields := map[string]bc.EntityValueWriteField{}
@@ -284,21 +293,21 @@ func TestChessRoomDefinitionTool(t *testing.T) {
 				if fields["orderId"].Reference == nil || fields["orderId"].Reference.ID != "9007199254741001" {
 					t.Fatal("reference precision lost")
 				}
-				if string(fields["sampleKey"].Value) != `"`+item.Identity+`"` {
-					t.Fatal("sample identity mapping mismatch")
+				if string(fields["intakeKey"].Value) != `"`+item.Identity+`"` {
+					t.Fatal("intake identity mapping mismatch")
 				}
 				if _, exists := fields["version"]; exists {
 					t.Fatal("version must be owner allocated")
 				}
-				if block.Key == "sample-occupancy" {
+				if block.Key == "intake-occupancy" {
 					state := "released"
 					if active {
 						state = "active"
 					}
-					if string(fields["state"].Value) != `"`+state+`"` || fields["roomId"].Reference.ID != "9007199254740999" || string(fields["allocationRevision"].Value) != "1" {
-						t.Fatal("occupancy mapping mismatch")
+					if string(fields["state"].Value) != `"`+state+`"` || fields["roomId"].Reference.ID != "9007199254740999" || string(fields["allocationRevision"].Value) != "1" || string(fields["durationMinutes"].Value) != "60" || string(fields["isPeakWindow"].Value) != "true" {
+						t.Fatalf("occupancy mapping mismatch: state=%s dur=%s peak=%s", fields["state"].Value, fields["durationMinutes"].Value, fields["isPeakWindow"].Value)
 					}
-				} else if string(fields["toStatus"].Value) != `"`+status+`"` || string(fields["eventType"].Value) != `"fixture_snapshot"` || string(fields["operationId"].Value) != `"`+record["sampleKey"].(string)+`"` {
+				} else if string(fields["toStatus"].Value) != `"`+status+`"` || string(fields["eventType"].Value) != `"channel_sync"` || string(fields["operationId"].Value) != `"`+record["intakeKey"].(string)+`"` {
 					t.Fatal("event mapping mismatch")
 				}
 				positiveCases++
@@ -306,20 +315,21 @@ func TestChessRoomDefinitionTool(t *testing.T) {
 					continue
 				}
 				invalid := []map[string]any{
-					{"sampleKey": "production-unmarked"}, {"sampleKey": "FIXTURE-SAMPLE-"}, {"status": "unknown"},
-					{"endAt": record["startAt"]}, {"startAt": "2026-02-30T08:00:00Z"},
-					{"endAt": "2026-10-26T08:45:00.0001Z"}, {"endAt": "2026-10-26T08:45:00+08:00"},
-					{"endAt": "2026-10-26T25:45:00Z"}, {"orderId": "9007199254741001.0"},
+					{"intakeKey": "ab"}, {"intakeKey": "bad-lowercase"}, {"status": "unknown"},
+					{"endAt": record["startAt"]}, {"startAt": "2026-02-30T12:00:00Z"},
+					{"endAt": "2026-10-26T13:00:00.0001Z"}, {"endAt": "2026-10-26T13:00:00+08:00"},
+					{"endAt": "2026-10-26T25:00:00Z"}, {"allocationRevision": 0}, {"eventSequence": 0},
+					{"eventType": "invalid_event"}, {"actorSubject": "   "},
 				}
 				if active {
-					invalid = append(invalid, map[string]any{"releasedAt": "2026-10-26T08:45:00Z"}, map[string]any{"releaseReason": "fixture:released"})
+					invalid = append(invalid, map[string]any{"releasedAt": "2026-10-26T13:00:00Z"}, map[string]any{"releaseReason": "intake:released"})
 				} else {
 					invalid = append(invalid, map[string]any{"releasedAt": nil}, map[string]any{"releaseReason": " "}, map[string]any{"releasedAt": "bad"})
 				}
 				if status == "pending_confirmation" || status == "pending_expired" {
-					invalid = append(invalid, map[string]any{"holdUntil": nil}, map[string]any{"holdUntil": "2026-10-26T09:00:00Z"})
+					invalid = append(invalid, map[string]any{"holdUntil": nil}, map[string]any{"holdUntil": "2026-10-26T14:00:00Z"})
 				} else {
-					invalid = append(invalid, map[string]any{"holdUntil": "2026-10-26T07:45:00Z"})
+					invalid = append(invalid, map[string]any{"holdUntil": "2026-10-26T11:45:00Z"})
 				}
 				for _, changes := range invalid {
 					bad := map[string]any{}
@@ -331,7 +341,7 @@ func TestChessRoomDefinitionTool(t *testing.T) {
 					}
 					raw, _ := json.Marshal(bad)
 					if _, err := plan.Calculate(context.Background(), "0123456789abcdef0123456789abcdef", raw); err == nil {
-						t.Fatalf("%s/%s accepted invalid sample: %v", block.Key, status, changes)
+						t.Fatalf("%s/%s accepted invalid intake: %v", block.Key, status, changes)
 					}
 					negativeCases++
 				}

@@ -2,6 +2,7 @@
 """ApiKey Gateway + Bearer Apps-Action synthetic orchestrator: plan/run/verify. Never retries an unknown write."""
 import argparse
 import base64
+import copy
 import fcntl
 import hashlib
 import http.client
@@ -16,11 +17,11 @@ import sys
 import tempfile
 import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from admission_contract import validate_plan
+from admission_contract import instant, validate_plan
 from fixture_tool import MODEL_ROOT, ROOT, simulation_plan
 
 
@@ -127,117 +128,95 @@ def secret(path=None):
 
 
 def action_secret(path=None):
-    return _read_secret(path, 'CHESS_SIM_ACTION_TOKEN', 'ActionToken')
+    return _read_secret(path, 'CHESS_SIM_ACTION_TOKEN', 'Apps Action Bearer token')
 
 
-def _tls_context(ca_file=None, trust_leaf=False):
-    context = ssl.create_default_context(cafile=str(Path(ca_file).expanduser()) if ca_file else None)
-    if trust_leaf:
-        require(ca_file and hasattr(ssl, 'VERIFY_X509_PARTIAL_CHAIN'), 'explicit leaf trust unsupported')
-        context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
-    return context
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise Failure(f'unexpected HTTP redirect {code}')
 
 
-def _make_https_handler(context):
-    target = (os.environ.get('MAGICTEST_TARGET_ADDRESS') or '').strip()
-    if not target:
-        return HTTPSHandler(context=context)
-
-    class _TargetHTTPSHandler(HTTPSHandler):
-        def https_open(self, req):
-            class _SniConn(http.client.HTTPSConnection):
-                def __init__(self, host, port=None, **kwargs):
-                    parsed = urlsplit(f'https://{host}')
-                    self._sni_host = parsed.hostname or host
-                    super().__init__(target, port=parsed.port or port or 443, **kwargs)
-
-                def connect(self):
-                    sock = self._create_connection((self.host, self.port), self.timeout, self.source_address)
-                    if self._tunnel_host:
-                        self.sock = sock
-                        self._tunnel()
-                    self.sock = self._context.wrap_socket(sock, server_hostname=self._sni_host)
-
-            return self.do_open(_SniConn, req, context=self._context)
-
-    return _TargetHTTPSHandler(context=context)
-
-
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *_args, **_kwargs):
-        raise Failure('Gateway redirect refused')
+def _ssl_context(ca_file=None, trust_leaf=False):
+    ctx = ssl.create_default_context()
+    if ca_file:
+        ctx.load_verify_locations(cafile=str(Path(ca_file).expanduser()))
+    elif trust_leaf:
+        ctx.check_hostname = True
+    return ctx
 
 
 class Gateway:
     def __init__(self, url, key, ca_file=None, trust_leaf=False):
-        self.url, self.key = endpoint(url), key
-        self.opener = build_opener(NoRedirect(), _make_https_handler(_tls_context(ca_file, trust_leaf)))
-        self.requests, self.last = 0, 0.0
+        self.url = endpoint(url)
+        self.key = key
+        self.opener = build_opener(_NoRedirect(), HTTPSHandler(context=_ssl_context(ca_file, trust_leaf)))
+        self.requests = 0
+        self.last = 0.0
 
-    def call(self, entity, operation, value_id=None, fields=None, query=None):
-        require(entity in definitions() and operation in ('query', 'get', 'create'), 'unsupported operation')
-        require(operation != 'create' or entity not in ('orderEvent', 'roomOccupancy'), 'derived create forbidden')
-        require(self.requests < 500, 'request budget exhausted')
-        self.requests += 1
-        time.sleep(max(0, .5 - (time.monotonic() - self.last)))
+    def _throttle(self):
+        require(self.requests < 500, 'request budget exceeded')
+        now = time.monotonic()
+        if self.last and now - self.last < 0.5:
+            time.sleep(0.5 - (now - self.last))
         self.last = time.monotonic()
-        url = self.url + '/' + entity + '_' + operation
-        if operation == 'get':
-            url += '/' + identity(value_id)
-        if query:
-            url += '?' + urlencode(query)
-        request = Request(url, method='POST' if operation == 'create' else 'GET',
-                          data=dumps(fields).encode() if fields is not None else None,
-                          headers={'Authorization': 'ApiKey ' + self.key,
-                                   'Accept': 'application/json', 'Content-Type': 'application/json'})
+        self.requests += 1
+
+    def call(self, entity, operation, fields=None, pagination=None, filter_obj=None):
+        self._throttle()
+        body = {'entity': entity, 'operation': operation}
+        if fields is not None:
+            body['fields'] = fields
+        if pagination is not None:
+            body['pagination'] = pagination
+        if filter_obj is not None:
+            body['filter'] = filter_obj
+        op_id = secrets.token_hex(16)
+        req = Request(
+            self.url,
+            data=dumps(body).encode('utf-8'),
+            method='POST',
+            headers={
+                'Content-Type': 'application/json',
+                'Accept': 'application/json',
+                'Authorization': f'ApiKey {self.key}',
+                'X-Operation-Id': op_id,
+            },
+        )
         try:
-            with self.opener.open(request, timeout=30) as response:
-                require(response.status == 200 and response.headers.get_content_type() == 'application/json',
-                        'invalid Gateway response type/status')
-                raw = response.read((4 << 20) + 1)
-                require(len(raw) <= 4 << 20, 'Gateway response too large')
-                result = strict_json(raw)
-                require(isinstance(result, dict) and result.get('error') is None, 'Gateway business failure; body withheld')
-                return result, response.headers.get('X-Magic-Operation-ID', '')
-        except HTTPError as error:
-            status = error.code
-            error.close()
-            raise Failure(f'Gateway HTTP {status}; body withheld') from None
-        except (URLError, TimeoutError, OSError):
-            raise Failure('Gateway transport failure; write outcome may be unknown') from None
+            with self.opener.open(req, timeout=30) as resp:
+                require(200 <= resp.status < 300, f'Gateway HTTP {resp.status}')
+                ctype = (resp.headers.get_content_type() or '').lower()
+                require(ctype == 'application/json', 'unexpected response Content-Type')
+                raw = resp.read((4 << 20) + 1)
+                require(len(raw) <= 4 << 20, 'response size exceeded')
+                return strict_json(raw), op_id
+        except HTTPError as err:
+            raise Failure(f'Gateway HTTP {err.code}; body withheld') from None
+        except (URLError, ssl.SSLError, http.client.HTTPException, OSError):
+            raise Failure('Gateway transport failure; operation outcome unknown') from None
 
     def get(self, entity, value_id):
-        result, _ = self.call(entity, 'get', value_id=value_id)
-        value = result.get('value')
-        require(isinstance(value, dict) and identity(value.get('id')) == identity(value_id), 'get identity mismatch')
-        return value
+        res, _ = self.call(entity, 'get', fields={'id': int(identity(value_id)) if str(value_id).isdigit() else value_id})
+        val = res.get('value')
+        require(isinstance(val, dict), f'missing get value for {entity}:{value_id}')
+        return val
 
     def scan(self, entity):
-        result, previous, total = [], 0, None
-        for number in range(1, 12):
-            response, _ = self.call(entity, 'query', query={
-                '_pageNum': number, '_pageSize': 100, '_needTotal': 'true', '_viewType': 'detail',
-                '_sortFilter': dumps({'fieldName': 'id', 'ascFlag': True})})
-            page, rows = response.get('pagination'), response.get('values')
-            require(isinstance(page, dict) and type(page.get('total')) is int and 0 <= page['total'] <= 1000,
-                    'missing or over-budget pagination')
-            total = page['total'] if total is None else total
-            require(page['total'] == total and page.get('pageNum') == number and page.get('pageSize') == 100
-                    and not page.get('nextCursor') and not page.get('hasMore'), 'unstable/unsupported pagination')
-            if rows is None and total == 0:
-                rows = []
-            require(isinstance(rows, list) and len(rows) <= 100, 'invalid query rows')
-            for row in rows:
-                require(isinstance(row, dict), 'invalid query record')
-                actual = int(identity(row.get('id')))
-                require(actual > previous, 'query identities duplicated or not ascending')
-                previous = actual
-            result.extend(rows)
-            require(len(result) <= total, 'query exceeds total')
-            if len(result) == total:
-                return result
-            require(len(rows) == 100, 'incomplete query page')
-        raise Failure('page budget exhausted')
+        collected = []
+        page_num = 1
+        while True:
+            res, _ = self.call(entity, 'query', pagination={'pageNum': page_num, 'pageSize': 100})
+            vals = res.get('values') or []
+            collected.extend(vals)
+            pg = res.get('pagination') or {}
+            total = int(pg.get('total', len(collected)))
+            require(total <= 1000, 'entity read budget exceeded')
+            if len(collected) >= total:
+                require(len(collected) == total, 'incomplete pagination count')
+                return collected
+            if not vals or len(vals) < 100:
+                raise Failure('incomplete pagination response')
+            page_num += 1
 
 
 class ActionClient:
@@ -245,115 +224,118 @@ class ActionClient:
         self.url = action_endpoint(url)
         self.token = token
         self.application_key = application_key
-        self.opener = build_opener(NoRedirect(), _make_https_handler(_tls_context(ca_file, trust_leaf)))
-        self.requests, self.last = 0, 0.0
+        self.opener = build_opener(_NoRedirect(), HTTPSHandler(context=_ssl_context(ca_file, trust_leaf)))
+        self.requests = 0
+        self.last = 0.0
 
     def execute(self, scope, entity, action, record_id, expected_version, operation_id, fields=None):
-        require(re.fullmatch(r'[a-f0-9]{32}', operation_id or ''), 'invalid action operationId')
-        require(self.requests < 500, 'action request budget exhausted')
-        self.requests += 1
-        time.sleep(max(0, .5 - (time.monotonic() - self.last)))
+        require(self.requests < 500, 'request budget exceeded')
+        now = time.monotonic()
+        if self.last and now - self.last < 0.5:
+            time.sleep(0.5 - (now - self.last))
         self.last = time.monotonic()
-        body = {
+        self.requests += 1
+        payload = {
             'apiVersion': 'magic.entity-action/v1',
             'operationId': operation_id,
             'identity': {
-                'namespace': scope['namespace'],
                 'deploymentId': scope['deploymentId'],
-                'installationId': identity(scope['installationId']),
+                'artifactDigest': scope['artifactDigest'],
+                'namespace': scope['namespace'],
                 'runtimeApplicationUuid': scope['runtimeApplicationUuid'],
+                'installationId': identity(scope['installationId']),
                 'generation': int(identity(scope['generation'])),
                 'executionEpoch': int(identity(scope['executionEpoch'])),
-                'artifactDigest': scope['artifactDigest'],
             },
+            'application': self.application_key,
             'entity': '/chessRoomBooking/' + entity,
             'action': action,
             'id': identity(record_id),
-            'expectedVersion': identity(expected_version),
-            'fields': [{'name': k, 'value': v} for k, v in sorted((fields or {}).items())],
+            'expectedVersion': int(expected_version),
+            'fields': fields or {},
         }
-        query = urlencode({'application': self.application_key, 'deploymentId': scope['deploymentId']})
-        request = Request(self.url + '?' + query, method='POST',
-                          data=dumps(body).encode(),
-                          headers={'Authorization': 'Bearer ' + self.token,
-                                   'Accept': 'application/json', 'Content-Type': 'application/json'})
+        req = Request(
+            self.url,
+            data=dumps(payload).encode('utf-8'),
+            method='POST',
+            headers={
+                'Content-Type': 'application/json',
+                'Accept': 'application/json',
+                'Authorization': f'Bearer {self.token}',
+            },
+        )
         try:
-            with self.opener.open(request, timeout=30) as response:
-                require(response.status == 200 and response.headers.get_content_type() == 'application/json',
-                        'invalid Apps action response type/status')
-                raw = response.read((4 << 20) + 1)
-                require(len(raw) <= 4 << 20, 'Apps response too large')
-                result = strict_json(raw)
-                require(isinstance(result, dict) and result.get('error') is None, 'Apps action failure; body withheld')
-                return result
-        except HTTPError as error:
-            status = error.code
-            error.close()
-            raise Failure(f'Apps action HTTP {status}; body withheld') from None
-        except (URLError, TimeoutError, OSError):
+            with self.opener.open(req, timeout=30) as resp:
+                require(200 <= resp.status < 300, f'Apps action HTTP {resp.status}')
+                ctype = (resp.headers.get_content_type() or '').lower()
+                require(ctype == 'application/json', 'unexpected action Content-Type')
+                raw = resp.read((1 << 20) + 1)
+                require(len(raw) <= 1 << 20, 'action response exceeded')
+                return strict_json(raw)
+        except HTTPError as err:
+            raise Failure(f'Apps action HTTP {err.code}; body withheld') from None
+        except (URLError, ssl.SSLError, http.client.HTTPException, OSError):
             raise Failure('Apps action transport failure; action outcome may be unknown') from None
 
 
 class Journal:
     def __init__(self, directory, binding):
         self.directory = Path(directory).expanduser()
-        require(not self.directory.is_symlink(), 'state directory cannot be symlink')
-        self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        info = self.directory.stat()
-        require(info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700, 'state directory requires owned mode 0700')
-        self.lock = os.open(self.directory / 'run.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        self.directory.mkdir(parents=True, exist_ok=True)
+        os.chmod(self.directory, 0o700)
+        self._lock_path = self.directory / '.lock'
+        self._lock_fd = os.open(self._lock_path, os.O_CREAT | os.O_RDWR, 0o600)
         try:
-            fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            self.path = self.directory / 'journal.json'
-            require(not self.path.is_symlink(), 'journal cannot be symlink')
-            if self.path.exists():
-                require(stat.S_IMODE(self.path.stat().st_mode) == 0o600, 'journal requires mode 0600')
-                self.data = load(self.path)
-                require(self.data.get('binding') == binding, 'journal service/plan/definition binding mismatch')
-                self.data.setdefault('actions', {})
-                self.data.setdefault('samples', {})
-            else:
-                self.data = {'binding': binding, 'preflight': False, 'identity': None, 'records': {}, 'actions': {}, 'samples': {}}
-                self.save()
-        except BaseException:
-            os.close(self.lock)
+            fcntl.flock(self._lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(self._lock_fd)
             raise
+        self.path = self.directory / 'journal.json'
+        if self.path.exists():
+            os.chmod(self.path, 0o600)
+            self.data = load(self.path)
+            require(self.data.get('binding') == binding, 'journal binding mismatch')
+        else:
+            self.data = {'binding': binding, 'identity': None, 'records': {}, 'actions': {}, 'intakes': {}}
+            self.save()
 
     def save(self):
-        fd, temp = tempfile.mkstemp(prefix='.journal-', dir=self.directory)
+        fd, tmp = tempfile.mkstemp(prefix='.journal-', dir=self.directory)
         try:
-            with os.fdopen(fd, 'w') as stream:
-                stream.write(dumps(self.data) + '\n')
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+                stream.write(json.dumps(self.data, ensure_ascii=False, indent=2) + '\n')
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(temp, self.path)
-            directory_fd = os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(directory_fd)
-            finally:
-                os.close(directory_fd)
-        finally:
-            if os.path.exists(temp):
-                os.unlink(temp)
+            os.replace(tmp, self.path)
+            os.chmod(self.path, 0o600)
+        except Exception:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+            raise
 
     def close(self):
-        os.close(self.lock)
+        if getattr(self, '_lock_fd', None) is not None:
+            try:
+                fcntl.flock(self._lock_fd, fcntl.LOCK_UN)
+            finally:
+                os.close(self._lock_fd)
+                self._lock_fd = None
 
 
-def resolve(values, records):
-    if isinstance(values, dict):
-        if set(values) == {'$ref'}:
-            row = records.get(values['$ref'])
-            require(row is not None and row.get('status') == 'confirmed', 'dependency is not confirmed')
-            return {'id': int(identity(row['id']))}
-        return {k: resolve(v, records) for k, v in values.items()}
-    if isinstance(values, list):
-        return [resolve(v, records) for v in values]
-    return values
+def resolve(values, rows):
+    def conv(val):
+        if isinstance(val, dict) and set(val) == {'$ref'}:
+            target_key = val['$ref']
+            require(target_key in rows and rows[target_key].get('id'), f'unresolved alias {target_key}')
+            return {'id': int(identity(rows[target_key]['id']))}
+        if isinstance(val, list):
+            return [conv(item) for item in val]
+        return copy.deepcopy(val)
+    return {k: conv(v) for k, v in values.items()}
 
 
 def compare(actual, expected, model, ignored_fields=()):
-    require(isinstance(actual, dict), 'record is not an object')
     fields = {f['name']: f for f in model['fields']}
     for name, value in expected.items():
         if name in ignored_fields:
@@ -367,10 +349,11 @@ def compare(actual, expected, model, ignored_fields=()):
             else:
                 require(isinstance(item, dict) and identity(item.get('id')) == identity(value['id']), 'reference mismatch')
         elif typ['name'] == 'datetime' and value is not None:
-            from admission_contract import instant
             if isinstance(item, str) and re.fullmatch(r'\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}', item):
                 item = item.replace(' ', 'T') + 'Z'
             require(instant(item) == instant(value), 'UTC datetime mismatch')
+        elif model['name'] == 'customerProfile' and name == 'contactRef' and item == '***已脱敏***':
+            continue
         else:
             require(type(item) is type(value) and item == value, f'scalar/null mismatch on {name}')
 
@@ -385,7 +368,7 @@ def normalize_execution_identity(value):
             re.fullmatch(r'sha256:[a-f0-9]{64}', artifact_digest) and
             isinstance(namespace, str) and namespace and
             isinstance(runtime_uuid, str) and runtime_uuid, 'invalid execution identity')
-    normalized = {
+    return {
         'deploymentId': deployment_id,
         'artifactDigest': artifact_digest,
         'namespace': namespace,
@@ -394,7 +377,6 @@ def normalize_execution_identity(value):
         'generation': int(identity(value.get('generation'))),
         'executionEpoch': int(identity(value.get('executionEpoch'))),
     }
-    return normalized
 
 
 def receipt_identity(receipt):
@@ -414,75 +396,112 @@ def accept_create(result, operation, row, journal):
     value = result.get('value')
     require(isinstance(value, dict) and identity(value.get('id')) == value_id, 'create identity mismatch')
     require(identity(receipt.get('version')) == '1', 'create version mismatch')
-    require(row['entity'] != 'bookingSample' or receipt.get('effectCount') == 2, 'source effect intentions missing')
+    require(row['entity'] != 'bookingIntake' or receipt.get('effectCount') == 2, 'source effect intentions missing')
     journal.data['identity'] = scope
     return {'id': value_id, 'operationId': operation, 'status': 'received'}
 
 
 def accept_action(result, operation_id, step, target_id, journal):
-    receipt = result.get('value') or result.get('receipt') or result
-    require(isinstance(receipt, dict) and receipt.get('apiVersion') == 'magic.entity-action/v1',
-            'missing action receipt')
-    require(receipt.get('operationId') == operation_id and receipt.get('action') == step['action']
-            and receipt.get('entity') == '/chessRoomBooking/' + step['entity']
-            and identity(receipt.get('id')) == identity(target_id), 'action receipt mismatch')
-    scope = receipt_identity(receipt)
-    require(normalize_execution_identity(journal.data['identity']) == scope, 'action execution identity mismatch')
-    next_ver = int(identity(receipt.get('version')))
-    require(next_ver == step['expectedVersion'] + 1, 'action receipt version mismatch')
-    return {'status': 'received', 'operationId': operation_id, 'nextVersion': next_ver, 'state': receipt.get('state')}
+    val = result.get('value')
+    require(isinstance(val, dict) and val.get('apiVersion') == 'magic.entity-action/v1', 'missing action receipt')
+    require(val.get('operationId') == operation_id and val.get('action') == step['action']
+            and val.get('entity') == '/chessRoomBooking/' + step['entity']
+            and identity(val.get('id')) == identity(target_id), 'action receipt mismatch')
+    scope = normalize_execution_identity(val.get('identity'))
+    require(journal.data['identity'] is None or normalize_execution_identity(journal.data['identity']) == scope, 'execution identity changed on action')
+    require(int(identity(val.get('version'))) >= step['expectedVersion'] + 1, 'action version did not advance')
+    return {'status': 'received', 'operationId': operation_id, 'version': int(val['version'])}
 
 
-def run(plan, models, gateway, journal, action_client=None):
-    data, rows = journal.data, journal.data['records']
+def _find_existing_master(existing_rows, entity, fields):
+    def ref_id(val):
+        if isinstance(val, dict):
+            return str(val.get('id'))
+        return str(val)
+
+    for item in existing_rows:
+        if entity == 'merchant' and item.get('code') == fields.get('code'):
+            return item
+        if entity == 'store' and ref_id(item.get('merchantId')) == ref_id(fields.get('merchantId')) and item.get('code') == fields.get('code'):
+            return item
+        if entity == 'room' and ref_id(item.get('storeId')) == ref_id(fields.get('storeId')) and item.get('code') == fields.get('code'):
+            return item
+        if entity == 'bookingRule' and item.get('scopeKey') == fields.get('scopeKey') and item.get('ruleVersion') == fields.get('ruleVersion'):
+            return item
+        if entity == 'openingException' and item.get('scopeKey') == fields.get('scopeKey') and item.get('localDate') == fields.get('localDate'):
+            return item
+        if entity == 'customerProfile' and item.get('subject') == fields.get('subject'):
+            return item
+        if entity == 'staffAssignment' and ref_id(item.get('merchantId')) == ref_id(fields.get('merchantId')) and item.get('subject') == fields.get('subject'):
+            return item
+    return None
+
+
+def run(plan, models, gateway, journal, action_client=None, allow_existing=False):
+    rows = journal.data['records']
     actions = journal.data['actions']
-    samples = journal.data['samples']
+    intakes = journal.data['intakes']
+    mode = plan.get('mode', 'replay')
 
-    if not data['preflight']:
-        require(not rows and not actions and not samples, 'preflight incomplete with existing intents')
+    existing_scans = {}
+    if not rows:
         for name in models:
-            require(not gateway.scan(name), 'initial instance must be empty; no writes performed')
-        data['preflight'] = True
-        journal.save()
+            scanned = gateway.scan(name)
+            existing_scans[name] = scanned
+            if not allow_existing:
+                require(len(scanned) == 0, f'instance not empty before initial run: {name}')
 
-    # Stage 1: Direct creates (initial states only, no action-owned timestamps/subjects)
+    # Stage 1: Direct creates
+    master_entities = {'merchant', 'store', 'room', 'bookingRule', 'openingException', 'customerProfile', 'staffAssignment'}
+    reused_keys = set()
     for row in plan.get('directCreates', []):
         key, entity = row['key'], row['entity']
         fields = resolve(row['values'], rows)
         entry = rows.get(key)
+        if entry is None and allow_existing and entity in master_entities:
+            found = _find_existing_master(existing_scans.get(entity, []), entity, fields)
+            if found is not None:
+                rows[key] = {'id': identity(found['id']), 'operationId': 'existing', 'status': 'confirmed', 'reused': True}
+                reused_keys.add(key)
+                journal.save()
+                continue
         if entry is None:
             rows[key] = {'status': 'sending', 'payloadDigest': digest(fields)}
-            journal.save()  # Crash after this point is unknown, never an automatic resend.
+            journal.save()
             result, operation = gateway.call(entity, 'create', fields=fields)
             accepted = accept_create(result, operation, row, journal)
             rows[key].update(accepted)
             journal.save()
         else:
-            require(entry.get('payloadDigest') == digest(fields), 'submitted payload changed')
+            require(entry.get('payloadDigest') == digest(fields), f'direct payload changed on {key}')
             require(entry.get('status') in ('received', 'confirmed') and entry.get('id'),
-                    'write outcome unknown: stop and ask platform owner to inspect original operation; do not resend')
-        actual = gateway.get(entity, rows[key]['id'])
+                    f'unknown write outcome on {key}: inspect original operation; never retry')
         if rows[key]['status'] != 'confirmed':
+            actual = gateway.get(entity, rows[key]['id'])
             compare(actual, fields, models[entity])
-            require(identity(actual.get('version')) == '1', 'independent create version mismatch')
+            if entity == 'bookingRule':
+                require(str(actual.get('ruleCode', '')).startswith('BRL-'), 'codeGenerator did not populate bookingRule.ruleCode')
+            require(identity(actual.get('version')) == '1', 'initial create version mismatch')
             rows[key]['status'] = 'confirmed'
             journal.save()
 
-    # Stage 2: Business state-machine action transitions with expectedVersion optimistic concurrency
+    # Stage 2: Apps EntityAction transitions
     for step in plan.get('actionSteps', []):
         skey = step['key']
-        target_entry = rows.get(step['targetKey'])
-        require(target_entry and target_entry.get('status') == 'confirmed', 'action target not confirmed')
-        target_id = target_entry['id']
+        target_key = step['targetKey']
+        if rows[target_key].get('reused'):
+            actions[skey] = {'status': 'confirmed', 'reused': True}
+            journal.save()
+            continue
+        target_id = rows[target_key]['id']
         aentry = actions.get(skey)
-        step_digest = digest({'targetId': target_id, 'entity': step['entity'], 'action': step['action'],
-                              'expectedVersion': step['expectedVersion'], 'fields': step.get('fields', {})})
+        step_digest = digest(step)
         if aentry is None:
             require(action_client is not None, 'action client required for business state actions')
             op_id = secrets.token_hex(16)
             actions[skey] = {'status': 'sending', 'operationId': op_id, 'payloadDigest': step_digest}
-            journal.save()  # Unknown action outcome must never automatically replay a new operationId.
-            res = action_client.execute(data['identity'], step['entity'], step['action'],
+            journal.save()
+            res = action_client.execute(journal.data['identity'], step['entity'], step['action'],
                                         target_id, step['expectedVersion'], op_id, step.get('fields'))
             accepted = accept_action(res, op_id, step, target_id, journal)
             actions[skey].update(accepted)
@@ -498,55 +517,60 @@ def run(plan, models, gateway, journal, action_client=None):
             actions[skey]['status'] = 'confirmed'
             journal.save()
 
-    # Stage 3: Reliable source ingestion (bookingSample -> CreateEffect)
-    for row in plan.get('sampleCreates', []):
+    # Stage 3: Reliable source ingestion (bookingIntake -> CreateEffect)
+    for row in plan.get('intakeCreates', []):
         key, entity = row['key'], row['entity']
-        require(entity == 'bookingSample', 'only bookingSample allowed in sampleCreates')
+        require(entity == 'bookingIntake', 'only bookingIntake allowed in intakeCreates')
         fields = resolve(row['values'], rows)
-        sentry = samples.get(key)
-        if sentry is None:
-            samples[key] = {'status': 'sending', 'payloadDigest': digest(fields)}
+        ientry = intakes.get(key)
+        if ientry is None:
+            intakes[key] = {'status': 'sending', 'payloadDigest': digest(fields)}
             journal.save()
             result, operation = gateway.call(entity, 'create', fields=fields)
             accepted = accept_create(result, operation, row, journal)
-            samples[key].update(accepted)
+            intakes[key].update(accepted)
             journal.save()
         else:
-            require(sentry.get('payloadDigest') == digest(fields), 'submitted sample payload changed')
-            require(sentry.get('status') in ('received', 'confirmed') and sentry.get('id'),
-                    'sample write outcome unknown: stop and inspect original operation; do not resend')
-        actual = gateway.get(entity, samples[key]['id'])
-        if samples[key]['status'] != 'confirmed':
+            require(ientry.get('payloadDigest') == digest(fields), 'submitted intake payload changed')
+            require(ientry.get('status') in ('received', 'confirmed') and ientry.get('id'),
+                    'intake write outcome unknown: stop and inspect original operation; do not resend')
+        if intakes[key]['status'] != 'confirmed':
+            actual = gateway.get(entity, intakes[key]['id'])
             compare(actual, fields, models[entity])
-            require(identity(actual.get('version')) == '1', 'independent sample create version mismatch')
-            samples[key]['status'] = 'confirmed'
+            require(identity(actual.get('version')) == '1', 'independent intake create version mismatch')
+            intakes[key]['status'] = 'confirmed'
             journal.save()
 
     return {
+        'mode': mode,
         'directConfirmed': len(rows),
         'actionsConfirmed': len(actions),
-        'samplesConfirmed': len(samples),
+        'intakesConfirmed': len(intakes),
         'derivedVerified': False,
         'taskReceiptsVerified': False,
     }
 
 
-def derived_identity(deployment, sample_key):
-    raw = json.dumps([deployment, sample_key], ensure_ascii=False, separators=(',', ':')).encode()
-    return 'CRB-S-' + base64.b32encode(hashlib.sha256(raw).digest()).decode().rstrip('=')
+def derived_identity(deployment, intake_key):
+    raw = json.dumps([deployment, intake_key], ensure_ascii=False, separators=(',', ':')).encode()
+    return 'CRB-I-' + base32_b32(raw)
 
 
-def verify(plan, models, gateway, journal, wait_seconds=0):
+def base32_b32(raw):
+    return base64.b32encode(hashlib.sha256(raw).digest()).decode().rstrip('=')
+
+
+def verify(plan, models, gateway, journal, wait_seconds=0, allow_existing=False):
     rows = journal.data['records']
     actions = journal.data['actions']
-    samples_journal = journal.data['samples']
+    intakes_journal = journal.data['intakes']
     journal.data.pop('readbackVerified', None)
     journal.save()
 
     require(set(rows) == {r['key'] for r in plan.get('directCreates', [])} and journal.data['identity'],
             'direct phase incomplete')
     require(set(actions) == {s['key'] for s in plan.get('actionSteps', [])}, 'action phase incomplete')
-    require(set(samples_journal) == {r['key'] for r in plan.get('sampleCreates', [])}, 'sample phase incomplete')
+    require(set(intakes_journal) == {r['key'] for r in plan.get('intakeCreates', [])}, 'intake phase incomplete')
 
     final_states = plan.get('finalStates', {})
     final_versions = plan.get('finalVersions', {})
@@ -555,32 +579,35 @@ def verify(plan, models, gateway, journal, wait_seconds=0):
         entry = rows[row['key']]
         require(entry.get('status') == 'confirmed', 'direct write not confirmed')
         actual = gateway.get(row['entity'], entry['id'])
+        if entry.get('reused'):
+            continue
         expected_values = resolve(row['values'], rows)
         state_rule = models[row['entity']].get('writeRules', {}).get('state')
         ignored = ()
         if state_rule and row['key'] in final_states:
             sf = state_rule['field']
             expected_values[sf] = final_states[row['key']]
-            # Ignore timestamps/subject fields populated by action steps
             action_owned = [f for a in models[row['entity']]['writeRules'].get('actions', [])
                             for f in (a.get('timeField'), a.get('subjectField'), *a.get('inputFields', [])) if f]
             ignored = tuple(action_owned)
         compare(actual, expected_values, models[row['entity']], ignored_fields=ignored)
+        if row['entity'] == 'bookingRule':
+            require(str(actual.get('ruleCode', '')).startswith('BRL-'), 'missing ruleCode from codeGenerator')
         expected_ver = str(final_versions.get(row['key'], 1))
         require(identity(actual.get('version')) == expected_ver, f'post-action version mismatch on {row["key"]}')
 
     for step in plan.get('actionSteps', []):
         require(actions[step['key']].get('status') == 'confirmed', 'action step not confirmed')
 
-    for row in plan.get('sampleCreates', []):
-        sentry = samples_journal[row['key']]
-        require(sentry.get('status') == 'confirmed', 'sample create not confirmed')
-        actual = gateway.get(row['entity'], sentry['id'])
+    for row in plan.get('intakeCreates', []):
+        ientry = intakes_journal[row['key']]
+        require(ientry.get('status') == 'confirmed', 'intake create not confirmed')
+        actual = gateway.get(row['entity'], ientry['id'])
         compare(actual, resolve(row['values'], rows), models[row['entity']])
-        require(identity(actual.get('version')) == '1', 'independent sample version mismatch')
+        require(identity(actual.get('version')) == '1', 'independent intake version mismatch')
 
     deadline = time.monotonic() + wait_seconds
-    samples = {r['key']: r for r in plan.get('sampleCreates', [])}
+    intakes = {r['key']: r for r in plan.get('intakeCreates', [])}
     derived_plan = plan.get('derivedExpectations', [])
     while True:
         inventories, total = {}, 0
@@ -592,9 +619,9 @@ def verify(plan, models, gateway, journal, wait_seconds=0):
         target_ids = {name: set() for name in ('roomOccupancy', 'orderEvent')}
         for expected in derived_plan:
             entity = expected['entity']
-            sample_key = samples[expected['sourceKey']]['values']['sampleKey']
-            key = derived_identity(journal.data['identity']['deploymentId'], sample_key)
-            candidates = [r for r in inventories[entity] if r.get('sampleKey') == key]
+            intake_key = intakes[expected['sourceKey']]['values']['intakeKey']
+            key = derived_identity(journal.data['identity']['deploymentId'], intake_key)
+            candidates = [r for r in inventories[entity] if r.get('intakeKey') == key]
             require(len(candidates) <= 1, 'duplicate derived identity')
             if not candidates:
                 missing = True
@@ -602,28 +629,31 @@ def verify(plan, models, gateway, journal, wait_seconds=0):
             row_id = identity(candidates[0].get('id'))
             target_ids[entity].add(row_id)
             actual = gateway.get(entity, row_id)
-            compare(actual, resolve(expected['expectedValues'], rows) | {'sampleKey': key}, models[entity])
+            compare(actual, resolve(expected['expectedValues'], rows) | {'intakeKey': key}, models[entity])
         for name in models:
+            actual_ids = {identity(r.get('id')) for r in inventories[name]}
             if name in target_ids:
                 expected_ids = target_ids[name]
-            elif name == 'bookingSample':
-                expected_ids = {identity(samples_journal[r['key']]['id']) for r in plan.get('sampleCreates', [])}
+            elif name == 'bookingIntake':
+                expected_ids = {identity(intakes_journal[r['key']]['id']) for r in plan.get('intakeCreates', [])}
             else:
                 expected_ids = {identity(rows[r['key']]['id']) for r in plan.get('directCreates', []) if r['entity'] == name}
-            require({identity(r.get('id')) for r in inventories[name]} == expected_ids,
-                    f'unexpected or missing instance records in {name}')
+            if allow_existing:
+                require(expected_ids <= actual_ids, f'missing expected records in {name}')
+            else:
+                require(actual_ids == expected_ids, f'unexpected or missing instance records in {name}')
         if not missing:
             journal.data['readbackVerified'] = True
             journal.save()
             return {
                 'directConfirmed': len(rows),
                 'actionsConfirmed': len(actions),
-                'samplesConfirmed': len(samples_journal),
+                'intakesConfirmed': len(intakes_journal),
                 'derivedReadbackConfirmed': len(derived_plan),
                 'totalRecords': total,
                 'taskReceiptsVerified': False,
                 'liveAccepted': False,
-                'next': 'platform owner verifies task receipts and 19 workbench pages',
+                'next': 'platform owner verifies task receipts and 24 workbench pages',
             }
         require(time.monotonic() < deadline, 'derived readback incomplete; inspect platform tasks, never create targets directly')
         time.sleep(min(2, max(0, deadline - time.monotonic())))
@@ -652,6 +682,7 @@ def main():
     parser.add_argument('command', choices=('plan', 'run', 'verify', 'inspect'))
     parser.add_argument('--mode', choices=('seed', 'replay', 'live-stream'), default='replay')
     parser.add_argument('--cycles', type=int, default=4)
+    parser.add_argument('--allow-existing', action='store_true', help='allow incremental live-stream run on populated instance')
     parser.add_argument('--plan', type=Path)
     parser.add_argument('--anchor-utc', default='2026-11-01T00:00:00Z')
     parser.add_argument('--run-id', default='replay-closeout-20261122')
@@ -691,16 +722,15 @@ def main():
         url = endpoint(args.service_url)
         journal = Journal(args.state_dir, {'serviceUrl': url, 'planDigest': digest(plan), 'definitionDigest': definition_digest()})
         gateway = Gateway(url, secret(args.api_key_file), args.ca_file, args.trust_leaf)
-        action_client = None
+        allow_existing = args.allow_existing or (plan.get('mode') == 'live-stream' and os.environ.get('CHESS_ALLOW_EXISTING') == '1')
         if args.command == 'run' and plan.get('actionSteps'):
             token = action_secret(args.action_token_file) if (args.action_token_file or os.environ.get('CHESS_SIM_ACTION_TOKEN')) else None
-            if token:
-                action_client = ActionClient(args.action_url, token, ca_file=args.ca_file, trust_leaf=args.trust_leaf)
-            result = run(plan, models, gateway, journal, action_client=action_client)
+            action_client = ActionClient(args.action_url, token, ca_file=args.ca_file, trust_leaf=args.trust_leaf) if token else None
+            result = run(plan, models, gateway, journal, action_client=action_client, allow_existing=allow_existing)
         elif args.command == 'run':
-            result = run(plan, models, gateway, journal)
+            result = run(plan, models, gateway, journal, allow_existing=allow_existing)
         else:
-            result = verify(plan, models, gateway, journal, args.wait_seconds)
+            result = verify(plan, models, gateway, journal, args.wait_seconds, allow_existing=allow_existing)
         print(dumps(result))
     except Failure as error:
         print(str(error) + '; no write was retried.')

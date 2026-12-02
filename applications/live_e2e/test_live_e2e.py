@@ -29,7 +29,7 @@ class DualAppsE2ETests(unittest.TestCase):
             self.assertEqual(summary['mode'], 'dry-run')
             self.assertFalse(summary['liveExecuted'])
             self.assertTrue(summary['passed'])
-            self.assertEqual(set(summary['apps']), {'device-management', 'chess-room-booking'})
+            self.assertEqual(set(summary['apps']), {'device-management', 'chess-room-booking', 'vmi', 'member-loyalty'})
             with self.assertRaises(FileExistsError):
                 e2e.main(['--dry-run', '--output-dir', str(out_dir)])
 

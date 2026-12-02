@@ -77,6 +77,10 @@ class MemoryGateway:
         if entity == 'alarm' and operation == 'create':
             raise RemoteFailure(403)
         if operation == 'create':
+            if entity in ('telemetry', 'maintenance'):
+                dev = next((d for d in self.rows['device'] if identity(d['id']) == identity(fields['device']['id'])), None)
+                if dev and dev.get('lifecycleStatus') == 'retired':
+                    raise RemoteFailure(400)
             if entity == 'telemetry':
                 for existing in self.rows['telemetry']:
                     if (identity(existing['device']['id']) == identity(fields['device']['id'])
@@ -88,13 +92,30 @@ class MemoryGateway:
                         raise RemoteFailure(409)
             self.next_id += 1
             row = dict(fields, id=self.next_id)
-            if entity in ('location', 'category', 'device', 'alarm'):
+            if entity in ('location', 'category', 'device', 'alarm', 'maintenance'):
                 row['version'] = 1
             if entity == 'device':
-                row.update(connectionStatus='unknown', lastSeenAt=None)
+                row.update(connectionStatus='unknown', lastSeenAt=None, lifecycleStatus=fields.get('lifecycleStatus', 'standby'))
+            if entity == 'maintenance':
+                row.setdefault('code', f'MNT-20261023000000-{1000 + len(self.rows["maintenance"]):04d}')
+                row.setdefault('status', 'open')
             self.rows[entity].append(row)
             if entity == 'telemetry' and self.derive_alarms:
                 self._derive_threshold_alarms(row)
+            response = {
+                'value': copy.deepcopy(row),
+                'receipt': {
+                    'identity': {
+                        'namespace': 't001',
+                        'deploymentId': '0123456789abcdef0123456789abcdef',
+                        'installationId': 1,
+                        'runtimeApplicationUuid': '91bc30d3ee955b09b75fdaffc0231e25',
+                        'generation': 1,
+                        'executionEpoch': 1,
+                        'artifactDigest': 'sha256:' + '0' * 64,
+                    }
+                },
+            }
         else:
             row = next(row for row in self.rows[entity] if identity(row['id']) == identity(value_id))
             if entity == 'device' and 'lifecycleStatus' in fields:
@@ -103,10 +124,11 @@ class MemoryGateway:
                 raise RemoteFailure(200, 21)
             row.update(fields)
             row['version'] = int(fields['version']) + 1
+            response = {'value': copy.deepcopy(row)}
         if self.fail_after_commit:
             self.fail_after_commit = False
             raise RemoteFailure()
-        return {'value': copy.deepcopy(row)}
+        return response
 
 
 class RecoveryTests(unittest.TestCase):
@@ -248,6 +270,51 @@ class RecoveryTests(unittest.TestCase):
             self.assertEqual(result['derivedAlarms']['bySeverity'], {'major': 1, 'minor': 2, 'critical': 1})
             self.assertEqual(result['online'], 8)
             self.assertEqual(result['onlineDenominator'], 12)
+            # Verify all 4 production lines have devices & maintenance generated codes
+            line_codes = {row['code'].split('-', 2)[2] for row in gw.rows['location'] if row['kind'] == 'line'}
+            dev_locs = {identity(row['location']['id']) for row in gw.rows['device']}
+            assigned_lines = {loc['code'].split('-', 2)[2] for loc in gw.rows['location'] if identity(loc['id']) in dev_locs}
+            self.assertEqual(assigned_lines, line_codes)
+            self.assertTrue(all(str(m.get('code', '')).startswith('MNT-') for m in gw.rows['maintenance']))
+
+    def test_live_stream_actions_and_retired_rejection(self):
+        live_root = Path(self.temp.name) / 'live_actions'
+        live_root.mkdir(mode=0o700)
+        cfg = configure('https://example.test/api/v1/gateway/services/device_management_service',
+                        str(live_root / 'key'), str(live_root), '112233445566', '2026-10-23T00:00:00Z',
+                        scenario='live-stream-v1')
+        plan = build(cfg)
+        gw = MemoryGateway(derive_alarms=True)
+
+        class MemoryActionClient:
+            def __init__(self):
+                self.calls = []
+
+            def execute(self, _scope, entity, action, record_id, expected_version, _op_id, fields=None):
+                row = next(r for r in gw.rows[entity] if identity(r['id']) == identity(record_id))
+                if int(row['version']) != int(expected_version):
+                    raise RemoteFailure(409)
+                if entity == 'device':
+                    row['lifecycleStatus'] = {'activate': 'running', 'standby': 'standby', 'enter-maintenance': 'maintenance', 'retire': 'retired'}[action]
+                elif entity == 'alarm':
+                    row['status'] = {'acknowledge': 'acknowledged', 'resolve': 'resolved'}[action]
+                row['version'] += 1
+                self.calls.append((entity, action, fields))
+                return {'value': copy.deepcopy(row)}
+
+        ac = MemoryActionClient()
+        with Journal(live_root, plan_digest(cfg, plan)) as j:
+            r = Runner(cfg, plan, j, gw, action_client=ac)
+            r.preflight()
+            r.phase('bootstrap')
+            r.phase('backfill')
+            res = r.execute_actions()
+            self.assertEqual(res['status'], 'passed')
+            self.assertTrue(any(c == ('device', 'retire', {'actionReason': '设备达到报废年限退出运行'}) for c in ac.calls))
+            self.assertTrue(any(c[0] == 'alarm' and c[1] == 'resolve' for c in ac.calls))
+            self.assertEqual(sum(d['lifecycleStatus'] == 'running' for d in gw.rows['device']), 8)
+            self.assertEqual(sum(d['lifecycleStatus'] == 'maintenance' for d in gw.rows['device']), 1)
+            self.assertEqual(sum(d['lifecycleStatus'] == 'retired' for d in gw.rows['device']), 1)
 
     def test_replay_v3_derives_nine_alarms_idempotent_and_conflict(self):
         replay_root = Path(self.temp.name) / 'replay'

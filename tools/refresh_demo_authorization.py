@@ -40,17 +40,16 @@ def main():
         virtual = runner / 'internal/modules/kernel/panel/pkg/common' / ('zz_' + temp.name.replace('-', '_') + '_test.go')
         overlay = temp / 'overlay.json'
         overlay.write_text(json.dumps({'Replace': {str(virtual): str(actual)}}))
-        for app in ('device-management', 'chess-room-booking'):
+        for app in ('device-management', 'chess-room-booking', 'vmi', 'member-loyalty'):
             output = temp / (app + '.json')
             env = dict(os.environ, GOWORK='off', DEMO_AUTH_ROOT=str(models_root), DEMO_AUTH_APPLICATION=app,
                        DEMO_AUTH_WRITE='1' if args.write else '0', DEMO_AUTH_OUTPUT=str(output))
             subprocess.run(['go', 'test', '-overlay', str(overlay), './internal/modules/kernel/panel/pkg/common',
                             '-run', '^TestRefreshDemoAuthorization$', '-v', '-count=1'], cwd=runner, env=env, check=True, timeout=180)
             if args.write:
-                path = models_root / app / ('definition/candidate.artifact.json' if app == 'device-management' else 'definition/application/metadata.json')
+                path = models_root / app / 'definition/application/metadata.json'
                 document = json.loads(path.read_text())
-                metadata = document['application'] if app == 'device-management' else document
-                metadata['authorization'] = json.loads(output.read_text())
+                document['authorization'] = json.loads(output.read_text())
                 path.write_text(json.dumps(document, ensure_ascii=False, indent=2) + '\n')
 
 

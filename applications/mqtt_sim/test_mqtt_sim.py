@@ -1,4 +1,4 @@
-"""Offline unit tests for stdlib MQTT 3.1.1/5.0 WSS/TCP transport and 3-app business simulator."""
+"""Offline unit tests for stdlib MQTT 3.1.1/5.0 WSS/TCP transport and 4-app business simulator."""
 from __future__ import annotations
 
 import base64
@@ -43,6 +43,7 @@ class _MockBroker:
         self._alerts: list[dict[str, Any]] = []
         self._occupancies: list[dict[str, Any]] = []
         self._order_events: list[dict[str, Any]] = []
+        self._rewards: list[dict[str, Any]] = []
         self.ping_count = 0
         self.recorded_publishes: list[tuple[str, str, dict[str, Any]]] = []
 
@@ -231,30 +232,30 @@ class _MockBroker:
             receipt = {"status": "rejected", "operation": "create", "entity": "/deviceManagement/alarm", "errorCode": 403, "error": "capability closed"}
         elif topic.endswith("/device/action/retire"):
             receipt = {"status": "rejected", "operation": "action", "entity": "/deviceManagement/device", "action": "retire", "errorCode": 403, "error": "missing action permission"}
-        elif topic.endswith("/goods/query"):
-            receipt = {"status": "succeeded", "operation": "query", "entity": "/vmi/goods",
-                       "values": [{"id": 201, "storeId": {"id": 211}, "productInfoId": {"id": 212}, "status": "on_shelf"}]}
-        elif topic.endswith("/stockin/query"):
-            receipt = {"status": "succeeded", "operation": "query", "entity": "/vmi/stockin", "values": [{"id": 221, "status": "completed"}]}
-        elif topic.endswith("/order/query"):
-            receipt = {"status": "succeeded", "operation": "query", "entity": "/vmi/order",
-                       "values": [{"id": 231, "storeId": {"id": 211}, "status": "pending_payment"}]}
-        elif topic.endswith("/goodsInfo/create"):
+        elif topic.endswith("/storeInventory/query"):
+            receipt = {"status": "succeeded", "operation": "query", "entity": "/vmi/storeInventory",
+                       "values": [{"id": 201, "storeId": {"id": 211}, "warehouseId": {"id": 213}, "productSpecId": {"id": 212}, "status": "on_shelf"}]}
+        elif topic.endswith("/consignmentNote/query"):
+            receipt = {"status": "succeeded", "operation": "query", "entity": "/vmi/consignmentNote", "values": [{"id": 221, "status": "draft"}]}
+        elif topic.endswith("/replenishmentOrder/query"):
+            receipt = {"status": "succeeded", "operation": "query", "entity": "/vmi/replenishmentOrder",
+                       "values": [{"id": 231, "storeId": {"id": 211}, "status": "pending_approval"}]}
+        elif topic.endswith("/stockMovement/create"):
             rid = self._next_entity_id()
             effects = 1 if int(payload.get("quantity") or 0) >= 100 else 0
             if effects:
                 with self._lock:
                     self._alerts.append({"id": self._next_entity_id(), "severity": "warning"})
-            receipt = {"status": "accepted" if effects else "succeeded", "operation": "create", "entity": "/vmi/goodsInfo", "id": str(rid), "version": "1", "effectCount": effects}
-            self._broadcast_event("vmi/vmi/goodsInfo/created", {"id": rid, **payload})
-        elif topic.endswith("/goodsItem/create"):
+            receipt = {"status": "accepted" if effects else "succeeded", "operation": "create", "entity": "/vmi/stockMovement", "id": str(rid), "version": "1", "effectCount": effects}
+            self._broadcast_event("vmi/vmi/stockMovement/created", {"id": rid, **payload})
+        elif topic.endswith("/replenishmentLine/create"):
             rid = self._next_entity_id()
             effects = 1 if float(payload.get("subtotal") or 0) >= 1000 else 0
             if effects:
                 with self._lock:
                     self._alerts.append({"id": self._next_entity_id(), "severity": "warning"})
-            receipt = {"status": "accepted" if effects else "succeeded", "operation": "create", "entity": "/vmi/goodsItem", "id": str(rid), "version": "1", "effectCount": effects}
-            self._broadcast_event("vmi/vmi/goodsItem/created", {"id": rid, **payload})
+            receipt = {"status": "accepted" if effects else "succeeded", "operation": "create", "entity": "/vmi/replenishmentLine", "id": str(rid), "version": "1", "effectCount": effects}
+            self._broadcast_event("vmi/vmi/replenishmentLine/created", {"id": rid, **payload})
         elif topic.endswith("/inventoryAlert/query"):
             with self._lock:
                 vals = list(self._alerts)
@@ -263,20 +264,20 @@ class _MockBroker:
             receipt = {"status": "rejected", "operation": "create", "entity": "/vmi/inventoryAlert", "errorCode": 403, "error": "capability closed"}
         elif topic.endswith("/bookingOrder/query"):
             receipt = {"status": "succeeded", "operation": "query", "entity": "/chessRoomBooking/bookingOrder",
-                       "values": [{"id": 301, "merchantId": {"id": 311}, "storeId": {"id": 312}, "roomId": {"id": 313},
+                       "values": [{"id": 301, "merchantId": {"id": 311}, "storeId": {"id": 312}, "roomId": {"id": 313}, "customerId": {"id": 314},
                                    "startAt": "2026-12-01 10:00:00.000", "endAt": "2026-12-01 12:00:00.000", "status": "confirmed"}]}
         elif topic.endswith("/bookingOrder/create"):
             rid = self._next_entity_id()
             receipt = {"status": "succeeded", "operation": "create", "entity": "/chessRoomBooking/bookingOrder", "id": str(rid), "version": "1"}
             self._broadcast_event("chess-room-booking/chessRoomBooking/bookingOrder/created", {"id": rid, **payload})
-        elif topic.endswith("/bookingSample/create"):
+        elif topic.endswith("/bookingIntake/create"):
             rid = self._next_entity_id()
-            sk = payload["sampleKey"]
+            ik = payload["intakeKey"]
             with self._lock:
-                self._occupancies.append({"id": self._next_entity_id(), "orderId": payload["orderId"], "sampleKey": f"CRB-S-{sk}"})
-                self._order_events.append({"id": self._next_entity_id(), "orderId": payload["orderId"], "operationId": sk, "sampleKey": f"CRB-S-{sk}"})
-            receipt = {"status": "accepted", "operation": "create", "entity": "/chessRoomBooking/bookingSample", "id": str(rid), "version": "1", "effectCount": 2}
-            self._broadcast_event("chess-room-booking/chessRoomBooking/bookingSample/created", {"id": rid, **payload})
+                self._occupancies.append({"id": self._next_entity_id(), "orderId": payload["orderId"], "intakeKey": f"CRB-I-{ik}"})
+                self._order_events.append({"id": self._next_entity_id(), "orderId": payload["orderId"], "operationId": ik, "intakeKey": f"CRB-I-{ik}"})
+            receipt = {"status": "accepted", "operation": "create", "entity": "/chessRoomBooking/bookingIntake", "id": str(rid), "version": "1", "effectCount": 2}
+            self._broadcast_event("chess-room-booking/chessRoomBooking/bookingIntake/created", {"id": rid, **payload})
         elif topic.endswith("/roomOccupancy/query"):
             with self._lock:
                 all_vals = list(self._occupancies)
@@ -296,6 +297,24 @@ class _MockBroker:
             receipt = {"status": "succeeded", "operation": "query", "entity": "/chessRoomBooking/orderEvent", "values": all_vals[start:start + psize]}
         elif topic.endswith("/roomOccupancy/create"):
             receipt = {"status": "rejected", "operation": "create", "entity": "/chessRoomBooking/roomOccupancy", "errorCode": 403, "error": "capability closed"}
+        elif topic.endswith("/member/query"):
+            receipt = {"status": "succeeded", "operation": "query", "entity": "/memberLoyalty/member", "values": [{"id": 401, "status": "active"}]}
+        elif topic.endswith("/rewardPolicy/query"):
+            receipt = {"status": "succeeded", "operation": "query", "entity": "/memberLoyalty/rewardPolicy", "values": [{"id": 411, "status": "active"}]}
+        elif topic.endswith("/loyaltyOrderSync/create"):
+            rid = self._next_entity_id()
+            effects = 1 if float(payload.get("orderAmount") or 0) >= 100.0 else 0
+            if effects:
+                with self._lock:
+                    self._rewards.append({"id": self._next_entity_id(), "rewardTier": "bonus", "status": "pending"})
+            receipt = {"status": "accepted" if effects else "succeeded", "operation": "create", "entity": "/memberLoyalty/loyaltyOrderSync", "id": str(rid), "version": "1", "effectCount": effects}
+            self._broadcast_event("member-loyalty/memberLoyalty/loyaltyOrderSync/created", {"id": rid, **payload})
+        elif topic.endswith("/creditReward/query"):
+            with self._lock:
+                vals = list(self._rewards)
+            receipt = {"status": "succeeded", "operation": "query", "entity": "/memberLoyalty/creditReward", "values": vals}
+        elif topic.endswith("/creditReward/create"):
+            receipt = {"status": "rejected", "operation": "create", "entity": "/memberLoyalty/creditReward", "errorCode": 403, "error": "capability closed"}
         else:
             receipt = {"status": "rejected", "errorCode": 404, "error": f"unhandled topic {topic}"}
 
@@ -426,7 +445,7 @@ class MQTTSimTests(unittest.TestCase):
             os.chmod(sec, 0o600)
             self.assertEqual(tr.read_secret_0600(sec, label="ApiKey"), "k_test_secret")
 
-    def test_replay_and_live_stream_across_all_three_apps_over_ws_and_tcp(self):
+    def test_replay_and_live_stream_across_all_four_apps_over_ws_and_tcp(self):
         for use_ws in (True, False):
             broker = _MockBroker(use_ws=use_ws).start()
             try:
@@ -440,7 +459,8 @@ class MQTTSimTests(unittest.TestCase):
                         "device-management.api-key",
                         "chess-room-booking.api-key",
                         "vmi.vmi_inventory_service.api-key",
-                        "vmi.vmi_order_service.api-key",
+                        "vmi.vmi_replenishment_service.api-key",
+                        "member-loyalty.api-key",
                     ):
                         f = sec_dir / fname
                         f.write_text("ak_test_key\n", encoding="utf-8")
@@ -471,11 +491,12 @@ class MQTTSimTests(unittest.TestCase):
                     self.assertEqual(summary["apps"]["vmi"]["derivedAlertsObserved"], 2)
                     self.assertEqual(summary["apps"]["chess-room-booking"]["derivedOccupanciesMatched"], 1)
                     self.assertEqual(summary["apps"]["chess-room-booking"]["derivedOrderEventsMatched"], 1)
+                    self.assertEqual(summary["apps"]["member-loyalty"]["derivedRewardsObserved"], 1)
                     self.assertTrue((out_dir / "summary.json").is_file())
                     self.assertTrue((out_dir / "ledger.jsonl").is_file())
 
                     stream_summary = scenarios.run_scenarios(
-                        apps=["device-management", "vmi", "chess-room-booking"],
+                        apps=list(scenarios.APP_ORDER),
                         mode="live-stream",
                         cycles=2,
                         interval_seconds=0.0,
@@ -492,11 +513,11 @@ class MQTTSimTests(unittest.TestCase):
                     )
                     self.assertTrue(stream_summary["passed"])
                     self.assertEqual(stream_summary["apps"]["device-management"]["telemetryCreated"], 2)
-                    self.assertEqual(stream_summary["apps"]["chess-room-booking"]["bookingSamplesCreated"], 2)
+                    self.assertEqual(stream_summary["apps"]["chess-room-booking"]["bookingIntakesCreated"], 2)
             finally:
                 broker.stop()
 
-    def test_booking_sample_datetime_normalization_and_status_fields(self):
+    def test_booking_intake_datetime_normalization_and_status_fields(self):
         base = {
             "id": 901,
             "merchantId": {"id": 1},
@@ -505,20 +526,18 @@ class MQTTSimTests(unittest.TestCase):
             "startAt": "2026-11-01 08:00:00.000",
             "endAt": "2026-11-01 08:45:00.000",
         }
-        pending = scenarios._build_booking_sample_from_order(
+        pending = scenarios._build_booking_intake_from_order(
             {**base, "status": "pending_confirmation"},
-            "FIXTURE-SAMPLE-TEST-O1",
-            "2026-12-01T14:00:00.000Z",
+            "FIXTURE-INTAKE-TEST-O1",
         )
         self.assertEqual(pending["startAt"], "2026-11-01T08:00:00.000Z")
         self.assertEqual(pending["endAt"], "2026-11-01T08:45:00.000Z")
         self.assertEqual(pending["holdUntil"], "2026-11-01T07:45:00.000Z")
         self.assertNotIn("releasedAt", pending)
 
-        completed = scenarios._build_booking_sample_from_order(
+        completed = scenarios._build_booking_intake_from_order(
             {**base, "status": "completed"},
-            "FIXTURE-SAMPLE-TEST-O2",
-            "2026-12-01T14:00:00.000Z",
+            "FIXTURE-INTAKE-TEST-O2",
         )
         self.assertNotIn("holdUntil", completed)
         self.assertEqual(completed["releasedAt"], "2026-11-01T08:45:00.000Z")
@@ -549,7 +568,8 @@ class MQTTSimTests(unittest.TestCase):
                     "device-management.api-key",
                     "chess-room-booking.api-key",
                     "vmi.vmi_inventory_service.api-key",
-                    "vmi.vmi_order_service.api-key",
+                    "vmi.vmi_replenishment_service.api-key",
+                    "member-loyalty.api-key",
                 ):
                     f = sec_dir / fname
                     f.write_text("ak_test_key\n", encoding="utf-8")
@@ -576,7 +596,7 @@ class MQTTSimTests(unittest.TestCase):
                 self.assertTrue(summary["passed"])
                 self.assertEqual(summary["durationSeconds"], 0.8)
                 self.assertGreaterEqual(summary["apps"]["device-management"]["telemetryCreated"], 2)
-                self.assertGreaterEqual(summary["apps"]["chess-room-booking"]["bookingSamplesCreated"], 2)
+                self.assertGreaterEqual(summary["apps"]["chess-room-booking"]["bookingIntakesCreated"], 2)
         finally:
             broker.stop()
 
@@ -619,7 +639,7 @@ class MQTTSimTests(unittest.TestCase):
         try:
             with broker._lock:
                 broker._occupancies = [
-                    {"id": 1000 + i, "orderId": {"id": 500 + i}, "sampleKey": f"CRB-S-ROW-{i}"}
+                    {"id": 1000 + i, "orderId": {"id": 500 + i}, "intakeKey": f"CRB-I-ROW-{i}"}
                     for i in range(5)
                 ]
             mqtt_url = f"ws://127.0.0.1:{broker.port}/mqtt"
@@ -646,7 +666,7 @@ class MQTTSimTests(unittest.TestCase):
                 )
                 self.assertEqual(rec, 0)
                 self.assertEqual(len(matched), 1)
-                self.assertEqual(matched[0]["sampleKey"], "CRB-S-ROW-4")
+                self.assertEqual(matched[0]["intakeKey"], "CRB-I-ROW-4")
                 self.assertEqual(len(vals), 1)
         finally:
             broker.stop()
@@ -660,7 +680,7 @@ class MQTTSimTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         plan = json.loads(buf.getvalue())
         self.assertEqual(plan["namespace"], "t001")
-        self.assertEqual(set(plan["apps"].keys()), {"device-management", "vmi", "chess-room-booking"})
+        self.assertEqual(set(plan["apps"].keys()), {"device-management", "vmi", "chess-room-booking", "member-loyalty"})
 
 
 if __name__ == "__main__":

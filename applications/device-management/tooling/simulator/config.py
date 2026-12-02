@@ -19,7 +19,16 @@ def endpoint(value):
     return p.scheme + '://' + p.netloc, p.path.rstrip('/')
 
 
-def configure(service_url, credential_file, directory, run_id, anchor=None, scenario='live-stream-v1'):
+def action_endpoint(value):
+    p = urlsplit(value)
+    require(p.scheme == 'https' and p.hostname and not p.username and not p.password and not p.query and not p.fragment,
+            'action URL must be HTTPS without userinfo, query or fragment')
+    require(p.path.rstrip('/') == '/api/v1/apps/entity/action/execute', 'invalid Apps entity action URL')
+    return p.scheme + '://' + p.netloc + '/api/v1/apps/entity/action/execute/'
+
+
+def configure(service_url, credential_file, directory, run_id, anchor=None, scenario='live-stream-v1',
+              action_url=None, action_token_file=None):
     if scenario == 'fixed-history-v1':
         require(anchor is None or instant(anchor) == instant(FIXED_ANCHOR), 'fixed-history anchor must remain unchanged')
         anchor = FIXED_ANCHOR
@@ -34,6 +43,10 @@ def configure(service_url, credential_file, directory, run_id, anchor=None, scen
                 'anchor': anchor or utc(datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)),
                 'randomSeed': 20261023, 'intervalSeconds': 60, 'maxCycles': 60,
                 'maxRequests': 10000, 'maxReadRows': 20000, 'qps': 2, 'journalDirectory': str(directory)}}
+    if action_url or action_token_file:
+        require(bool(action_url) and bool(action_token_file), 'actionUrl and actionTokenFile must be provided together')
+        value['actionUrl'] = action_endpoint(action_url)
+        value['actionTokenFile'] = str(action_token_file)
     return validate(value)
 
 
@@ -41,6 +54,11 @@ def validate(config):
     require(isinstance(config, dict) and config.get('schemaVersion') == 'device-management.simulator-config/v1',
             'unsupported simulator configuration')
     endpoint(config['serviceUrl'])
+    if config.get('actionUrl') or config.get('actionTokenFile'):
+        require(bool(config.get('actionUrl')) and bool(config.get('actionTokenFile')),
+                'actionUrl and actionTokenFile must be configured together')
+        action_endpoint(config['actionUrl'])
+        home_path(config['actionTokenFile'])
     run = config['run']
     require(re.fullmatch(r'[A-F0-9]{12}', run.get('runId', '')), 'runId must contain 12 uppercase hexadecimal characters')
     scenario = run.get('scenario')
