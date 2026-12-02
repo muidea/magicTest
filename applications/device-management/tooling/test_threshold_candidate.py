@@ -32,7 +32,29 @@ class ThresholdDraftBoundaryTests(unittest.TestCase):
     def test_valid_decomposed_model_passes(self):
         facts = validate(self.root, self.root)
         self.assertEqual(facts['entities'], 6)
+        self.assertEqual(facts['fields'], 75)
+        self.assertEqual(facts['pages'], 12)
+        self.assertEqual(facts['dataSources'], 14)
         self.assertEqual(facts['standardExposedOperations'], 24)
+        self.assertEqual(facts['activeBlocks'], 6)
+
+    def test_rejects_missing_maintenance_assertion_or_check(self):
+        self.edit('definition/application/entities/maintenance.json',
+                  lambda value: value['writeRules'].__setitem__('assertions', []))
+        with self.assertRaisesRegex(ValueError, 'alarm-matches-device'):
+            validate(self.root, self.root)
+
+        tmp = tempfile.TemporaryDirectory(prefix='threshold-checks-test-')
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        shutil.copytree(MODEL_ROOT / 'definition', root / 'definition')
+        shutil.copytree(APP_ROOT / 'fixtures/threshold-v3', root / 'fixtures/threshold-v3')
+        mpath = root / 'definition/application/entities/maintenance.json'
+        mdata = json.loads(mpath.read_text(encoding='utf-8'))
+        mdata['writeRules']['checks'] = []
+        mpath.write_text(json.dumps(mdata, ensure_ascii=False, indent=2), encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, 'completedAt'):
+            validate(root, root)
 
     def test_rejects_unreviewed_binding(self):
         self.edit('definition/application/entities/telemetry.json',

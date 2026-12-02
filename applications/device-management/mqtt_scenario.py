@@ -166,10 +166,8 @@ def run_mqtt_scenario(
             require_cond(str(replay_r.get("id")) == str(spike_r.get("id")), f"idempotent replay minted new id: {replay_r} vs {spike_r}")
             idempotent_replays += 1
 
-            # 4. Append-only field maintenance report
-            maint_code = f"MT-MQTT-{run_id.upper()}-01"
+            # 4. Field maintenance work-order (auto-generated MNT-* code & status=open)
             maint_payload = {
-                "code": maint_code,
                 "device": {"id": device_id},
                 "kind": "inspection",
                 "performedAt": utc_iso(now + timedelta(seconds=2)),
@@ -190,6 +188,14 @@ def run_mqtt_scenario(
                 timeout=min(timeout, 8.0),
             )
             require_cond(ev3 is not None, "did not observe outbound maintenance/created event")
+            ev3_data = ev3.json()
+            maint_code = str(maint_r.get("code") or ev3_data.get("code") or "")
+            require_cond(
+                re.fullmatch(r"MNT-\d{14}-\d{4,}", maint_code) is not None,
+                f"expected auto-generated MNT-* code on maintenance create, got {maint_code!r}",
+            )
+            if ev3_data.get("status") is not None:
+                require_cond(ev3_data.get("status") == "open", f"expected initial status open, got {ev3_data.get('status')!r}")
             events_observed += 1
 
             # 5. MQTT 3.1.1 protocol parity check on fixed replies/<clientId>
@@ -246,20 +252,48 @@ def run_mqtt_scenario(
             )
             negative_probes_passed += 1
 
-            # 7. Independent derived-alarm readback via MQTT query (poll briefly for async CreateEffect)
+            # 7. Independent derived-alarm readback via MQTT query (match exact spike_ts & structured oracle)
+            target_spike_iso = _normalize_utc_iso(spike_ts)
+            expected_spike_oracle = {
+                ("temperature-range", "temperature", "major", 96.5),
+                ("vibration-upper", "vibration", "critical", 9.2),
+                ("load-range", "loadPercent", "minor", 94.0),
+            }
             deadline = time.monotonic() + min(timeout, 12.0)
             while True:
                 alarms = _call_and_record(
                     gw, ledger, app="device-management", role="readback-alarm",
-                    topic=f"{base}/alarm/query", payload={"pageSize": 50},
+                    topic=f"{base}/alarm/query", payload={"pageSize": 100},
                     expected_statuses=("succeeded",), timeout=timeout,
                 )
-                matching = [a for a in (alarms.get("values") or []) if extract_id(a.get("device")) == device_id]
-                if matching:
+                matching = [
+                    a for a in (alarms.get("values") or [])
+                    if extract_id(a.get("device")) == device_id
+                    and a.get("occurredAt") is not None
+                    and _normalize_utc_iso(a.get("occurredAt")) == target_spike_iso
+                ]
+                if len(matching) >= 3:
+                    require_cond(len(matching) == 3, f"expected exactly 3 alarms for spike_ts, got {len(matching)}")
+                    actual_oracle = set()
+                    for alarm_row in matching:
+                        acode = str(alarm_row.get("code") or "")
+                        require_cond(acode.startswith("DTA-"), f"derived alarm missing DTA- code: {acode!r}")
+                        obs = alarm_row.get("observedValue")
+                        require_cond(obs is not None, f"derived alarm missing observedValue: {alarm_row}")
+                        actual_oracle.add((
+                            str(alarm_row.get("ruleKey") or ""),
+                            str(alarm_row.get("metric") or ""),
+                            str(alarm_row.get("severity") or ""),
+                            float(obs),
+                        ))
+                    require_cond(
+                        actual_oracle == expected_spike_oracle,
+                        f"derived alarm oracle mismatch: {actual_oracle!r} vs {expected_spike_oracle!r}",
+                    )
                     derived_alarms_observed = len(matching)
                     break
                 if time.monotonic() >= deadline:
-                    raise ScenarioAssertionError("expected derived alarms in magicBase after threshold telemetry spike")
+                    raise ScenarioAssertionError(f"expected 3 derived alarms for {target_spike_iso} in magicBase, got {len(matching)}")
                 time.sleep(0.5)
         else:
             # live-stream mode: realistic bounded sine wave + periodic threshold spikes

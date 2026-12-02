@@ -110,7 +110,9 @@ def export(reader, target, fixture_bytes):
                     reference = row.get(field)
                     if reference is not None:
                         require(isinstance(reference, dict) and type(reference.get("id")) in (int, str), "Apps 引用主键不精确")
-                        allowed = normalizer.COLUMNS[destination] | {"id", "version", "createTime", "updateTime"}
+                        allowed = (normalizer.COLUMNS[destination]
+                                   | normalizer.DECLARED_EXTRA_COLUMNS[destination]
+                                   | {"id", "version", "createTime", "updateTime"})
                         require(reference.keys() <= allowed, "Apps 引用包含未声明字段")
                         projected = {key: reference[key] for key in ("code", "name") if key in reference}
                         projected["id"] = normalizer.identity(str(reference["id"]))

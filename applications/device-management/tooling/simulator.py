@@ -36,7 +36,7 @@ def parser():
         if mode in ('collect', 'live-stream', 'run'):
             command.add_argument('--cycles', type=int, default=1, help='new cycles this invocation (bounded by maxCycles)')
         if mode == 'update':
-            command.add_argument('--entity', choices=('location', 'category', 'device'), required=True)
+            command.add_argument('--entity', choices=('location', 'category', 'device', 'maintenance'), required=True)
             command.add_argument('--logical-code', required=True)
             command.add_argument('--changes', required=True, help='JSON file with fields and expectedFields')
     return result

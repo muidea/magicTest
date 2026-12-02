@@ -117,6 +117,44 @@ class ReadbackTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 normalizer.instant(value)
 
+    def test_v3_seventy_five_field_readback_and_maintenance_alarm_device_closure(self):
+        snapshot, target = fixture("A")
+        snapshot["entities"]["location"]["rows"][0]["description"] = "主园区"
+        snapshot["entities"]["category"]["rows"][0]["description"] = "离心泵"
+        dev_row = snapshot["entities"]["device"]["rows"][0]
+        dev_row.update({
+            "assetNo": "FA-2025-0001", "ipAddress": "10.24.1.11", "firmwareVersion": "v2.4.1",
+            "ratedPowerKw": 22.0, "warrantyExpiresOn": "2028-03-15", "ownerDepartment": "动力保障班",
+            "actionReason": "点检维护", "maintainedBy": "dm-operator",
+            "maintainedAt": "2026-10-14T08:00:00+00:00", "retiredBy": None, "retiredAt": None, "version": 2,
+        })
+        alarm_row = snapshot["entities"]["alarm"]["rows"][0]
+        alarm_row.update({"metric": "temperature", "observedValue": 81.2, "ruleKey": "temperature-range"})
+        maint_row = snapshot["entities"]["maintenance"]["rows"][0]  # belongs to DEV-001 == alarm[0].device
+        maint_row.update({
+            "alarm": {"id": alarm_row["id"], "code": alarm_row["code"]},
+            "status": "verified",
+            "completedAt": "2026-10-14T11:30:00+00:00",
+            "version": 3,
+        })
+        document, mapping = normalizer.normalize(snapshot, target)
+        self.assertEqual(oracle.verify(document)["counts"]["device"], 24)
+        self.assertEqual(mapping["entities"]["device"][0]["observedMetadata"]["assetNo"], "FA-2025-0001")
+        self.assertEqual(mapping["entities"]["device"][0]["observedMetadata"]["maintainedAt"], "2026-10-14T08:00:00Z")
+        self.assertEqual(mapping["entities"]["maintenance"][0]["observedMetadata"]["alarm"], alarm_row["code"])
+        self.assertEqual(mapping["entities"]["maintenance"][0]["observedMetadata"]["completedAt"], "2026-10-14T11:30:00Z")
+
+        # Cross-device alarm reference on maintenance must be rejected
+        bad = copy.deepcopy(snapshot)
+        other_alarm = bad["entities"]["alarm"]["rows"][1]  # DEV-002
+        bad["entities"]["maintenance"]["rows"][0]["alarm"] = {"id": other_alarm["id"], "code": other_alarm["code"]}
+        with self.assertRaisesRegex(ValueError, "维保关联告警与设备不匹配"):
+            normalizer.normalize(bad, target)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
 
 if __name__ == "__main__":
     unittest.main()

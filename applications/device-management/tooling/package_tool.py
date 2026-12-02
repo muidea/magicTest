@@ -61,6 +61,16 @@ def validate_source(root: Path = MODEL_ROOT):
     expected = {"location", "category", "device", "telemetry", "alarm", "maintenance"}
     if {e["name"] for e in entities} != expected or len(entities) != len(expected):
         raise ValueError("expected 6 device-management business entities")
+    if sum(len(e.get("fields", [])) for e in entities) != 75:
+        raise ValueError("expected 75 total fields across 6 entities")
+
+    entity_map = {e["name"]: e for e in entities}
+    maint_rules = entity_map["maintenance"].get("writeRules") or {}
+    if {a.get("key") for a in maint_rules.get("assertions") or []} != {"alarm-matches-device"}:
+        raise ValueError("maintenance writeRules must declare alarm-matches-device assertion")
+    expected_checks = {"completed-after-performed", "completed-required-on-finish", "completed-absent-when-open"}
+    if not expected_checks <= {c.get("key") for c in maint_rules.get("checks") or []}:
+        raise ValueError("maintenance writeRules missing required completedAt checks")
 
     expected_members = {"metadata.json", "pages/definition.json", "blocks/index.json"}
     expected_members.update(f"entities/{name}.json" for name in expected)
@@ -90,12 +100,14 @@ def validate_source(root: Path = MODEL_ROOT):
 
     declared_action_pairs = []
     enabled = 0
+    active_blocks = 0
     for e in entities:
         if e["version"] != app["version"] or e["pkgPath"] != "/" + app["pkgPrefix"]:
             raise ValueError("entity namespace/version mismatch: " + e["name"])
         caps = {c["key"]: c["enabled"] for c in e["serviceExpose"]["capabilities"]}
         enabled += sum(caps.values())
         for blk in e.get("blockInfo") or []:
+            active_blocks += 1
             bk = str(blk.get("key") or "")
             if not ACTION_KEY_RE.fullmatch(bk):
                 raise ValueError(f"invalid block binding key on {e['name']}: {bk!r}")
@@ -104,6 +116,8 @@ def validate_source(root: Path = MODEL_ROOT):
             if not ACTION_KEY_RE.fullmatch(k):
                 raise ValueError("invalid action key: " + k)
             declared_action_pairs.append((f"/{app['pkgPrefix']}/{e['name']}", k))
+    if active_blocks != 6:
+        raise ValueError(f"expected 6 active entity block bindings, got {active_blocks}")
 
     auth = app.get("authorization", {})
     expected_sorted_actions = [
@@ -128,8 +142,25 @@ def validate_source(root: Path = MODEL_ROOT):
     readiness = read_json(root / "definition/readiness.json")
     if enabled != readiness["enabledCapabilities"] or readiness["liveReady"] or readiness["businessReady"]:
         raise ValueError("capability readiness mismatch")
+    if not any("12 workbench pages" in item for item in readiness.get("liveAcceptancePending", [])):
+        raise ValueError("readiness liveAcceptancePending must reflect 12 workbench pages")
     if pages.get("navigationMode") != "tree" or len(pages.get("navigation", [])) != 4:
         raise ValueError("pages must declare navigationMode=tree with 4 top-level entries")
+    page_list = pages.get("pages") or []
+    ds_list = pages.get("dataSources") or []
+    if len(page_list) != 12 or len(ds_list) != 14:
+        raise ValueError(f"expected 12 pages and 14 dataSources, got {len(page_list)} / {len(ds_list)}")
+    page_by_key = {p["key"]: p for p in page_list}
+    if "maintenance-detail" not in page_by_key or "maintenance-editor" not in page_by_key:
+        raise ValueError("maintenance-detail and maintenance-editor pages must exist")
+    maint_dir = next((c for c in page_by_key["maintenance"].get("components", []) if c.get("key") == "maintenance-directory"), None)
+    if (
+        maint_dir is None
+        or maint_dir.get("type") != "entity-directory"
+        or maint_dir.get("properties", {}).get("detailPage") != "maintenance-detail"
+        or maint_dir.get("properties", {}).get("editorPage") != "maintenance-editor"
+    ):
+        raise ValueError("maintenance page must wire maintenance-directory -> maintenance-detail/maintenance-editor")
     return profile
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 import sys
 from typing import Any
@@ -46,7 +47,7 @@ MQTT_SPEC: dict[str, Any] = {
     "defaultKeyFiles": {"primary": "device-management.api-key"},
     "suitableData": {
         "telemetry": "appendOnly IoT sensor stream + threshold-alarms CreateEffect",
-        "maintenance": "appendOnly mobile/edge inspection & repair reports",
+        "maintenance": "maintenance work-orders with auto-generated MNT-* code and status workflow",
     },
     "inboundTopics": (
         "device/query",
@@ -72,6 +73,17 @@ def e2e_preflight(model_root: Path) -> dict[str, Any]:
 
     bundle = verify_package_bundle(model_root)
     facts = dm_validator.validate(model_root, APP_DIR)
+    expected_facts = {
+        "entities": 6,
+        "fields": 75,
+        "pages": 12,
+        "dataSources": 14,
+        "standardExposedOperations": 24,
+        "activeBlocks": 6,
+    }
+    for key, val in expected_facts.items():
+        if facts.get(key) != val:
+            raise ValueError(f"device-management preflight {key} mismatch: {facts.get(key)!r} != {val!r}")
     replay_cfg = configure(
         "https://panel.local.vpc/api/v1/gateway/services/device_management_service",
         "~/nonexistent-dry-run-key",
@@ -93,6 +105,19 @@ def e2e_preflight(model_root: Path) -> dict[str, Any]:
     }
 
 
+def _last_json_object(stdout: str) -> dict[str, Any] | None:
+    for line in reversed((stdout or "").splitlines()):
+        text = line.strip()
+        if text.startswith("{") and text.endswith("}"):
+            try:
+                obj = json.loads(text)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(obj, dict):
+                return obj
+    return None
+
+
 def e2e_live(args: argparse.Namespace, run_subprocess) -> dict[str, Any]:
     if not args.dm_config:
         raise ValueError("--dm-config is required for live device-management verification")
@@ -107,10 +132,18 @@ def e2e_live(args: argparse.Namespace, run_subprocess) -> dict[str, Any]:
             [sys.executable, "-I", str(dm_sim), "verify", "--config", str(args.dm_config)],
             MAGIC_TEST_ROOT,
         )
-    passed = res["returncode"] == 0 and (verify_res is None or verify_res["returncode"] == 0)
+    primary_summary = _last_json_object(res.get("stdout", ""))
+    verify_summary = _last_json_object(verify_res.get("stdout", "")) if verify_res is not None else primary_summary
+    summary_ok = isinstance(verify_summary, dict) and (
+        verify_summary.get("status") == "pass" or "states" in verify_summary
+    )
+    if args.dm_command == "replay" and isinstance(primary_summary, dict) and "idempotentRetry" in primary_summary:
+        summary_ok = summary_ok and primary_summary.get("status") == "pass"
+    passed = res["returncode"] == 0 and (verify_res is None or verify_res["returncode"] == 0) and summary_ok
     return {
         "primary": res,
         "verify": verify_res,
+        "summary": verify_summary,
         "passed": passed,
     }
 

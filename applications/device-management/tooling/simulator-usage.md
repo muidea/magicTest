@@ -1,12 +1,12 @@
 # 设备管理模拟器操作指南
 
-## 最新 V3 闭环模式（2026-11-22 收口）
+## 最新 V3 闭环模式
 
-入口为 [simulator.py](~/codespace/magicTest/applications/device-management/tooling/simulator.py)，严格通过 Gateway 开放能力与独立订阅 ApiKey 运行，**不直接创建 `alarm`（`alarm_create` 保持关闭），不经普通 `device_update` 改写 `lifecycleStatus`**，通过 `device_update` 上送 `connectionStatus` 与 `lastSeenAt` 设备心跳：
+入口为 [simulator.py](~/codespace/magicTest/applications/device-management/tooling/simulator.py)，通过 Gateway 24 项标准开放能力与独立订阅 ApiKey 运行（并可附加 `--action-url` / `--action-token-file` 调用 Apps EntityAction 完成全业务闭环），**不直接创建 `alarm`（`alarm_create` 保持关闭），不经普通 `device_update` 改写 `lifecycleStatus`**，`maintenance` 工单不再手工传 `code`（由内置 `codeGenerator` 自动生成 `MNT-*`）：
 
-- **`live-stream-v1`（默认实时工况流）**：使用 `seed` 初始化 7 区域、3 分类、12 台初始 `standby` 设备（含 8 在线 / 2 离线 / 2 未知心跳）与 4 条初始维护记录；使用 `backfill` / `live-stream --cycles N` 生成近 24 小时 192 条基线监测及后续 4 场景轮替实时脉冲（平稳运行、`78.5°C / 94% / 5.1 mm/s` 渐变越界触发后端派生告警、`DEV-005` 失联断线制造 `connectNulls: false` 断点、重连恢复在线）。
-- **`replay-v3`（固定基线回归模式）**：使用 `--scenario replay-v3` 与 `replay` 子命令在固定 UTC 窗口 `[2026-10-24T00:00:00Z, 2026-10-24T04:00:00Z)` 执行 10 条门槛样本，自动核对幂等重报不重复入库、同键改值拒绝（`HTTP 409` / 冲突码）以及后端派生 9 条告警（`major 3 / critical 2 / minor 4`）。
-- **`current-window-v1` / `fixed-history-v1`（扩展 24 设备对比场景）**：保留 24 设备 / 492 条测量的扩展规模基线，同步移除已废弃的直接写 `alarm` 与改写 `lifecycleStatus` 请求，改为通过合法心跳 `device_update` 保持 18/24 在线基准。
+- **`live-stream-v1`（默认实时工况流）**：使用 `seed` 初始化 7 区域、3 分类、12 台初始 `standby` 设备（含 8 在线 / 2 离线 / 2 未知心跳与 6 项工业台账字段）与 4 条初始 `open` 维保工单；使用 `backfill` / `live-stream --cycles N` 生成近 24 小时 192 条基线监测及后续 4 场景轮替实时脉冲（平稳运行、`78.5°C / 94% / 5.1 mm/s` 渐变越界触发后端派生告警、`DEV-005` 失联断线制造 `connectNulls: false` 断点、重连恢复在线）。当配置 EntityAction 令牌时，自动执行 `activate`/`standby`/`enter-maintenance`/`retire`、告警 `acknowledge` → 关联 `alarm` 派发维保工单 → 工单 `open -> in_progress -> verified -> closed` 与取消 `canceled` → 设备恢复与告警 `resolve` 全业务闭环，并校验退役拒写、跨设备告警拒写、未填 `completedAt` 拒绝验收、陈旧版本冲突等负例。
+- **`replay-v3`（固定基线回归模式）**：使用 `--scenario replay-v3` 与 `replay` 子命令在固定 UTC 窗口 `[2026-10-24T00:00:00Z, 2026-10-24T04:00:00Z)` 执行 10 条门槛样本，等待异步 `CreateEffect` 完成后自动核对幂等重报不重复入库、同键改值拒绝（`HTTP 409` / 冲突码）以及后端派生 9 条 `DTA-*` 告警（逐条校验 `metric`/`observedValue`/`ruleKey`/`severity`/`occurredAt` 与 `major 3 / critical 2 / minor 4`）。
+- **`current-window-v1` / `fixed-history-v1`（扩展 24 设备对比场景）**：保留 24 设备 / 492 条测量的扩展规模基线，同步移除已废弃的直接写 `alarm`、`maintenance.code` 手工传入与改写 `lifecycleStatus` 请求，改为通过合法心跳 `device_update` 保持 18/24 在线基准。
 
 ```bash
 # 1. 固定基线回归（replay-v3）
@@ -118,11 +118,12 @@ JSON必须含 `fields` 和 `expectedFields`，两者字段名完全一致，分�
 
 | 实体 | 允许字段 |
 | --- | --- |
-| location | name、description、sortOrder、parent |
-| category | name、description、sortOrder |
-| device | name、description、category、location、manufacturer、model、serialNumber、commissionedOn、lifecycleStatus |
+| location | `name`、`description`、`sortOrder`、`parent` |
+| category | `name`、`description`、`sortOrder` |
+| device | `name`、`description`、`category`、`location`、`manufacturer`、`model`、`serialNumber`、`commissionedOn`、`connectionStatus`、`lastSeenAt`、`assetNo`、`ipAddress`、`firmwareVersion`、`ratedPowerKw`、`warrantyExpiresOn`、`ownerDepartment` |
+| maintenance | `status`、`completedAt`、`technician`、`summary`、`cost`、`notes` |
 
-lifecycleStatus仅允许standby/running/maintenance。关系值使用本run已确认的逻辑引用，例如 `{"$ref":"location:LINE-B1"}`，不接受任意外部ID；可空关系可按模型合同传null。拒绝code改写、通信事实改写、历史修改、普通retired写入和告警update。
+`device` 的 `lifecycleStatus` 仅允许通过 Apps EntityAction 切换，禁止经普通 `update` 写入；`maintenance` 的 `status` 遵守 `editableTransitions`（`open -> in_progress/canceled`、`in_progress -> verified/canceled`、`verified -> closed`）及 `completedAt` 检查。关系值使用本 run 已确认的逻辑引用，例如 `{"$ref":"location:LINE-B1"}`，不接受任意外部 ID；可空关系可按模型合同传 null。拒绝 `code` 改写、历史审计改写、普通 `retired` 写入和告警 `update`。
 
 ## 5. 配置、时间与输出
 

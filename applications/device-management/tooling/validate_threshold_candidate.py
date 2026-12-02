@@ -71,9 +71,19 @@ def validate(definition_root, fixture_root=None):
         raise ValueError('fixture must retain 10 samples and 9 derived alarms')
     if any(len(bootstrap[key]) != fixture['expectedLive'][key] for key in ('location', 'category', 'device', 'maintenance')) or bootstrap['alarm']:
         raise ValueError('bootstrap must have 3/1/1/0 records and no injected alarms')
+    maint_rules = entities['maintenance'].get('writeRules') or {}
+    if {a.get('key') for a in maint_rules.get('assertions') or []} != {'alarm-matches-device'}:
+        raise ValueError('maintenance must enforce alarm-matches-device assertion')
+    if not {'completed-after-performed', 'completed-required-on-finish', 'completed-absent-when-open'} <= {c.get('key') for c in maint_rules.get('checks') or []}:
+        raise ValueError('maintenance must enforce completedAt checks')
+    pages = read('definition/application/pages/definition.json')
+    if len(pages.get('pages') or []) != 12 or len(pages.get('dataSources') or []) != 14:
+        raise ValueError('expected 12 pages and 14 dataSources')
     return {
         'entities': len(entities),
         'fields': sum(len(e['fields']) for e in entities.values()),
+        'pages': len(pages['pages']),
+        'dataSources': len(pages['dataSources']),
         'standardExposedOperations': capabilities,
         'activeBlocks': sum(len(e.get('blockInfo') or []) for e in entities.values()),
     }

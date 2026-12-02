@@ -213,19 +213,41 @@ class _MockBroker:
                 receipt = self._seen_corr[corr]
             else:
                 rid = self._next_entity_id()
-                is_spike = float(payload.get("temperature") or 0) >= 85 or float(payload.get("vibration") or 0) >= 7
-                effects = 1 if is_spike else 0
-                if is_spike:
+                new_alarms = []
+                temp = float(payload.get("temperature") or 0) if payload.get("temperature") is not None else None
+                vib = float(payload.get("vibration") or 0) if payload.get("vibration") is not None else None
+                load = float(payload.get("loadPercent") or 0) if payload.get("loadPercent") is not None else None
+                if temp is not None and (temp < 10 or temp > 75):
+                    new_alarms.append(("temperature-range", "temperature", "major", temp))
+                if vib is not None and vib > 4.5:
+                    new_alarms.append(("vibration-upper", "vibration", "critical", vib))
+                if load is not None and (load < 20 or load > 90):
+                    new_alarms.append(("load-range", "loadPercent", "minor", load))
+                effects = len(new_alarms)
+                if new_alarms:
                     with self._lock:
-                        self._alarms.append({"id": self._next_entity_id(), "device": {"id": payload["device"]["id"]}, "severity": "critical"})
+                        for rule_key, metric, sev, obs in new_alarms:
+                            aid = self._next_entity_id()
+                            self._alarms.append({
+                                "id": aid,
+                                "code": f"DTA-{aid}",
+                                "device": {"id": payload["device"]["id"]},
+                                "severity": sev,
+                                "status": "open",
+                                "occurredAt": payload["sampledAt"],
+                                "metric": metric,
+                                "observedValue": obs,
+                                "ruleKey": rule_key,
+                            })
                 receipt = {"status": "accepted" if effects else "succeeded", "operation": "create", "entity": "/deviceManagement/telemetry", "id": str(rid), "version": "1", "effectCount": effects}
                 if corr:
                     self._seen_corr[corr] = receipt
                 self._broadcast_event("device-management/deviceManagement/telemetry/created", {"id": rid, **payload})
         elif topic.endswith("/maintenance/create"):
             rid = self._next_entity_id()
-            receipt = {"status": "succeeded", "operation": "create", "entity": "/deviceManagement/maintenance", "id": str(rid), "version": "1"}
-            self._broadcast_event("device-management/deviceManagement/maintenance/created", {"id": rid, **payload})
+            mcode = payload.get("code") or f"MNT-20261202000000-{1000 + (rid % 9000):04d}"
+            receipt = {"status": "succeeded", "operation": "create", "entity": "/deviceManagement/maintenance", "id": str(rid), "code": mcode, "version": "1"}
+            self._broadcast_event("device-management/deviceManagement/maintenance/created", {"id": rid, "code": mcode, "status": "open", **payload})
         elif topic.endswith("/alarm/query"):
             with self._lock:
                 vals = list(self._alarms)
@@ -487,7 +509,7 @@ class MQTTSimTests(unittest.TestCase):
                         run_id="unit01",
                     )
                     self.assertTrue(summary["passed"])
-                    self.assertEqual(summary["apps"]["device-management"]["derivedAlarmsObserved"], 1)
+                    self.assertEqual(summary["apps"]["device-management"]["derivedAlarmsObserved"], 3)
                     self.assertEqual(summary["apps"]["device-management"]["idempotentReplaysVerified"], 1)
                     self.assertEqual(summary["apps"]["device-management"]["negativeProbesPassed"], 2)
                     self.assertEqual(summary["apps"]["vendor-managed-inventory"]["derivedAlertsObserved"], 2)

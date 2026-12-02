@@ -45,11 +45,11 @@ class MemoryGateway:
         dev = telemetry_row['device']
         sampled_at = telemetry_row['sampledAt']
         rules = [
-            ('temperature', 10, 75, 'major'),
-            ('vibration', None, 4.5, 'critical'),
-            ('loadPercent', 20, 90, 'minor'),
+            ('temperature-range', 'temperature', 10, 75, 'major'),
+            ('vibration-upper', 'vibration', None, 4.5, 'critical'),
+            ('load-range', 'loadPercent', 20, 90, 'minor'),
         ]
-        for metric, low, high, sev in rules:
+        for rule_key, metric, low, high, sev in rules:
             val = telemetry_row.get(metric)
             if val is None:
                 continue
@@ -67,6 +67,9 @@ class MemoryGateway:
                     'title': f'{metric}: {direction}',
                     'severity': sev,
                     'status': 'open',
+                    'metric': metric,
+                    'observedValue': float(val),
+                    'ruleKey': rule_key,
                     'occurredAt': sampled_at,
                     'version': 1,
                 })
@@ -97,6 +100,10 @@ class MemoryGateway:
             if entity == 'device':
                 row.update(connectionStatus='unknown', lastSeenAt=None, lifecycleStatus=fields.get('lifecycleStatus', 'standby'))
             if entity == 'maintenance':
+                if fields.get('alarm') is not None:
+                    alarm_row = next((a for a in self.rows['alarm'] if identity(a['id']) == identity(fields['alarm']['id'])), None)
+                    if not alarm_row or identity(alarm_row['device']['id']) != identity(fields['device']['id']):
+                        raise RemoteFailure(400)
                 row.setdefault('code', f'MNT-20261023000000-{1000 + len(self.rows["maintenance"]):04d}')
                 row.setdefault('status', 'open')
             self.rows[entity].append(row)
@@ -122,6 +129,26 @@ class MemoryGateway:
                 raise RemoteFailure(400)
             if int(row['version']) != int(fields['version']):
                 raise RemoteFailure(200, 21)
+            if entity == 'maintenance':
+                candidate = dict(row, **fields)
+                new_status = candidate.get('status')
+                old_status = row.get('status')
+                if new_status != old_status:
+                    allowed_edges = {
+                        ('open', 'in_progress'),
+                        ('open', 'canceled'),
+                        ('in_progress', 'verified'),
+                        ('in_progress', 'canceled'),
+                        ('verified', 'closed'),
+                    }
+                    if (old_status, new_status) not in allowed_edges:
+                        raise RemoteFailure(400)
+                if new_status in ('verified', 'closed') and candidate.get('completedAt') is None:
+                    raise RemoteFailure(400)
+                if new_status == 'open' and candidate.get('completedAt') is not None:
+                    raise RemoteFailure(400)
+                if candidate.get('completedAt') is not None and instant(candidate['completedAt']) < instant(candidate['performedAt']):
+                    raise RemoteFailure(400)
             row.update(fields)
             row['version'] = int(fields['version']) + 1
             response = {'value': copy.deepcopy(row)}
@@ -294,10 +321,29 @@ class RecoveryTests(unittest.TestCase):
                 row = next(r for r in gw.rows[entity] if identity(r['id']) == identity(record_id))
                 if int(row['version']) != int(expected_version):
                     raise RemoteFailure(409)
+                now_str = '2026-10-23T01:05:00.000Z'
                 if entity == 'device':
+                    if row['lifecycleStatus'] == 'retired':
+                        raise RemoteFailure(400)
                     row['lifecycleStatus'] = {'activate': 'running', 'standby': 'standby', 'enter-maintenance': 'maintenance', 'retire': 'retired'}[action]
+                    if fields:
+                        row.update(fields)
+                    if action == 'enter-maintenance':
+                        row['maintainedBy'] = 'dm-sim-operator'
+                        row['maintainedAt'] = now_str
+                    elif action == 'retire':
+                        row['retiredBy'] = 'dm-sim-master'
+                        row['retiredAt'] = now_str
                 elif entity == 'alarm':
                     row['status'] = {'acknowledge': 'acknowledged', 'resolve': 'resolved'}[action]
+                    if fields:
+                        row.update(fields)
+                    if action == 'acknowledge':
+                        row['acknowledgedBy'] = 'dm-sim-operator'
+                        row['acknowledgedAt'] = now_str
+                    elif action == 'resolve':
+                        row['resolvedBy'] = 'dm-sim-operator'
+                        row['resolvedAt'] = now_str
                 row['version'] += 1
                 self.calls.append((entity, action, fields))
                 return {'value': copy.deepcopy(row)}
@@ -310,13 +356,26 @@ class RecoveryTests(unittest.TestCase):
             r.phase('backfill')
             res = r.execute_actions()
             self.assertEqual(res['status'], 'passed')
+            self.assertIn('cross-device-maintenance-alarm', res['negativeProbes'])
+            self.assertIn('maintenance-verified-missing-completed-at', res['negativeProbes'])
+            self.assertIn('retired-device-activate-action', res['negativeProbes'])
+            self.assertIn('stale-version-device-update', res['negativeProbes'])
+            self.assertTrue(any(c == ('device', 'standby', None) for c in ac.calls))
             self.assertTrue(any(c == ('device', 'retire', {'actionReason': '设备达到报废年限退出运行'}) for c in ac.calls))
-            self.assertTrue(any(c[0] == 'alarm' and c[1] == 'resolve' for c in ac.calls))
+            self.assertTrue(any(c[0] == 'alarm' and c[1] == 'resolve' and 'MNT-' in (c[2] or {}).get('resolution', '') for c in ac.calls))
             self.assertEqual(sum(d['lifecycleStatus'] == 'running' for d in gw.rows['device']), 8)
             self.assertEqual(sum(d['lifecycleStatus'] == 'maintenance' for d in gw.rows['device']), 1)
             self.assertEqual(sum(d['lifecycleStatus'] == 'retired' for d in gw.rows['device']), 1)
+            self.assertEqual(len(gw.rows['maintenance']), 5)
+            self.assertTrue(any(m['status'] == 'closed' and m.get('alarm') is not None for m in gw.rows['maintenance']))
+            self.assertTrue(any(m['status'] == 'canceled' for m in gw.rows['maintenance']))
+            # Verify industrial field device update
+            r.update('device', 'DEV-001',
+                     {'firmwareVersion': 'v2.5.0', 'ownerDepartment': '智能运维一班'},
+                     {'firmwareVersion': 'v2.4.1', 'ownerDepartment': '动力保障班'})
             verification = r.verify()
             self.assertEqual(verification['status'], 'pass')
+            self.assertEqual(len(verification['negativeProbes']), 6)
             r.collect(1)
             verification_after_cycle = r.verify()
             self.assertEqual(verification_after_cycle['status'], 'pass')
@@ -328,14 +387,45 @@ class RecoveryTests(unittest.TestCase):
                         str(replay_root / 'key'), str(replay_root), 'AABBCCDDEEFF', scenario='replay-v3')
         plan = build(cfg)
         gw = MemoryGateway(derive_alarms=True)
+
+        class MemoryActionClient:
+            def execute(self, _scope, entity, action, record_id, expected_version, _op_id, fields=None):
+                row = next(r for r in gw.rows[entity] if identity(r['id']) == identity(record_id))
+                if int(row['version']) != int(expected_version):
+                    raise RemoteFailure(409)
+                now_str = '2026-10-24T01:00:00.000Z'
+                if entity == 'device':
+                    row['lifecycleStatus'] = {'activate': 'running', 'standby': 'standby', 'enter-maintenance': 'maintenance', 'retire': 'retired'}[action]
+                    if fields:
+                        row.update(fields)
+                    if action == 'enter-maintenance':
+                        row['maintainedBy'] = 'dm-sim-operator'
+                        row['maintainedAt'] = now_str
+                elif entity == 'alarm':
+                    row['status'] = {'acknowledge': 'acknowledged', 'resolve': 'resolved'}[action]
+                    if fields:
+                        row.update(fields)
+                    if action == 'acknowledge':
+                        row['acknowledgedBy'] = 'dm-sim-operator'
+                        row['acknowledgedAt'] = now_str
+                    elif action == 'resolve':
+                        row['resolvedBy'] = 'dm-sim-operator'
+                        row['resolvedAt'] = now_str
+                row['version'] += 1
+                return {'value': copy.deepcopy(row)}
+
         with Journal(replay_root, plan_digest(cfg, plan)) as j:
-            r = Runner(cfg, plan, j, gw)
+            r = Runner(cfg, plan, j, gw, action_client=MemoryActionClient())
             r.preflight()
             outcome = r.replay_checks()
             self.assertEqual(outcome['status'], 'pass')
             self.assertEqual(outcome['derivedAlarms']['total'], 9)
             self.assertEqual(outcome['derivedAlarms']['bySeverity'], {'major': 3, 'critical': 2, 'minor': 4})
             self.assertEqual(len(gw.rows['telemetry']), 10)
+            act_res = r.execute_actions()
+            self.assertEqual(act_res['status'], 'passed')
+            self.assertEqual(r.verify()['status'], 'pass')
+            self.assertEqual(gw.rows['maintenance'][0]['status'], 'closed')
 
     def test_foreign_mutation_and_duplicate_sample_are_not_hidden(self):
         with Journal(self.root, self.binding) as j:

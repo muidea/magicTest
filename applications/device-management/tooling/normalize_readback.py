@@ -22,6 +22,16 @@ COLUMNS = {
     "alarm": {"code", "device", "title", "severity", "status", "occurredAt", "acknowledgedAt", "resolvedAt", "resolution", "description"},
     "maintenance": {"code", "device", "kind", "performedAt", "technician", "summary", "cost", "notes"},
 }
+DECLARED_EXTRA_COLUMNS = {
+    "location": {"description"},
+    "category": {"description"},
+    "device": {"assetNo", "ipAddress", "firmwareVersion", "ratedPowerKw", "warrantyExpiresOn", "ownerDepartment",
+               "actionReason", "maintainedBy", "maintainedAt", "retiredBy", "retiredAt"},
+    "telemetry": set(),
+    "alarm": {"acknowledgedBy", "resolvedBy", "metric", "observedValue", "ruleKey"},
+    "maintenance": {"alarm", "status", "completedAt"},
+}
+EXTRA_TIMES = {"device": {"maintainedAt", "retiredAt"}, "maintenance": {"completedAt"}}
 BINDING_FIELDS = {"namespace", "deploymentId", "installationId", "runtimeApplicationUuid", "generation", "executionEpoch", "artifactDigest"}
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 
@@ -101,7 +111,7 @@ def normalize(snapshot, expected):
         logical[name], mapping[name] = [], []
         natural = set()
         for key, row in actual[name].items():
-            audit = {"id", "version", "createTime", "updateTime"} | ({"acknowledgedBy", "resolvedBy"} if name == "alarm" else set())
+            audit = {"id", "version", "createTime", "updateTime"} | DECLARED_EXTRA_COLUMNS[name]
             require(COLUMNS[name] <= row.keys() and row.keys() <= COLUMNS[name] | audit, "回读字段缺失或出现未声明字段: " + name)
             value = {field: row[field] for field in COLUMNS[name]}
             for field, target in RELATIONS.get(name, {}).items():
@@ -123,6 +133,22 @@ def normalize(snapshot, expected):
             natural.add(token)
             logical[name].append(value)
             observed = {field: row[field] for field in sorted(row.keys() - COLUMNS[name] - {"id"})}
+            for field in EXTRA_TIMES.get(name, set()):
+                if field in observed:
+                    observed[field] = instant(observed[field])
+            if name == "maintenance" and "alarm" in observed and observed["alarm"] is not None:
+                alarm_ref = observed["alarm"]
+                require(isinstance(alarm_ref, dict) and "id" in alarm_ref and alarm_ref.keys() <= {"id", "code", "name"}, "引用必须是 owner 回读的主键对象")
+                alarm_id = identity(alarm_ref["id"])
+                require(alarm_id in ids["alarm"], "引用目标不在同一快照中")
+                alarm_code = ids["alarm"][alarm_id]
+                require("code" not in alarm_ref or alarm_ref["code"] == alarm_code, "引用主键与业务编号冲突")
+                alarm_dev = actual["alarm"][alarm_id].get("device")
+                maint_dev = row.get("device")
+                require(isinstance(alarm_dev, dict) and isinstance(maint_dev, dict)
+                        and identity(alarm_dev.get("id")) == identity(maint_dev.get("id")),
+                        "维保关联告警与设备不匹配")
+                observed["alarm"] = alarm_code
             mapping[name].append({"id": key, "naturalKey": natural_key, "observedMetadata": observed})
         logical[name].sort(key=lambda row: json.dumps([row["device"], row["sampledAt"]] if name == "telemetry" else [row["code"]], ensure_ascii=False))
         mapping[name].sort(key=lambda row: row["naturalKey"])
