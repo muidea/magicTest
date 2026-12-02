@@ -141,6 +141,22 @@ class DataHubContractOfflineTest(unittest.TestCase):
         self.assertIn("0o600", src)
         self.assertIn("connection_summary", src)
         self.assertIn('obj.remove("connection")', src)
+        self.assertIn("cleanup_expired_discovery_secrets", src)
+        self.assertIn("remove_discovery_secret_if_exists", src)
+
+    def test_runner_sql_template_rejects_writable_cte_keywords(self):
+        biz_path = (
+            CODESPACE_ROOT
+            / "magicRunner"
+            / "internal"
+            / "modules"
+            / "kernel"
+            / "panel"
+            / "biz"
+            / "datahub_sql_template.go"
+        )
+        biz_src = biz_path.read_text(encoding="utf-8")
+        self.assertIn("isWriteOrDDLSQLKeyword", biz_src)
 
     def test_webportal_menu_and_mqtt_page_follow_v5_conventions(self):
         menu_ts = CODESPACE_ROOT / "magicWebPortal" / "src" / "utils" / "panelMenu.ts"
@@ -164,14 +180,27 @@ class DataHubContractOfflineTest(unittest.TestCase):
             / "components"
             / "MqttTab.tsx"
         )
+        sources_tab = (
+            CODESPACE_ROOT
+            / "magicWebPortal"
+            / "src"
+            / "pages"
+            / "panel"
+            / "datahub"
+            / "components"
+            / "SourcesTab.tsx"
+        )
         menu_src = menu_ts.read_text(encoding="utf-8")
         mqtt_index_src = mqtt_index.read_text(encoding="utf-8")
         mqtt_tab_src = mqtt_tab.read_text(encoding="utf-8")
+        sources_tab_src = sources_tab.read_text(encoding="utf-8")
         self.assertIn("消息代理", menu_src)
         self.assertNotIn("MQTT Broker", menu_src)
         self.assertIn("消息代理", mqtt_index_src)
         self.assertNotIn("MQTT Broker", mqtt_index_src)
         self.assertNotIn("在线测试发布", mqtt_tab_src)
+        self.assertIn("discoveryJob.candidates", sources_tab_src)
+        self.assertIn("s === 'succeeded'", sources_tab_src)
 
 
 class DataHubPanelLiveTest(PanelE2EBase):
@@ -186,11 +215,12 @@ class DataHubPanelLiveTest(PanelE2EBase):
         err = _extract_error(resp)
         if err is not None:
             status = _extract_status_code(resp)
-            if status in (404, 503):
+            code = err.get("code") if isinstance(err, dict) else None
+            if status in (404, 503) or code == 2:
                 raise unittest.SkipTest(f"当前空间未绑定或未就绪 DataHub: {err}")
             self.fail(f"查询 /panel/datahub/binding 失败: {resp}")
         value = (resp or {}).get("value")
-        if not isinstance(value, dict) or not value.get("active"):
+        if not isinstance(value, dict) or value.get("status") != "active":
             raise unittest.SkipTest(f"当前空间 DataHub 未激活，跳过 Live 检查: {resp}")
         return value
 
