@@ -525,6 +525,25 @@ class SimulationTests(unittest.TestCase):
             ],
         )
 
+    def test_accept_create_distinguishes_block_pipeline_and_source_receipt_entities(self):
+        accepted = sim.accept_create(
+            {'value': {'id': 1001, 'version': 1, 'ruleCode': 'BRL-1'}},
+            '',
+            {'entity': 'bookingRule'},
+            self.journal,
+            model=self.models['bookingRule'],
+        )
+        self.assertEqual(accepted, {'id': '1001', 'operationId': '', 'status': 'received'})
+        for strict_entity in ('merchant', 'bookingIntake'):
+            with self.subTest(entity=strict_entity), self.assertRaisesRegex(sim.Failure, 'missing reliable receipt'):
+                sim.accept_create(
+                    {'value': {'id': 1002, 'version': 1}},
+                    '',
+                    {'entity': strict_entity},
+                    self.journal,
+                    model=self.models[strict_entity],
+                )
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -397,8 +397,32 @@ def receipt_identity(receipt):
     return normalize_execution_identity(receipt.get('identity'))
 
 
-def accept_create(result, operation, row, journal):
+def _entity_requires_source_receipt(model):
+    if not isinstance(model, dict):
+        return True
+    blocks = model.get('blockInfo') or []
+    derived = False
+    for block in blocks:
+        if not isinstance(block, dict):
+            continue
+        funcs = (block.get('stageInfo') or {}).get('functions') or {}
+        func_values = funcs.values() if isinstance(funcs, dict) else (funcs if isinstance(funcs, list) else ())
+        for fn in func_values:
+            if isinstance(fn, dict) and fn.get('createEffect') is not None:
+                derived = True
+    if derived:
+        return True
+    return bool(model.get('writeRules')) and len(blocks) == 0
+
+
+def accept_create(result, operation, row, journal, model=None):
     receipt = result.get('receipt')
+    if receipt is None and not _entity_requires_source_receipt(model):
+        value = result.get('value')
+        require(isinstance(value, dict), 'missing create value')
+        value_id = identity(value.get('id'))
+        require(identity(value.get('version', 1)) == '1', 'create version mismatch')
+        return {'id': value_id, 'operationId': operation or '', 'status': 'received'}
     require(isinstance(receipt, dict) and receipt.get('apiVersion') in (
         'magic.entity-value-write/v1', 'magic.entity-source-write/v1'), 'missing reliable receipt')
     require(re.fullmatch(r'[a-f0-9]{32}', operation or '') and receipt.get('operationId') == operation
@@ -483,7 +507,7 @@ def run(plan, models, gateway, journal, action_client=None, allow_existing=False
             rows[key] = {'status': 'sending', 'payloadDigest': digest(fields)}
             journal.save()
             result, operation = gateway.call(entity, 'create', fields=fields)
-            accepted = accept_create(result, operation, row, journal)
+            accepted = accept_create(result, operation, row, journal, model=models[entity])
             rows[key].update(accepted)
             journal.save()
         else:
@@ -541,7 +565,7 @@ def run(plan, models, gateway, journal, action_client=None, allow_existing=False
             intakes[key] = {'status': 'sending', 'payloadDigest': digest(fields)}
             journal.save()
             result, operation = gateway.call(entity, 'create', fields=fields)
-            accepted = accept_create(result, operation, row, journal)
+            accepted = accept_create(result, operation, row, journal, model=models[entity])
             intakes[key].update(accepted)
             journal.save()
         else:
