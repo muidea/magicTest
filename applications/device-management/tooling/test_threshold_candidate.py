@@ -8,7 +8,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from platform_paths import resolve_app_model_root
+from common.platform_paths import resolve_app_model_root
 from validate_threshold_candidate import validate
 
 APP_ROOT = Path(__file__).resolve().parents[1]

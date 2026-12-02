@@ -8,7 +8,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import package_tool
-from platform_paths import resolve_app_model_root
+from common.platform_paths import resolve_app_model_root
 
 
 def validate(definition_root, fixture_root=None):

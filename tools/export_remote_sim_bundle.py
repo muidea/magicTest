@@ -18,7 +18,7 @@ APPLICATIONS_ROOT = MAGICTEST_ROOT / "applications"
 if str(APPLICATIONS_ROOT) not in sys.path:
     sys.path.insert(0, str(APPLICATIONS_ROOT))
 
-from platform_paths import resolve_platform_root
+from common.platform_paths import resolve_platform_root
 
 EXCLUDED_DIRS = frozenset({
     "__pycache__",
@@ -29,6 +29,7 @@ EXCLUDED_DIRS = frozenset({
     ".venv",
     "reports",
     "secrets",
+    "tests",
     "unpacked",
 })
 
@@ -101,9 +102,8 @@ def collect_bundle_entries(magic_test_root: Path, platform_root: Path) -> list[t
     test_targets = (
         "README.md",
         "applications/README.md",
-        "applications/platform_paths.py",
-        "applications/live_e2e",
-        "applications/mqtt_sim",
+        "applications/manage_apps.py",
+        "applications/common",
         "applications/device-management",
         "applications/chess-room-booking",
         "applications/vendor-managed-inventory",
@@ -219,10 +219,10 @@ def export_bundle(
                 "2. Remote deployment health & APM check (pass --target-address <IP> if DNS is not configured):\n"
                 "   sh magicPlatform/scripts/deployment-health.sh --skip-docker --base-url https://panel.example.com --include-apm --json\n\n"
                 "3. Dry-run & run simulated apps bootstrap:\n"
-                "   python3 -B magicTest/applications/live_e2e/bootstrap_simulated_apps.py \\\n"
-                "     all --base-url https://panel.example.com --state-dir ~/.local/state/magic-sim --dry-run\n\n"
-                "   python3 -B magicTest/applications/live_e2e/run_dual_apps_e2e.py \\\n"
-                "     --platform-root \"$PWD/magicPlatform\" --dry-run --output-dir /tmp/magic-e2e-dry-run\n\n"
+                "   python3 -B magicTest/applications/manage_apps.py deploy dry-run \\\n"
+                "     --base-url https://panel.example.com --state-dir ~/.local/state/magic-sim\n\n"
+                "   python3 -B magicTest/applications/manage_apps.py e2e dry-run \\\n"
+                "     --platform-root \"$PWD/magicPlatform\" --output-dir /tmp/magic-e2e-dry-run\n\n"
                 "4. Cross-server HTTPS load + Prometheus APM (reusing --state-dir):\n"
                 "   python3 -B magicTest/load/run_load.py \\\n"
                 "     --from-sim-state ~/.local/state/magic-sim \\\n"

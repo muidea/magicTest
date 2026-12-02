@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bootstrap, import definitions, provision, seed, and verify simulated apps (device-management, chess-room-booking, vendor-managed-inventory, member-loyalty) against a live magicPlatform."""
+"""Shared simulated-application import, installation, Portal/CAS access provisioning, seeding, and verification runtime."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -30,13 +30,14 @@ from urllib.request import (
 )
 import uuid
 
-LIVE_E2E_DIR = Path(__file__).resolve().parent
-APPLICATIONS_ROOT = LIVE_E2E_DIR.parent
+COMMON_DIR = Path(__file__).resolve().parent
+APPLICATIONS_ROOT = COMMON_DIR.parent
 MAGICTEST_ROOT = APPLICATIONS_ROOT.parent
 if str(APPLICATIONS_ROOT) not in sys.path:
     sys.path.insert(0, str(APPLICATIONS_ROOT))
 
-from platform_paths import resolve_app_model_root, resolve_platform_root
+from common.app_registry import APP_ORDER, all_app_specs, load_app_spec_module, parse_apps as _registry_parse_apps
+from common.platform_paths import resolve_app_model_root, resolve_platform_root
 
 MAX_ACTION_TOKEN_BYTES = 16384
 MAX_HTTP_RESPONSE_BYTES = 8 << 20
@@ -46,76 +47,11 @@ SYSTEM_CA_CANDIDATES = (
     "/etc/ssl/cert.pem",
 )
 
-APP_SPECS: dict[str, dict[str, Any]] = {
-    "device-management": {
-        "uuid": "91bc30d3ee955b09b75fdaffc0231e25",
-        "instanceKey": "device-management",
-        "instanceName": "设备管理模拟实例",
-        "serviceKeys": ("device_management_service",),
-        "serviceDescription": "设备台账、遥测采集、阈值告警与维护记录统一接入服务",
-        "storageRequired": True,
-    },
-    "chess-room-booking": {
-        "uuid": "8e602de43d0f4a6294b531643b304a89",
-        "instanceKey": "chess-room-booking",
-        "instanceName": "棋牌室预订模拟实例",
-        "serviceKeys": ("chess_room_booking_simulation", "chess_room_booking_service"),
-        "serviceDescription": "棋牌室商户门店、包间排程、预订订单与投诉工单统一接入服务",
-        "storageRequired": True,
-    },
-    "vendor-managed-inventory": {
-        "uuid": "7c4a91e6b2d84f039a5e1d8c6f3b2041",
-        "instanceKey": "vendor-managed-inventory",
-        "instanceName": "供应商库存与补货管理模拟实例",
-        "serviceKeys": (
-            "inventory_catalog_service",
-            "inventory_warehouse_service",
-            "store_inventory_service",
-            "replenishment_order_service",
-        ),
-        "serviceProfiles": (
-            {
-                "key": "inventory_catalog_service",
-                "domain": "catalog",
-                "showName": "供应商与商品目录服务",
-                "description": "维护多级供应商体系、标准商品目录、保质效期及 SKU 规格价格",
-                "entities": ("supplier", "product", "productSpec"),
-            },
-            {
-                "key": "inventory_warehouse_service",
-                "domain": "warehouse",
-                "showName": "仓储与货架库位服务",
-                "description": "维护区域中心仓库及温区货架库位容量配置",
-                "entities": ("warehouse", "shelf"),
-            },
-            {
-                "key": "store_inventory_service",
-                "domain": "inventory",
-                "showName": "门店库存与出入库告警服务",
-                "description": "管理补货门店、在库 SKU 水位、出入库流水及自动派生库存告警",
-                "entities": ("store", "storeInventory", "stockMovement", "inventoryAlert"),
-            },
-            {
-                "key": "replenishment_order_service",
-                "domain": "replenishment",
-                "showName": "调拨通知与补货订单服务",
-                "description": "处理调拨通知单（自动编号/累计器/待办）、补货订单审批履约及订单明细",
-                "entities": ("consignmentNote", "replenishmentOrder", "replenishmentLine"),
-            },
-        ),
-        "storageRequired": True,
-    },
-    "member-loyalty": {
-        "uuid": "b411754ba4b45c26bf09d85f4351e43f",
-        "instanceKey": "member-loyalty",
-        "instanceName": "渠道会员积分中心模拟实例",
-        "serviceKeys": ("member_loyalty_service",),
-        "serviceDescription": "渠道分销树、会员自动编号脱敏、消费回传奖励派生与月度积分结算服务",
-        "storageRequired": True,
-    },
-}
+APP_SPECS: dict[str, dict[str, Any]] = all_app_specs()
 
 
+def parse_apps(raw: str) -> list[str]:
+    return _registry_parse_apps(raw, order=APP_ORDER)
 class BootstrapError(RuntimeError):
     """Base error for bootstrap orchestration."""
 
@@ -1018,7 +954,7 @@ def _ensure_endpoint_role_binding(
         templates,
         subject_type="endpoint",
         deployment_id=deployment_id,
-        preferred_keys=("collector", "channel-ingestor", "inventory-ingestor", "loyalty-ingestor"),
+        preferred_keys=tuple(str(s["preferredEndpointTemplate"]) for s in APP_SPECS.values()),
     )
     if ep_tpl is None:
         raise BootstrapError(f"no enabled CAS endpoint role template found for deployment {deployment_id}")
@@ -1637,6 +1573,7 @@ def _run_subprocess(cmd: list[str], env: dict[str, str]) -> str:
     return proc.stdout
 
 
+
 def run_seed_and_verify(
     *,
     action: str,
@@ -1657,322 +1594,27 @@ def run_seed_and_verify(
     if target_address and target_address.strip():
         env["MAGICTEST_TARGET_ADDRESS"] = target_address.strip()
     results: dict[str, Any] = {}
-
-    if "device-management" in apps:
-        dm_tool = APPLICATIONS_ROOT / "device-management/tooling/simulator.py"
-        runs_dir = ensure_private_dir(state_dir / "runs")
-        dm_run_dir = runs_dir / "device-management"
-        dm_cfg = dm_run_dir / "config.json"
-        dm_key_file = Path(services_info["device-management"]["apiKeyFile"]) if "device-management" in services_info else (secrets_dir / "device-management.api-key")
-        dm_svc_key = services_info.get("device-management", {}).get("serviceKey", "device_management_service")
-        dm_svc_url = f"{base_url}/api/v1/gateway/services/{dm_svc_key}"
-
-        if action in ("seed-data", "all"):
-            if not dm_cfg.exists():
-                init_cmd = [
-                    sys.executable, "-B", str(dm_tool), "init",
-                    "--scenario", "live-stream-v1",
-                    "--api-key-file", str(dm_key_file),
-                    "--run-dir", str(dm_run_dir),
-                    "--service-url", dm_svc_url,
-                    *_sim_tls_args_for_dm(base_url, ca_file, trust_leaf),
-                ]
-                dm_tok_file = secrets_dir / "dm-operator.token"
-                if dm_tok_file.exists():
-                    init_cmd.extend([
-                        "--action-url", f"{base_url}/api/v1/apps/entity/action/execute/",
-                        "--action-token-file", str(dm_tok_file),
-                    ])
-                _run_subprocess(init_cmd, env)
-            _run_subprocess([sys.executable, "-B", str(dm_tool), "seed", "--config", str(dm_cfg)], env)
-            _run_subprocess([sys.executable, "-B", str(dm_tool), "backfill", "--config", str(dm_cfg)], env)
-            _run_subprocess([sys.executable, "-B", str(dm_tool), "live-stream", "--config", str(dm_cfg), "--cycles", str(cycles)], env)
-
-        if action in ("verify", "all"):
-            if not dm_cfg.exists():
-                raise BootstrapError(f"missing device-management config for verify: {dm_cfg}")
-            _run_subprocess([sys.executable, "-B", str(dm_tool), "verify", "--config", str(dm_cfg)], env)
-        results["device-management"] = {"runDir": str(dm_run_dir), "serviceUrl": dm_svc_url}
-
-    if "chess-room-booking" in apps:
-        sim_tool = APPLICATIONS_ROOT / "chess-room-booking/tooling/simulation_tool.py"
-        app_state_dir = ensure_private_dir(state_dir / "runs/chess-room-booking")
-        plan_path = state_dir / "runs/crb-plan.json"
-        key_file = Path(services_info["chess-room-booking"]["apiKeyFile"]) if "chess-room-booking" in services_info else (secrets_dir / "chess-room-booking.api-key")
-        tok_file = secrets_dir / "crb-operator.token"
-        svc_key = services_info.get("chess-room-booking", {}).get("serviceKey", "chess_room_booking_simulation")
-        svc_url = f"{base_url}/api/v1/gateway/services/{svc_key}"
-        act_url = f"{base_url}/api/v1/apps/entity/action/execute/"
-        tls_args = _sim_tls_args_for_crb(ca_file, trust_leaf)
-
-        journal_path = app_state_dir / "journal.json"
-        preflighted = False
-        if journal_path.is_file():
-            try:
-                preflighted = bool(json.loads(journal_path.read_text(encoding="utf-8")).get("preflight"))
-            except (OSError, json.JSONDecodeError):
-                preflighted = False
-
-        skipped_crb_reuse = False
-        if reuse_existing and action in ("seed-data", "all") and not preflighted:
-            inspect_raw = _run_subprocess([
-                sys.executable, "-B", str(sim_tool),
-                "--service-url", svc_url,
-                "--api-key-file", str(key_file),
-                *tls_args,
-                "inspect",
-            ], env)
-            inspect_doc = json.loads(inspect_raw)
-            if inspect_doc.get("empty") is False:
-                results["chess-room-booking"] = {
-                    "status": "reused_non_empty_readonly_inspected",
-                    "seedSkippedReason": "remote chess-room-booking instance already contains business records; preserved without writes",
-                    "inspect": inspect_doc,
-                    "stateDir": str(app_state_dir),
-                    "serviceUrl": svc_url,
-                }
-                skipped_crb_reuse = True
-
-        if not skipped_crb_reuse:
-            if action in ("seed-data", "all"):
-                if not plan_path.exists():
-                    plan_cmd = [
-                        sys.executable, "-B", str(sim_tool),
-                        "--mode", "replay",
-                        "--output", str(plan_path),
-                        "plan",
-                    ]
-                    if anchor_utc:
-                        plan_cmd[3:3] = ["--anchor-utc", anchor_utc]
-                    _run_subprocess(plan_cmd, env)
-                _run_subprocess([
-                    sys.executable, "-B", str(sim_tool),
-                    "--mode", "replay",
-                    "--plan", str(plan_path),
-                    "--service-url", svc_url,
-                    "--action-url", act_url,
-                    "--state-dir", str(app_state_dir),
-                    "--api-key-file", str(key_file),
-                    "--action-token-file", str(tok_file),
-                    *tls_args,
-                    "run",
-                ], env)
-
-            if action in ("verify", "all"):
-                if not plan_path.exists():
-                    raise BootstrapError(f"missing chess-room-booking plan for verify: {plan_path}")
-                _run_subprocess([
-                    sys.executable, "-B", str(sim_tool),
-                    "--mode", "replay",
-                    "--plan", str(plan_path),
-                    "--service-url", svc_url,
-                    "--state-dir", str(app_state_dir),
-                    "--api-key-file", str(key_file),
-                    "--wait-seconds", "60",
-                    *tls_args,
-                    "verify",
-                ], env)
-            results["chess-room-booking"] = {"stateDir": str(app_state_dir), "planFile": str(plan_path), "serviceUrl": svc_url}
-
-    if "vendor-managed-inventory" in apps:
-        sim_tool = APPLICATIONS_ROOT / "vendor-managed-inventory/tooling/simulation_tool.py"
-        app_state_dir = ensure_private_dir(state_dir / "runs/vendor-managed-inventory")
-        plan_path = state_dir / "runs/vendor-managed-inventory-plan.json"
-        tok_file = secrets_dir / "vendor-managed-inventory-operator.token"
-        act_url = f"{base_url}/api/v1/apps/entity/action/execute/"
-        tls_args = _sim_tls_args_for_crb(ca_file, trust_leaf)
-
-        vmi_services_info = (services_info.get("vendor-managed-inventory") or {}).get("services") or {}
-        service_map_entries: dict[str, dict[str, str]] = {}
-        for profile in APP_SPECS["vendor-managed-inventory"]["serviceProfiles"]:
-            svc_key = str(profile["key"])
-            svc_meta = vmi_services_info.get(svc_key) or {}
-            key_file = str(svc_meta.get("apiKeyFile") or (secrets_dir / f"vendor-managed-inventory.{svc_key}.api-key"))
-            service_map_entries[svc_key] = {
-                "serviceUrl": f"{base_url}/api/v1/gateway/services/{svc_key}",
-                "apiKeyFile": key_file,
-            }
-        service_map_path = app_state_dir / "service-map.json"
-        service_map_path.write_text(
-            json.dumps({"services": service_map_entries}, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
+    for app in apps:
+        mod = load_app_spec_module(app)
+        results[app] = mod.deploy_seed_and_verify(
+            action=action,
+            base_url=base_url,
+            state_dir=state_dir,
+            secrets_dir=secrets_dir,
+            services_info=services_info,
+            ca_file=ca_file,
+            trust_leaf=trust_leaf,
+            cycles=cycles,
+            anchor_utc=anchor_utc,
+            reuse_existing=reuse_existing,
+            env=env,
+            run_subprocess=_run_subprocess,
+            ensure_private_dir=ensure_private_dir,
+            sim_tls_args_for_dm=_sim_tls_args_for_dm,
+            sim_tls_args_default=_sim_tls_args_for_crb,
+            bootstrap_error_cls=BootstrapError,
         )
-        os.chmod(service_map_path, 0o600)
-
-        journal_path = app_state_dir / "journal.json"
-        preflighted = False
-        if journal_path.is_file():
-            try:
-                preflighted = bool(json.loads(journal_path.read_text(encoding="utf-8")).get("preflight"))
-            except (OSError, json.JSONDecodeError):
-                preflighted = False
-
-        skipped_vmi_reuse = False
-        if reuse_existing and action in ("seed-data", "all") and not preflighted:
-            inspect_raw = _run_subprocess([
-                sys.executable, "-B", str(sim_tool),
-                "--service-map", str(service_map_path),
-                *tls_args,
-                "inspect",
-            ], env)
-            inspect_doc = json.loads(inspect_raw)
-            if inspect_doc.get("empty") is False:
-                results["vendor-managed-inventory"] = {
-                    "status": "reused_non_empty_readonly_inspected",
-                    "seedSkippedReason": "remote vendor-managed-inventory instance already contains business records; preserved without writes",
-                    "inspect": inspect_doc,
-                    "stateDir": str(app_state_dir),
-                    "serviceMapFile": str(service_map_path),
-                    "serviceUrls": {k: v["serviceUrl"] for k, v in service_map_entries.items()},
-                }
-                skipped_vmi_reuse = True
-
-        if not skipped_vmi_reuse:
-            if action in ("seed-data", "all"):
-                if not plan_path.exists():
-                    plan_cmd = [
-                        sys.executable, "-B", str(sim_tool),
-                        "--mode", "seed",
-                        "--output", str(plan_path),
-                        "plan",
-                    ]
-                    if anchor_utc:
-                        plan_cmd[3:3] = ["--anchor-utc", anchor_utc]
-                    _run_subprocess(plan_cmd, env)
-                _run_subprocess([
-                    sys.executable, "-B", str(sim_tool),
-                    "--mode", "seed",
-                    "--plan", str(plan_path),
-                    "--service-map", str(service_map_path),
-                    "--action-url", act_url,
-                    "--state-dir", str(app_state_dir),
-                    "--action-token-file", str(tok_file),
-                    *tls_args,
-                    "run",
-                ], env)
-
-            if action in ("verify", "all"):
-                if not plan_path.exists():
-                    raise BootstrapError(f"missing vendor-managed-inventory plan for verify: {plan_path}")
-                _run_subprocess([
-                    sys.executable, "-B", str(sim_tool),
-                    "--mode", "seed",
-                    "--plan", str(plan_path),
-                    "--service-map", str(service_map_path),
-                    "--state-dir", str(app_state_dir),
-                    "--wait-seconds", "60",
-                    *tls_args,
-                    "verify",
-                ], env)
-            results["vendor-managed-inventory"] = {
-                "stateDir": str(app_state_dir),
-                "planFile": str(plan_path),
-                "serviceMapFile": str(service_map_path),
-                "serviceUrls": {k: v["serviceUrl"] for k, v in service_map_entries.items()},
-            }
-
-    if "member-loyalty" in apps:
-        sim_tool = APPLICATIONS_ROOT / "member-loyalty/tooling/simulation_tool.py"
-        app_state_dir = ensure_private_dir(state_dir / "runs/member-loyalty")
-        plan_path = state_dir / "runs/ml-plan.json"
-        key_file = Path(services_info["member-loyalty"]["apiKeyFile"]) if "member-loyalty" in services_info else (secrets_dir / "member-loyalty.api-key")
-        tok_file = secrets_dir / "ml-operator.token"
-        svc_key = services_info.get("member-loyalty", {}).get("serviceKey", "member_loyalty_service")
-        svc_url = f"{base_url}/api/v1/gateway/services/{svc_key}"
-        act_url = f"{base_url}/api/v1/apps/entity/action/execute/"
-        tls_args = _sim_tls_args_for_crb(ca_file, trust_leaf)
-
-        vmi_store_codes: list[str] = []
-        vmi_plan_file = state_dir / "runs/vendor-managed-inventory-plan.json"
-        if vmi_plan_file.is_file():
-            try:
-                vmi_plan = json.loads(vmi_plan_file.read_text(encoding="utf-8"))
-                vmi_store_codes = [
-                    str(step["values"]["code"])
-                    for step in (vmi_plan.get("creates") or [])
-                    if step.get("entity") == "store" and step.get("values", {}).get("code")
-                ]
-            except (OSError, json.JSONDecodeError, KeyError):
-                vmi_store_codes = []
-
-        skipped_ml_reuse = False
-        if reuse_existing and action in ("seed-data", "all"):
-            inspect_raw = _run_subprocess([
-                sys.executable, "-B", str(sim_tool),
-                "--service-url", svc_url,
-                "--api-key-file", str(key_file),
-                *tls_args,
-                "inspect",
-            ], env)
-            inspect_doc = json.loads(inspect_raw)
-            if inspect_doc.get("empty") is False:
-                results["member-loyalty"] = {
-                    "status": "reused_non_empty_readonly_inspected",
-                    "seedSkippedReason": "remote member-loyalty instance already contains business records; preserved without writes",
-                    "inspect": inspect_doc,
-                    "stateDir": str(app_state_dir),
-                    "serviceUrl": svc_url,
-                }
-                skipped_ml_reuse = True
-
-        if not skipped_ml_reuse:
-            if action in ("seed-data", "all"):
-                if not plan_path.exists():
-                    plan_cmd = [
-                        sys.executable, "-B", str(sim_tool),
-                        "--mode", "seed",
-                        "--output", str(plan_path),
-                        "plan",
-                    ]
-                    if anchor_utc:
-                        plan_cmd[3:3] = ["--anchor-utc", anchor_utc]
-                    if vmi_store_codes:
-                        plan_cmd[3:3] = ["--vmi-store-codes", ",".join(vmi_store_codes)]
-                    _run_subprocess(plan_cmd, env)
-                _run_subprocess([
-                    sys.executable, "-B", str(sim_tool),
-                    "--mode", "seed",
-                    "--plan", str(plan_path),
-                    "--service-url", svc_url,
-                    "--action-url", act_url,
-                    "--state-dir", str(app_state_dir),
-                    "--api-key-file", str(key_file),
-                    "--action-token-file", str(tok_file),
-                    *tls_args,
-                    "run",
-                ], env)
-
-            if action in ("verify", "all"):
-                if not plan_path.exists():
-                    raise BootstrapError(f"missing member-loyalty plan for verify: {plan_path}")
-                _run_subprocess([
-                    sys.executable, "-B", str(sim_tool),
-                    "--mode", "seed",
-                    "--plan", str(plan_path),
-                    "--service-url", svc_url,
-                    "--state-dir", str(app_state_dir),
-                    "--api-key-file", str(key_file),
-                    "--wait-seconds", "60",
-                    *tls_args,
-                    "verify",
-                ], env)
-            results["member-loyalty"] = {
-                "stateDir": str(app_state_dir),
-                "planFile": str(plan_path),
-                "serviceUrl": svc_url,
-                "vmiStoreCodes": vmi_store_codes,
-            }
-
     return results
-
-
-def parse_apps(raw: str) -> list[str]:
-    selected = [item.strip() for item in raw.split(",") if item.strip()]
-    invalid = [item for item in selected if item not in APP_SPECS]
-    if not selected or invalid:
-        raise ValueError(f"unsupported app selector {raw!r}; expected subset of {sorted(APP_SPECS)}")
-    return selected
-
 
 def build_dry_run_plan(args: argparse.Namespace, platform_root: Path, apps: list[str]) -> dict[str, Any]:
     base_url = validate_base_url(args.base_url)
@@ -2126,9 +1768,12 @@ def main(argv: list[str] | None = None) -> int:
             installations=installations_info,
         )
         summary["portal"] = services_info
-        if "chess-room-booking" in apps:
-            crb_inst = _resolve_ready_installations(session, ["chess-room-booking"], installations_info)["chess-room-booking"]
-            op_pw_path = secrets_dir / f"{args.operator_account}.password"
+
+        for app in apps:
+            tok_cfg = APP_SPECS[app]["operatorTokenConfig"]
+            inst = _resolve_ready_installations(session, [app], installations_info)[app]
+            op_account = args.operator_account if tok_cfg.get("allowAccountCliOverride") else str(tok_cfg["account"])
+            op_pw_path = secrets_dir / f"{op_account}.password"
             password_source = "provided"
             on_password_created = None
             if args.operator_password_file is not None:
@@ -2140,107 +1785,18 @@ def main(argv: list[str] | None = None) -> int:
                 op_pw = "SimOp!" + secrets.token_urlsafe(18)
                 password_source = "generated"
                 on_password_created = lambda new_pw, p=op_pw_path: write_secret_file(p, new_pw)
-            summary["crbOperator"] = ensure_crb_operator_token(
+            summary[str(tok_cfg["summaryKey"])] = ensure_app_operator_token(
                 session,
                 secrets_dir,
+                app_key=app,
                 namespace=args.namespace,
-                deployment_id=crb_inst["deploymentId"],
-                operator_account=args.operator_account,
+                deployment_id=inst["deploymentId"],
+                operator_account=op_account,
                 operator_password=op_pw,
                 ssl_context=ssl_ctx,
-                on_password_changed=lambda new_pw, p=op_pw_path: write_secret_file(p, new_pw),
-                password_source=password_source,
-                on_password_created=on_password_created,
-            )
-        if "device-management" in apps:
-            dm_inst = _resolve_ready_installations(session, ["device-management"], installations_info)["device-management"]
-            dm_account = "dm-sim-operator"
-            op_pw_path = secrets_dir / f"{dm_account}.password"
-            password_source = "provided"
-            on_password_created = None
-            if args.operator_password_file is not None:
-                op_pw = read_secret_file(args.operator_password_file, label="operator password")
-                write_secret_file(op_pw_path, op_pw)
-            elif op_pw_path.exists():
-                op_pw = read_secret_file(op_pw_path, label="operator password")
-            else:
-                op_pw = "SimOp!" + secrets.token_urlsafe(18)
-                password_source = "generated"
-                on_password_created = lambda new_pw, p=op_pw_path: write_secret_file(p, new_pw)
-            summary["dmOperator"] = ensure_app_operator_token(
-                session,
-                secrets_dir,
-                app_key="device-management",
-                namespace=args.namespace,
-                deployment_id=dm_inst["deploymentId"],
-                operator_account=dm_account,
-                operator_password=op_pw,
-                ssl_context=ssl_ctx,
-                preferred_template_keys=("operator",),
-                pkce_client_name="dm-sim-pkce-client",
-                token_filename="dm-operator.token",
-                on_password_changed=lambda new_pw, p=op_pw_path: write_secret_file(p, new_pw),
-                password_source=password_source,
-                on_password_created=on_password_created,
-            )
-        if "vendor-managed-inventory" in apps:
-            vmi_inst = _resolve_ready_installations(session, ["vendor-managed-inventory"], installations_info)["vendor-managed-inventory"]
-            vmi_account = "vendor-managed-inventory-sim-operator"
-            op_pw_path = secrets_dir / f"{vmi_account}.password"
-            password_source = "provided"
-            on_password_created = None
-            if args.operator_password_file is not None:
-                op_pw = read_secret_file(args.operator_password_file, label="operator password")
-                write_secret_file(op_pw_path, op_pw)
-            elif op_pw_path.exists():
-                op_pw = read_secret_file(op_pw_path, label="operator password")
-            else:
-                op_pw = "SimOp!" + secrets.token_urlsafe(18)
-                password_source = "generated"
-                on_password_created = lambda new_pw, p=op_pw_path: write_secret_file(p, new_pw)
-            summary["vmiOperator"] = ensure_app_operator_token(
-                session,
-                secrets_dir,
-                app_key="vendor-managed-inventory",
-                namespace=args.namespace,
-                deployment_id=vmi_inst["deploymentId"],
-                operator_account=vmi_account,
-                operator_password=op_pw,
-                ssl_context=ssl_ctx,
-                preferred_template_keys=("supply-manager", "warehouse-operator", "store-clerk"),
-                pkce_client_name="vendor-managed-inventory-sim-pkce-client",
-                token_filename="vendor-managed-inventory-operator.token",
-                on_password_changed=lambda new_pw, p=op_pw_path: write_secret_file(p, new_pw),
-                password_source=password_source,
-                on_password_created=on_password_created,
-            )
-        if "member-loyalty" in apps:
-            ml_inst = _resolve_ready_installations(session, ["member-loyalty"], installations_info)["member-loyalty"]
-            ml_account = "ml-sim-operator"
-            op_pw_path = secrets_dir / f"{ml_account}.password"
-            password_source = "provided"
-            on_password_created = None
-            if args.operator_password_file is not None:
-                op_pw = read_secret_file(args.operator_password_file, label="operator password")
-                write_secret_file(op_pw_path, op_pw)
-            elif op_pw_path.exists():
-                op_pw = read_secret_file(op_pw_path, label="operator password")
-            else:
-                op_pw = "SimOp!" + secrets.token_urlsafe(18)
-                password_source = "generated"
-                on_password_created = lambda new_pw, p=op_pw_path: write_secret_file(p, new_pw)
-            summary["mlOperator"] = ensure_app_operator_token(
-                session,
-                secrets_dir,
-                app_key="member-loyalty",
-                namespace=args.namespace,
-                deployment_id=ml_inst["deploymentId"],
-                operator_account=ml_account,
-                operator_password=op_pw,
-                ssl_context=ssl_ctx,
-                preferred_template_keys=("loyalty-manager", "loyalty-clerk"),
-                pkce_client_name="ml-sim-pkce-client",
-                token_filename="ml-operator.token",
+                preferred_template_keys=tuple(tok_cfg["preferredTemplates"]),
+                pkce_client_name=str(tok_cfg["pkceClientName"]),
+                token_filename=str(tok_cfg["tokenFilename"]),
                 on_password_changed=lambda new_pw, p=op_pw_path: write_secret_file(p, new_pw),
                 password_source=password_source,
                 on_password_created=on_password_created,

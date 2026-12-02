@@ -21,7 +21,7 @@ from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from platform_paths import resolve_app_model_root
+from common.platform_paths import resolve_app_model_root
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL_ROOT = resolve_app_model_root("member-loyalty")

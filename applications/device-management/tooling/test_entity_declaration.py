@@ -5,7 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from platform_paths import resolve_workspace_root
+from common.platform_paths import resolve_workspace_root
 from entity_declaration import DECLARATION_KEYS, prepare, verify, restore_index
 
 

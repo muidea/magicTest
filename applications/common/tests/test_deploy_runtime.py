@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline unit tests for bootstrap_simulated_apps.py (local mock HTTPS/HTTP test server + unit checks)."""
+"""Offline unit tests for common/deploy_runtime.py (local mock HTTPS/HTTP test server + unit checks)."""
 from __future__ import annotations
 
 import base64
@@ -15,13 +15,12 @@ import threading
 import unittest
 from urllib.parse import parse_qs, urlsplit
 
-LIVE_E2E_DIR = Path(__file__).resolve().parent
-APPLICATIONS_ROOT = LIVE_E2E_DIR.parent
-for entry in (LIVE_E2E_DIR, APPLICATIONS_ROOT):
-    if str(entry) not in sys.path:
-        sys.path.insert(0, str(entry))
+TESTS_DIR = Path(__file__).resolve().parent
+APPLICATIONS_ROOT = TESTS_DIR.parents[1]
+if str(APPLICATIONS_ROOT) not in sys.path:
+    sys.path.insert(0, str(APPLICATIONS_ROOT))
 
-import bootstrap_simulated_apps as bsa
+import common.deploy_runtime as bsa
 
 
 class _MockHttpHandler(BaseHTTPRequestHandler):

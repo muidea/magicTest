@@ -13,13 +13,15 @@ import tempfile
 import threading
 import unittest
 
-MQTT_SIM_DIR = Path(__file__).resolve().parent
-if str(MQTT_SIM_DIR) not in sys.path:
-    sys.path.insert(0, str(MQTT_SIM_DIR))
+TESTS_DIR = Path(__file__).resolve().parent
+APPLICATIONS_ROOT = TESTS_DIR.parents[1]
+if str(APPLICATIONS_ROOT) not in sys.path:
+    sys.path.insert(0, str(APPLICATIONS_ROOT))
 
-import run_mqtt_sim as cli
-import scenarios
-import transport as tr
+import common.app_registry as app_registry
+import common.mqtt_runtime as cli
+import common.mqtt_runtime as scenarios
+import common.mqtt_transport as tr
 
 
 class _MockBroker:
@@ -518,6 +520,7 @@ class MQTTSimTests(unittest.TestCase):
                 broker.stop()
 
     def test_booking_intake_datetime_normalization_and_status_fields(self):
+        crb_mqtt = app_registry.load_mqtt_scenario_module("chess-room-booking")
         base = {
             "id": 901,
             "merchantId": {"id": 1},
@@ -526,7 +529,7 @@ class MQTTSimTests(unittest.TestCase):
             "startAt": "2026-11-01 08:00:00.000",
             "endAt": "2026-11-01 08:45:00.000",
         }
-        pending = scenarios._build_booking_intake_from_order(
+        pending = crb_mqtt._build_booking_intake_from_order(
             {**base, "status": "pending_confirmation"},
             "FIXTURE-INTAKE-TEST-O1",
         )
@@ -535,7 +538,7 @@ class MQTTSimTests(unittest.TestCase):
         self.assertEqual(pending["holdUntil"], "2026-11-01T07:45:00.000Z")
         self.assertNotIn("releasedAt", pending)
 
-        completed = scenarios._build_booking_intake_from_order(
+        completed = crb_mqtt._build_booking_intake_from_order(
             {**base, "status": "completed"},
             "FIXTURE-INTAKE-TEST-O2",
         )
@@ -670,6 +673,64 @@ class MQTTSimTests(unittest.TestCase):
                 self.assertEqual(len(vals), 1)
         finally:
             broker.stop()
+
+    def test_resolve_app_client_ids_and_cli_requires_client_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            sec_dir = tmp_path / "secrets"
+            sec_dir.mkdir()
+            for fname in (
+                "device-management.api-key",
+                "vendor-managed-inventory.store_inventory_service.api-key",
+                "vendor-managed-inventory.replenishment_order_service.api-key",
+            ):
+                f = sec_dir / fname
+                f.write_text("sk_test_key\n", encoding="utf-8")
+                os.chmod(f, 0o600)
+
+            summary_path = tmp_path / "bootstrap-summary.json"
+            summary_path.write_text(
+                json.dumps(
+                    {
+                        "portal": {
+                            "device-management": {"clientId": "client-dm-01"},
+                            "vendor-managed-inventory": {
+                                "services": {
+                                    "store_inventory_service": {"clientId": "client-vmi-inv"},
+                                    "replenishment_order_service": {"clientId": "client-vmi-rep"},
+                                }
+                            },
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            resolved = scenarios.resolve_app_client_ids(
+                apps=["device-management", "vendor-managed-inventory"],
+                state_dir=tmp_path,
+                client_id_overrides={"vendor-managed-inventory.replenishment": "client-vmi-rep-override"},
+            )
+            self.assertEqual(resolved["device-management"], {"primary": "client-dm-01"})
+            self.assertEqual(
+                resolved["vendor-managed-inventory"],
+                {"inventory": "client-vmi-inv", "replenishment": "client-vmi-rep-override"},
+            )
+
+            summary_path.unlink()
+            with self.assertRaises(SystemExit) as ctx:
+                cli.main([
+                    "replay",
+                    "--namespace",
+                    "t001",
+                    "--apps",
+                    "device-management",
+                    "--mqtt-url",
+                    "ws://127.0.0.1:1883/mqtt",
+                    "--state-dir",
+                    str(tmp_path),
+                ])
+            self.assertIn("device-management.primary", str(ctx.exception))
+            self.assertIn("--client-id-map", str(ctx.exception))
 
     def test_offline_plan_cli_prints_valid_json(self):
         import contextlib
