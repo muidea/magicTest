@@ -49,6 +49,9 @@ python3 run_tests.py --preset panel-full
   - 校验运行中应用的 `/api/v1/apps/application/runtimes/:key` 元数据可访问
   - 校验运行期实体自动补齐的 CRUD API 元数据
   - 校验至少一个运行期实体列表接口可直接访问
+- [datahub_test.py](datahub_test.py)
+  - `DataHubContractOfflineTest`：离线校验 DataHub v5 跨仓合同（外部/内部地址投影、`sql-templates` D4 权限拆分与只读校验、`tenantDataHubSqlTemplate.json`、FedEngine 明文凭据 `0600` 托管且禁回显密码、MQTT P2 租户路由与 D1 禁用在线发布、`消息代理` 统一命名）
+  - `DataHubPanelLiveTest`：在线校验 `/panel/datahub/binding` 地址投影、`/panel/datahub/mqtt/publish` 404 拒绝与 `/panel/datahub/sql-templates` 读写往返（设置 `MAGICTEST_DATAHUB_ALLOW_MUTATION=true` 时触发模板写校验与清理）
 
 ## 认证方式
 
