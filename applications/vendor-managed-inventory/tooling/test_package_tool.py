@@ -25,7 +25,7 @@ class VendorManagedInventoryPackageToolTests(unittest.TestCase):
         self.assertEqual(report["functionBlockCount"], 2)
         self.assertEqual(report["entityActionCount"], 25)
         self.assertEqual(report["templateCount"], 5)
-        self.assertEqual(report["pageCount"], 26)
+        self.assertEqual(report["pageCount"], 24)
         self.assertTrue(report["pageRuntimeInspection"]["ready"])
         self.assertIn("package.zip", files)
 

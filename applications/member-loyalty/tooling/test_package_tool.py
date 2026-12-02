@@ -25,7 +25,7 @@ class MemberLoyaltyPackageToolTests(unittest.TestCase):
         self.assertEqual(report["functionBlockCount"], 1)
         self.assertEqual(report["entityActionCount"], 9)
         self.assertEqual(report["templateCount"], 4)
-        self.assertEqual(report["pageCount"], 16)
+        self.assertEqual(report["pageCount"], 15)
         self.assertTrue(report["pageRuntimeInspection"]["ready"])
         self.assertIn("package.zip", files)
 

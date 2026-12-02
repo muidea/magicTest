@@ -137,8 +137,8 @@ def validate_source(root: Path = MODEL_ROOT):
     readiness = read_json(root / "definition/readiness.json")
     if enabled != readiness["enabledCapabilities"] or readiness["liveReady"] or readiness["businessReady"]:
         raise ValueError("capability readiness mismatch")
-    if pages.get("navigationMode") != "tree" or len(pages.get("navigation", [])) != 4 or len(pages.get("pages", [])) != 16:
-        raise ValueError("pages must declare navigationMode=tree with 4 groups and 16 pages")
+    if pages.get("navigationMode") != "tree" or len(pages.get("navigation", [])) != 4 or len(pages.get("pages", [])) != 15:
+        raise ValueError("pages must declare navigationMode=tree with 4 groups and 15 pages")
     return profile
 
 
