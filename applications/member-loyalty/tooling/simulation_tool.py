@@ -126,7 +126,7 @@ def simulation_plan(
         {"key": "loyaltyOrderSync:low", "entity": "loyaltyOrderSync", "values": {"syncNo": f"ML-SY-{rid}-01", "externalStoreCode": store_code_2, "externalOrderNo": f"VMI-RO-{rid}-02", "memberId": {"$ref": "member:m2"}, "policyId": {"$ref": "rewardPolicy:rp1"}, "orderAmount": 85.0, "occurredAt": t0}},
         {"key": "loyaltyOrderSync:high", "entity": "loyaltyOrderSync", "values": {"syncNo": f"ML-SY-{rid}-02", "externalStoreCode": store_code_1, "externalOrderNo": f"VMI-RO-{rid}-01", "memberId": {"$ref": "member:m1"}, "policyId": {"$ref": "rewardPolicy:rp1"}, "orderAmount": 1580.0, "occurredAt": t1}},
         {"key": "creditLedger:cr1", "entity": "creditLedger", "values": {"entryNo": f"ML-CL-{rid}-01", "memberId": {"$ref": "member:m1"}, "externalOrderNo": f"VMI-RO-{rid}-01", "deltaPoints": 158.0, "balanceAfter": 278.0, "reason": "VMI 门店消费回传积分入账", "occurredAt": t1}},
-        {"key": "creditReport:rep1", "entity": "creditReport", "values": {"reportCode": f"ML-REP-{rid}-01", "memberId": {"$ref": "member:m1"}, "periodKey": anchor.strftime("%Y-%m"), "totalEarned": 278.0, "totalSpent": 0.0, "currentBalance": 278.0}},
+        {"key": "creditReport:rep1", "entity": "creditReport", "values": {"reportCode": f"ML-REP-{rid}-01", "memberId": {"$ref": "member:m1"}, "periodKey": anchor.strftime("%Y-%m"), "totalEarned": 298.0, "totalSpent": 20.0, "currentBalance": 278.0}},
     ]
     for step in creates:
         step["serviceKey"] = LOYALTY_SERVICE_DEF["key"]
