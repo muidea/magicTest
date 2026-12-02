@@ -307,6 +307,28 @@ func TestChessRoomDefinitionTool(t *testing.T) {
 					if string(fields["state"].Value) != `"`+state+`"` || fields["roomId"].Reference.ID != "9007199254740999" || string(fields["allocationRevision"].Value) != "1" || string(fields["durationMinutes"].Value) != "60" || string(fields["isPeakWindow"].Value) != "true" {
 						t.Fatalf("occupancy mapping mismatch: state=%s dur=%s peak=%s", fields["state"].Value, fields["durationMinutes"].Value, fields["isPeakWindow"].Value)
 					}
+					if precision == "" {
+						offPeak := map[string]any{}
+						for k, v := range record {
+							offPeak[k] = v
+						}
+						offPeak["startAt"] = "2026-10-26T08:00:00Z"
+						offPeak["endAt"] = "2026-10-26T09:00:00Z"
+						if status == "pending_confirmation" || status == "pending_expired" {
+							offPeak["holdUntil"] = "2026-10-26T07:45:00Z"
+						}
+						if !active {
+							offPeak["releasedAt"] = "2026-10-26T09:00:00Z"
+						}
+						offCandidates := calculate(offPeak, "0123456789abcdef0123456789abcdef")
+						offFields := map[string]bc.EntityValueWriteField{}
+						for _, f := range offCandidates[0].Fields {
+							offFields[f.Name] = f
+						}
+						if string(offFields["isPeakWindow"].Value) != "false" {
+							t.Fatalf("off-peak occupancy mismatch: peak=%s", offFields["isPeakWindow"].Value)
+						}
+					}
 				} else if string(fields["toStatus"].Value) != `"`+status+`"` || string(fields["eventType"].Value) != `"channel_sync"` || string(fields["operationId"].Value) != `"`+record["intakeKey"].(string)+`"` {
 					t.Fatal("event mapping mismatch")
 				}
