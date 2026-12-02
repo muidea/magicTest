@@ -1078,6 +1078,29 @@ def _default_publication_payload(namespace: str) -> dict[str, Any]:
     }
 
 
+def _select_portal_credential(cred_rows: list[dict[str, Any]], local_key: str) -> dict[str, Any] | None:
+    """Select the active credential matching a reused local API Key by status and secret hint."""
+    ep_rows = [r for r in cred_rows if int(r.get("endpointId") or 0) > 0]
+    enabled_rows = [r for r in ep_rows if r.get("status") is None or int(r.get("status") or 0) == 2]
+    if local_key:
+        matched = next(
+            (
+                r
+                for r in enabled_rows
+                if str(r.get("clientSecretHint") or "").strip()
+                and local_key.endswith(str(r.get("clientSecretHint") or "").strip())
+            ),
+            None,
+        )
+        if matched is not None:
+            return matched
+    if enabled_rows:
+        return enabled_rows[0]
+    if ep_rows:
+        return ep_rows[0]
+    return None
+
+
 def _provision_single_portal_service(
     session: HttpSession,
     secrets_dir: Path,
@@ -1158,11 +1181,12 @@ def _provision_single_portal_service(
         key_action = "created"
 
     if endpoint_id <= 0 or not client_id:
+        local_key = key_path.read_text(encoding="utf-8").strip() if key_path.exists() else ""
         cred_rows = _list_all_pages(
             session,
             f"/api/v1/web/proxy/portal/service/credentials/?service={svc_id}",
         )
-        active_cred = next((r for r in cred_rows if int(r.get("endpointId") or 0) > 0), None)
+        active_cred = _select_portal_credential(cred_rows, local_key)
         if active_cred is None:
             raise BootstrapError(f"no Portal credential with endpointId found for service id={svc_id}")
         if endpoint_id <= 0:

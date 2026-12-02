@@ -1175,6 +1175,25 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
             self.assertNotIn("simulation", replaced)
             self.assertEqual(replaced["definitions"], {"device-management": {"definitionId": 10}})
 
+    def test_select_portal_credential_matches_status_and_secret_hint(self):
+        rows = [
+            {"endpointId": 10, "clientId": "client-disabled", "status": 4, "clientSecretHint": "AAAA"},
+            {"endpointId": 11, "clientId": "client-other", "status": 2, "clientSecretHint": "BBBB"},
+            {"endpointId": 12, "clientId": "client-match", "status": 2, "clientSecretHint": "AAAA"},
+        ]
+        selected = bsa._select_portal_credential(rows, "sk_secret_value_AAAA")
+        self.assertIsNotNone(selected)
+        self.assertEqual(selected["clientId"], "client-match")
+
+        fallback_enabled = bsa._select_portal_credential(rows, "sk_unmatched_key")
+        self.assertIsNotNone(fallback_enabled)
+        self.assertEqual(fallback_enabled["clientId"], "client-other")
+
+        only_disabled = [{"endpointId": 15, "clientId": "client-dis-only", "status": 4, "clientSecretHint": "ZZZZ"}]
+        fallback_any = bsa._select_portal_credential(only_disabled, "")
+        self.assertIsNotNone(fallback_any)
+        self.assertEqual(fallback_any["clientId"], "client-dis-only")
+
 
 if __name__ == "__main__":
     unittest.main()
