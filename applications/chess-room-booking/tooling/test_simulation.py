@@ -2,6 +2,7 @@
 import copy
 import os
 from pathlib import Path
+import re
 import tempfile
 import unittest
 
@@ -19,47 +20,108 @@ class FakeGateway:
         self.writes = 0
         self.failure = None
         self.last_fields = None
+        self.mask_customer_scan = True
 
     def scan(self, entity):
-        return copy.deepcopy(self.records[entity])
+        rows = copy.deepcopy(self.records[entity])
+        if entity == 'customerProfile' and self.mask_customer_scan:
+            for row in rows:
+                if row.get('contactRef'):
+                    row['contactRef'] = '***已脱敏***'
+        return rows
 
     def get(self, entity, value_id):
         return copy.deepcopy(next(r for r in self.records[entity] if str(r['id']) == str(value_id)))
 
-    def call(self, entity, operation, fields=None):
-        assert operation == 'create'
-        self.writes += 1
-        self.last_fields = fields
+    def call(self, entity, operation, fields=None, value_id=None, expected_version=None, **_kwargs):
+        assert operation in ('create', 'update', 'delete')
         if self.failure == 'transport':
             raise sim.Failure('transport')
-        rules = self.models[entity].get('writeRules', {})
-        state_rule = rules.get('state')
-        if state_rule:
-            sf = state_rule['field']
-            if sf in fields and fields[sf] != state_rule['initial']:
-                raise sim.Failure('Gateway HTTP 400; body withheld')
-        value_id = 9007199254740993 + self.writes
-        stored = {'id': value_id, 'version': 1, **copy.deepcopy(fields)}
-        if entity == 'bookingRule' and not stored.get('ruleCode'):
-            stored['ruleCode'] = f'BRL-20261101000000-{1000 + self.writes}'
-        if state_rule and state_rule['field'] not in stored:
-            stored[state_rule['field']] = state_rule['initial']
-        self.records[entity].append(stored)
+        if operation == 'create':
+            if entity in ('roomOccupancy', 'orderEvent'):
+                raise sim.Failure('Gateway HTTP 403; body withheld')
+            if entity == 'room':
+                store = self.get('store', fields['storeId']['id'])
+                if str(store['merchantId']['id']) != str(fields['merchantId']['id']):
+                    raise sim.Failure('Gateway HTTP 400; body withheld')
+            if entity == 'bookingIntake':
+                ik = str(fields.get('intakeKey') or '')
+                if not re.fullmatch(r'[A-Z0-9][A-Z0-9_-]{3,127}', ik):
+                    raise sim.Failure('Gateway HTTP 400; body withheld')
+            if entity == 'openingException':
+                if fields.get('effect') == 'replace' and not str(fields.get('localWindows') or '').strip():
+                    raise sim.Failure('Gateway HTTP 400; body withheld')
+            rules = self.models[entity].get('writeRules', {})
+            state_rule = rules.get('state')
+            if state_rule:
+                sf = state_rule['field']
+                if sf in fields and fields[sf] != state_rule['initial']:
+                    raise sim.Failure('Gateway HTTP 400; body withheld')
+            self.writes += 1
+            self.last_fields = fields
+            vid = 9007199254740993 + self.writes
+            stored = {'id': vid, 'version': 1, **copy.deepcopy(fields)}
+            if entity == 'bookingRule' and not stored.get('ruleCode'):
+                stored['ruleCode'] = f'BRL-20261101000000-{1000 + self.writes}'
+            if state_rule and state_rule['field'] not in stored:
+                stored[state_rule['field']] = state_rule['initial']
+            self.records[entity].append(stored)
+            receipt = {
+                'apiVersion': 'magic.entity-source-write/v1' if entity == 'bookingIntake' else 'magic.entity-value-write/v1',
+                'operationId': CONTRACT['operationId'],
+                'operation': 'create',
+                'entity': '/chessRoomBooking/' + entity,
+                'id': str(vid),
+                'version': '1',
+                'identity': copy.deepcopy(SCOPE),
+                'effectCount': 2 if entity == 'bookingIntake' else 0,
+            }
+            if self.failure == 'identity':
+                receipt['identity']['generation'] = 2
+            if self.failure == 'receipt':
+                receipt['id'] = str(vid + 1)
+            return {'receipt': receipt, 'value': {'id': vid}}, CONTRACT['operationId']
+
+        if operation == 'update':
+            target_id = value_id if value_id is not None else fields['id']
+            record = next(r for r in self.records[entity] if str(r['id']) == str(target_id))
+            if int(record['version']) != int(fields['version']):
+                raise sim.Failure('Gateway HTTP 409; body withheld')
+            self.writes += 1
+            self.last_fields = fields
+            for k, v in fields.items():
+                if k != 'version':
+                    record[k] = copy.deepcopy(v)
+            record['version'] += 1
+            receipt = {
+                'apiVersion': 'magic.entity-value-write/v1',
+                'operationId': CONTRACT['operationId'],
+                'operation': 'update',
+                'entity': '/chessRoomBooking/' + entity,
+                'id': str(target_id),
+                'version': str(record['version']),
+                'identity': copy.deepcopy(SCOPE),
+                'effectCount': 0,
+            }
+            return {'receipt': receipt, 'value': {'id': record['id'], 'version': record['version']}}, CONTRACT['operationId']
+
+        # delete
+        record = next(r for r in self.records[entity] if str(r['id']) == str(value_id))
+        if int(record['version']) != int(expected_version):
+            raise sim.Failure('Gateway HTTP 409; body withheld')
+        self.writes += 1
+        self.records[entity] = [r for r in self.records[entity] if str(r['id']) != str(value_id)]
         receipt = {
-            'apiVersion': 'magic.entity-source-write/v1' if entity == 'bookingIntake' else 'magic.entity-value-write/v1',
+            'apiVersion': 'magic.entity-value-write/v1',
             'operationId': CONTRACT['operationId'],
-            'operation': 'create',
+            'operation': 'delete',
             'entity': '/chessRoomBooking/' + entity,
             'id': str(value_id),
-            'version': '1',
+            'version': str(expected_version),
             'identity': copy.deepcopy(SCOPE),
-            'effectCount': 2 if entity == 'bookingIntake' else 0,
+            'effectCount': 0,
         }
-        if self.failure == 'identity':
-            receipt['identity']['generation'] = 2
-        if self.failure == 'receipt':
-            receipt['id'] = str(value_id + 1)
-        return {'receipt': receipt, 'value': {'id': value_id}}, CONTRACT['operationId']
+        return {'receipt': receipt, 'value': {'id': record['id']}}, CONTRACT['operationId']
 
 
 class FakeActionClient:
@@ -134,23 +196,32 @@ class SimulationTests(unittest.TestCase):
 
     def test_full_three_stage_replay_and_no_rewrites(self):
         res = sim.run(self.plan, self.models, self.gateway, self.journal, action_client=self.actions)
-        self.assertEqual(res['directConfirmed'], 34)
-        self.assertEqual(res['actionsConfirmed'], 18)
+        self.assertEqual(res['directConfirmed'], 43)
+        self.assertEqual(res['actionsConfirmed'], 35)
+        self.assertEqual(res['updatesConfirmed'], 3)
+        self.assertEqual(res['deletesConfirmed'], 0)
         self.assertEqual(res['intakesConfirmed'], 9)
-        self.assertEqual(self.gateway.writes, 43)
-        self.assertEqual(self.actions.calls, 18)
+        self.assertEqual(len(res['coveredActions']), 24)
+        self.assertEqual(res['negativeProbesPassed'], 7)
+        self.assertEqual(self.gateway.writes, 55)
+        self.assertEqual(self.actions.calls, 37)
 
         self.add_effects()
         verified = sim.verify(self.plan, self.models, self.gateway, self.journal)
-        self.assertEqual(verified['totalRecords'], 61)
-        self.assertEqual(verified['actionsConfirmed'], 18)
+        self.assertEqual(verified['totalRecords'], 70)
+        self.assertEqual(verified['actionsConfirmed'], 35)
+        self.assertEqual(verified['updatesConfirmed'], 3)
         self.assertEqual(verified['derivedReadbackConfirmed'], 18)
+        self.assertEqual(verified['negativeProbesPassed'], 7)
         self.assertFalse(verified['taskReceiptsVerified'])
         self.assertFalse(verified['liveAccepted'])
 
         sim.run(self.plan, self.models, self.gateway, self.journal, action_client=self.actions)
-        self.assertEqual(self.gateway.writes, 43)
-        self.assertEqual(self.actions.calls, 18)
+        self.assertEqual(self.gateway.writes, 55)
+        self.assertEqual(self.actions.calls, 37)
+        self.assertEqual(self.gateway.records['customerProfile'][0]['consentVersion'], '2026-11')
+        self.assertEqual(self.gateway.records['customerProfile'][0]['version'], 2)
+        self.assertEqual(self.gateway.records['store'][0]['address'], '上海市静安区南京西路 1601 号 3 层 102 室')
         self.assertEqual(len(self.gateway.records['staffAssignment'][0]['storeIds']), 2)
         self.assertEqual(self.gateway.records['bookingOrder'][7]['status'], 'completed')
         self.assertEqual(self.gateway.records['bookingOrder'][7]['version'], 4)
@@ -244,8 +315,8 @@ class SimulationTests(unittest.TestCase):
         self.assertEqual(self.journal.data['records']['merchant:A']['status'], 'received')
         self.gateway.get = original
         sim.run(self.plan, self.models, self.gateway, self.journal, action_client=self.actions)
-        self.assertEqual(self.gateway.writes, 43)
-        self.assertEqual(self.actions.calls, 18)
+        self.assertEqual(self.gateway.writes, 55)
+        self.assertEqual(self.actions.calls, 37)
 
     def test_protocol_identity_width_rejects_old_fixture(self):
         scope = copy.deepcopy(SCOPE)
@@ -442,7 +513,7 @@ class SimulationTests(unittest.TestCase):
         writes_before = self.gateway.writes
         pop_res = sim.inspect_instance(self.models, self.gateway)
         self.assertFalse(pop_res['empty'])
-        self.assertEqual(pop_res['totalRecords'], 61)
+        self.assertEqual(pop_res['totalRecords'], 70)
         self.assertTrue(pop_res['readOnly'])
         self.assertFalse(pop_res['liveAccepted'])
         self.assertEqual(pop_res['counts']['bookingOrder'], 9)
@@ -543,6 +614,123 @@ class SimulationTests(unittest.TestCase):
                     self.journal,
                     model=self.models[strict_entity],
                 )
+
+    def test_verify_catches_tampered_action_input_missing_audit_and_plaintext_masking(self):
+        sim.run(self.plan, self.models, self.gateway, self.journal, action_client=self.actions)
+        self.add_effects()
+
+        # 1. Plaintext leakage in customerProfile query readback must fail masking assertion
+        self.gateway.mask_customer_scan = False
+        with self.assertRaisesRegex(sim.Failure, 'masking'):
+            sim.verify(self.plan, self.models, self.gateway, self.journal)
+        self.gateway.mask_customer_scan = True
+
+        # 2. Missing action inputFields or audit time/subject must fail verify
+        orig_reason = self.gateway.records['merchant'][0]['actionReason']
+        self.gateway.records['merchant'][0]['actionReason'] = 'tampered'
+        with self.assertRaisesRegex(sim.Failure, 'actionReason'):
+            sim.verify(self.plan, self.models, self.gateway, self.journal)
+        self.gateway.records['merchant'][0]['actionReason'] = orig_reason
+
+        orig_time = self.gateway.records['merchant'][0]['approvedAt']
+        self.gateway.records['merchant'][0]['approvedAt'] = None
+        with self.assertRaisesRegex(sim.Failure, 'timeField'):
+            sim.verify(self.plan, self.models, self.gateway, self.journal)
+        self.gateway.records['merchant'][0]['approvedAt'] = orig_time
+
+        orig_subj = self.gateway.records['merchant'][0]['approvedBy']
+        self.gateway.records['merchant'][0]['approvedBy'] = '  '
+        with self.assertRaisesRegex(sim.Failure, 'subjectField'):
+            sim.verify(self.plan, self.models, self.gateway, self.journal)
+        self.gateway.records['merchant'][0]['approvedBy'] = orig_subj
+
+        verified = sim.verify(self.plan, self.models, self.gateway, self.journal)
+        self.assertEqual(verified['totalRecords'], 70)
+
+    def test_gateway_put_update_and_delete_protocol_and_negative_probe_guard(self):
+        seen = []
+
+        class MockHeaders:
+            @staticmethod
+            def get_content_type():
+                return 'application/json'
+
+            @staticmethod
+            def get(key, default=None):
+                return 'deadbeef' * 4 if key == 'X-Magic-Operation-ID' else default
+
+        class MockResponse:
+            status = 200
+            headers = MockHeaders()
+
+            def __init__(self, payload):
+                self._payload = payload
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self, _limit):
+                return self._payload
+
+        responses = iter([
+            MockResponse(b'{"value":{"id":100,"version":2},"receipt":{"apiVersion":"magic.entity-value-write/v1","operationId":"' + b'deadbeef' * 4 + b'","operation":"update","entity":"/chessRoomBooking/store","id":"100","version":"2","identity":' + sim.dumps(SCOPE).encode() + b'}}'),
+            MockResponse(b'{"value":{"id":200},"receipt":{"apiVersion":"magic.entity-value-write/v1","operationId":"' + b'deadbeef' * 4 + b'","operation":"delete","entity":"/chessRoomBooking/openingException","id":"200","version":"1","identity":' + sim.dumps(SCOPE).encode() + b'}}'),
+        ])
+
+        class WireOpener:
+            def open(self, req, timeout=30):
+                seen.append((req.get_method(), req.full_url, req.data))
+                return next(responses)
+
+        gw = object.__new__(sim.Gateway)
+        gw.url = 'https://example.test/api/v1/gateway/services/chess_room_booking_simulation'
+        gw.key = 'test-only'
+        gw.opener = WireOpener()
+        gw.requests, gw.last = 0, 0
+
+        res_u, op_u = gw.call('store', 'update', fields={'address': '新地址', 'version': 1}, value_id=100)
+        sim.accept_update(res_u, op_u, {'entity': 'store', 'expectedVersion': 1}, 100, self.journal, model=self.models['store'])
+        res_d, op_d = gw.call('openingException', 'delete', value_id=200, expected_version=1)
+        sim.accept_delete(res_d, op_d, {'entity': 'openingException', 'expectedVersion': 1}, 200, self.journal, model=self.models['openingException'])
+
+        self.assertEqual(seen, [
+            ('PUT', 'https://example.test/api/v1/gateway/services/chess_room_booking_simulation/store_update/100', '{"address":"新地址","version":1}'.encode('utf-8')),
+            ('DELETE', 'https://example.test/api/v1/gateway/services/chess_room_booking_simulation/openingException_delete/200?expectedVersion=1', None),
+        ])
+
+        # Verify deleteSteps execution removes record and verify() confirms absence
+        with tempfile.TemporaryDirectory() as tmp:
+            del_gw = FakeGateway(self.models)
+            del_ac = FakeActionClient(del_gw)
+            del_plan = copy.deepcopy(sim.simulation_plan('2026-11-01T00:00:00Z', 'unit-seed', mode='seed'))
+            del_plan['deleteSteps'] = [{
+                'key': 'del:openingException:maintenance:1',
+                'entity': 'openingException',
+                'targetKey': 'openingException:maintenance',
+                'expectedVersion': 1,
+            }]
+            jn = sim.Journal(Path(tmp) / 'del', {'mode': 'delete-unit'})
+            try:
+                res_del = sim.run(del_plan, self.models, del_gw, jn, action_client=del_ac, skip_negative_probes=True)
+                self.assertEqual(res_del['deletesConfirmed'], 1)
+                self.assertEqual(del_gw.records['openingException'], [])
+                ver_del = sim.verify(del_plan, self.models, del_gw, jn)
+                self.assertEqual(ver_del['deletesConfirmed'], 1)
+            finally:
+                jn.close()
+
+        # Negative probe failure guard
+        sim.run(self.plan, self.models, self.gateway, self.journal, action_client=self.actions)
+
+        class PermissiveGateway(FakeGateway):
+            def call(self, entity, operation, fields=None, **kwargs):
+                return {'value': {'id': 1, 'version': 1}}, CONTRACT['operationId']
+
+        with self.assertRaisesRegex(sim.Failure, 'unexpectedly succeeded'):
+            sim._run_negative_probes(self.plan, PermissiveGateway(self.models), self.journal)
 
 
 if __name__ == '__main__':

@@ -297,9 +297,18 @@ class _MockBroker:
         elif topic.endswith("/bookingIntake/create"):
             rid = self._next_entity_id()
             ik = payload["intakeKey"]
+            st = str(payload["status"])
+            occ_state = "active" if st in ("pending_confirmation", "confirmed", "in_use") else "released"
             with self._lock:
-                self._occupancies.append({"id": self._next_entity_id(), "orderId": payload["orderId"], "intakeKey": f"CRB-I-{ik}"})
-                self._order_events.append({"id": self._next_entity_id(), "orderId": payload["orderId"], "operationId": ik, "intakeKey": f"CRB-I-{ik}"})
+                self._occupancies.append({"id": self._next_entity_id(), "orderId": payload["orderId"], "intakeKey": f"CRB-I-{ik}", "state": occ_state})
+                self._order_events.append({
+                    "id": self._next_entity_id(),
+                    "orderId": payload["orderId"],
+                    "operationId": ik,
+                    "intakeKey": f"CRB-I-{ik}",
+                    "toStatus": st,
+                    "eventType": payload.get("eventType", "channel_sync"),
+                })
             receipt = {"status": "accepted", "operation": "create", "entity": "/chessRoomBooking/bookingIntake", "id": str(rid), "version": "1", "effectCount": 2}
             self._broadcast_event("chess-room-booking/chessRoomBooking/bookingIntake/created", {"id": rid, **payload})
         elif topic.endswith("/roomOccupancy/query"):
@@ -321,6 +330,8 @@ class _MockBroker:
             receipt = {"status": "succeeded", "operation": "query", "entity": "/chessRoomBooking/orderEvent", "values": all_vals[start:start + psize]}
         elif topic.endswith("/roomOccupancy/create"):
             receipt = {"status": "rejected", "operation": "create", "entity": "/chessRoomBooking/roomOccupancy", "errorCode": 403, "error": "capability closed"}
+        elif topic.endswith("/orderEvent/create"):
+            receipt = {"status": "rejected", "operation": "create", "entity": "/chessRoomBooking/orderEvent", "errorCode": 403, "error": "capability closed"}
         elif topic.endswith("/member/query"):
             receipt = {"status": "succeeded", "operation": "query", "entity": "/memberLoyalty/member", "values": [{"id": 401, "status": "active"}]}
         elif topic.endswith("/rewardPolicy/query"):
@@ -515,6 +526,10 @@ class MQTTSimTests(unittest.TestCase):
                     self.assertEqual(summary["apps"]["vendor-managed-inventory"]["derivedAlertsObserved"], 2)
                     self.assertEqual(summary["apps"]["chess-room-booking"]["derivedOccupanciesMatched"], 1)
                     self.assertEqual(summary["apps"]["chess-room-booking"]["derivedOrderEventsMatched"], 1)
+                    self.assertEqual(summary["apps"]["chess-room-booking"]["negativeProbesPassed"], 2)
+                    self.assertTrue(summary["apps"]["chess-room-booking"]["protocol311Verified"])
+                    crb_intakes = [p for _, t, p in broker.recorded_publishes if t.endswith("/bookingIntake/create")]
+                    self.assertTrue(crb_intakes and crb_intakes[0]["intakeKey"] == "FIXTURE-INTAKE-MQTTUNIT01-C1")
                     self.assertEqual(summary["apps"]["member-loyalty"]["derivedRewardsObserved"], 1)
                     self.assertTrue((out_dir / "summary.json").is_file())
                     self.assertTrue((out_dir / "ledger.jsonl").is_file())

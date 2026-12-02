@@ -16,7 +16,7 @@ python3 -B ~/codespace/magicTest/applications/chess-room-booking/tooling/package
 
 ## plan／run／verify
 
-[simulation_tool.py](~/codespace/magicTest/applications/chess-room-booking/tooling/simulation_tool.py)使用开放服务 ApiKey 与受管实体动作会话（支持 `--allow-existing` 对已有主数据实例增量追加 `live-stream` 批次）。
+[simulation_tool.py](~/codespace/magicTest/applications/chess-room-booking/tooling/simulation_tool.py)使用开放服务 ApiKey 与受管实体动作会话（支持 `--allow-existing` 对已有主数据实例增量追加 `live-stream` 批次）。`replay` 模式覆盖 43 条直接主数据/订单/投诉创设、35 步状态迁移（覆盖全部 24 项具名动作）、3 步受控标量 `update`、9 条 `bookingIntake` 双派生（18 条目标回读）、`customerProfile.contactRef` 查询脱敏（`***已脱敏***`）与动作审计字段核验，以及 7 项非破坏性负向探针（可用 `--skip-negative-probes` 跳过）。
 
 ```bash
 python3 -B ~/codespace/magicTest/applications/chess-room-booking/tooling/simulation_tool.py plan \

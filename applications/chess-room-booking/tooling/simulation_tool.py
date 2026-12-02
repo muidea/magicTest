@@ -161,14 +161,17 @@ class Gateway:
         self.last = time.monotonic()
         self.requests += 1
 
-    def call(self, entity, operation, fields=None, pagination=None, filter_obj=None, value_id=None):
+    def call(self, entity, operation, fields=None, pagination=None, filter_obj=None, value_id=None, expected_version=None):
         self._throttle()
-        require(operation in ('query', 'get', 'create', 'update'), f'unsupported Gateway operation: {operation}')
-        method = {'query': 'GET', 'get': 'GET', 'create': 'POST', 'update': 'PUT'}[operation]
+        require(operation in ('query', 'get', 'create', 'update', 'delete'), f'unsupported Gateway operation: {operation}')
+        method = {'query': 'GET', 'get': 'GET', 'create': 'POST', 'update': 'PUT', 'delete': 'DELETE'}[operation]
         url = f'{self.url}/{entity}_{operation}'
-        if operation in ('get', 'update'):
+        if operation in ('get', 'update', 'delete'):
             vid = value_id if value_id is not None else (fields.get('id') if isinstance(fields, dict) else None)
             url = f'{url}/{identity(vid)}'
+            if operation == 'delete':
+                require(expected_version is not None, 'delete requires expectedVersion')
+                url = f"{url}?{urlencode({'expectedVersion': int(identity(expected_version))})}"
         elif operation == 'query':
             pg = pagination or {}
             query_params = {
@@ -309,8 +312,10 @@ class Journal:
             os.chmod(self.path, 0o600)
             self.data = load(self.path)
             require(self.data.get('binding') == binding, 'journal binding mismatch')
+            self.data.setdefault('updates', {})
+            self.data.setdefault('deletes', {})
         else:
-            self.data = {'binding': binding, 'identity': None, 'records': {}, 'actions': {}, 'intakes': {}}
+            self.data = {'binding': binding, 'identity': None, 'records': {}, 'actions': {}, 'updates': {}, 'deletes': {}, 'intakes': {}}
             self.save()
 
     def save(self):
@@ -366,8 +371,6 @@ def compare(actual, expected, model, ignored_fields=()):
             if isinstance(item, str) and re.fullmatch(r'\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}', item):
                 item = item.replace(' ', 'T') + 'Z'
             require(instant(item) == instant(value), 'UTC datetime mismatch')
-        elif model['name'] == 'customerProfile' and name == 'contactRef' and item == '***已脱敏***':
-            continue
         else:
             require(type(item) is type(value) and item == value, f'scalar/null mismatch on {name}')
 
@@ -451,6 +454,42 @@ def accept_action(result, operation_id, step, target_id, journal):
     return {'status': 'received', 'operationId': operation_id, 'version': int(val['version'])}
 
 
+def accept_update(result, operation, step, target_id, journal, model=None):
+    expected_ver = int(step['expectedVersion']) + 1
+    receipt = result.get('receipt')
+    if receipt is None and not _entity_requires_source_receipt(model):
+        value = result.get('value')
+        require(isinstance(value, dict) and identity(value.get('id')) == identity(target_id), 'update identity mismatch')
+        require(int(identity(value.get('version', expected_ver))) >= expected_ver, 'update version mismatch')
+        return {'status': 'received', 'operationId': operation or '', 'version': int(value.get('version', expected_ver))}
+    require(isinstance(receipt, dict) and receipt.get('apiVersion') in (
+        'magic.entity-value-write/v1', 'magic.entity-source-write/v1'), 'missing reliable update receipt')
+    require(re.fullmatch(r'[a-f0-9]{32}', operation or '') and receipt.get('operationId') == operation
+            and receipt.get('operation') == 'update' and not receipt.get('canceled')
+            and receipt.get('entity') == '/chessRoomBooking/' + step['entity']
+            and identity(receipt.get('id')) == identity(target_id), 'update receipt mismatch')
+    scope = receipt_identity(receipt)
+    require(journal.data['identity'] is None or normalize_execution_identity(journal.data['identity']) == scope, 'execution identity changed on update')
+    require(int(identity(receipt.get('version'))) >= expected_ver, 'update version did not advance')
+    value = result.get('value')
+    require(isinstance(value, dict) and identity(value.get('id')) == identity(target_id), 'update value identity mismatch')
+    return {'status': 'received', 'operationId': operation, 'version': int(receipt.get('version'))}
+
+
+def accept_delete(result, operation, step, target_id, journal, model=None):
+    receipt = result.get('receipt')
+    if receipt is None and not _entity_requires_source_receipt(model):
+        return {'status': 'received', 'operationId': operation or ''}
+    require(isinstance(receipt, dict) and receipt.get('apiVersion') == 'magic.entity-value-write/v1', 'missing reliable delete receipt')
+    require(re.fullmatch(r'[a-f0-9]{32}', operation or '') and receipt.get('operationId') == operation
+            and receipt.get('operation') == 'delete' and not receipt.get('canceled')
+            and receipt.get('entity') == '/chessRoomBooking/' + step['entity']
+            and identity(receipt.get('id')) == identity(target_id), 'delete receipt mismatch')
+    scope = receipt_identity(receipt)
+    require(journal.data['identity'] is None or normalize_execution_identity(journal.data['identity']) == scope, 'execution identity changed on delete')
+    return {'status': 'received', 'operationId': operation}
+
+
 def _find_existing_master(existing_rows, entity, fields):
     def ref_id(val):
         if isinstance(val, dict):
@@ -475,9 +514,120 @@ def _find_existing_master(existing_rows, entity, fields):
     return None
 
 
-def run(plan, models, gateway, journal, action_client=None, allow_existing=False):
+def _run_negative_probes(plan, gateway, journal, action_client=None):
+    rows = journal.data['records']
+    o02_row = next(r for r in plan.get('directCreates', []) if r['key'] == 'bookingOrder:O02')
+    o02_vals = resolve(o02_row['values'], rows)
+    intake_o02 = next((r for r in plan.get('intakeCreates', []) if r['key'] == 'bookingIntake:O02'), None)
+    probes = [
+        (
+            'direct_roomOccupancy_create_rejected',
+            lambda: gateway.call('roomOccupancy', 'create', fields={
+                'merchantId': o02_vals['merchantId'],
+                'storeId': o02_vals['storeId'],
+                'roomId': o02_vals['roomId'],
+                'orderId': {'id': int(identity(rows['bookingOrder:O02']['id']))},
+                'intakeKey': f"NEG-OCC-{plan['runId'].upper()}",
+                'allocationRevision': 1,
+                'startAt': o02_vals['startAt'],
+                'endAt': o02_vals['endAt'],
+                'durationMinutes': 60,
+                'isPeakWindow': False,
+                'state': 'active',
+            }),
+        ),
+        (
+            'direct_orderEvent_create_rejected',
+            lambda: gateway.call('orderEvent', 'create', fields={
+                'orderId': {'id': int(identity(rows['bookingOrder:O02']['id']))},
+                'intakeKey': f"NEG-EVT-{plan['runId'].upper()}",
+                'eventSequence': 9,
+                'eventType': 'channel_sync',
+                'toStatus': 'confirmed',
+                'actorSubject': 'neg:probe',
+                'occurredAt': o02_vals['startAt'],
+                'operationId': 'NEG-OP-1',
+            }),
+        ),
+        (
+            'cross_merchant_room_rejected',
+            lambda: gateway.call('room', 'create', fields={
+                'merchantId': {'id': int(identity(rows['merchant:A']['id']))},
+                'storeId': {'id': int(identity(rows['store:B1']['id']))},
+                'code': f"NEG-XM-{plan['runId'][:16]}",
+                'name': '跨商户越界测试房',
+                'roomType': 'mahjong',
+                'capacity': 4,
+                'hourlyRate': 5000,
+                'minDurationMinutes': 60,
+                'availability': 'active',
+            }),
+        ),
+        (
+            'openingException_replace_missing_windows_rejected',
+            lambda: gateway.call('openingException', 'create', fields={
+                'merchantId': {'id': int(identity(rows['merchant:A']['id']))},
+                'storeId': {'id': int(identity(rows['store:A2']['id']))},
+                'roomId': None,
+                'scopeKey': 'fixture:store:A2',
+                'localDate': '2026-11-10',
+                'localWindows': None,
+                'effect': 'replace',
+                'reason': 'negative-probe-missing-windows',
+            }),
+        ),
+    ]
+    if intake_o02 is not None:
+        bad_intake = resolve(intake_o02['values'], rows)
+        bad_intake['intakeKey'] = 'neg-bad-lowercase-key'
+        probes.append((
+            'bookingIntake_lowercase_key_rejected',
+            lambda payload=bad_intake: gateway.call('bookingIntake', 'create', fields=payload),
+        ))
+    if action_client is not None:
+        probes.append((
+            'bookingOrder_stale_version_action_rejected',
+            lambda: action_client.execute(
+                journal.data['identity'],
+                'bookingOrder',
+                'check-in',
+                rows['bookingOrder:O02']['id'],
+                1,
+                secrets.token_hex(16),
+                {},
+            ),
+        ))
+        if 'merchant:C' in rows:
+            probes.append((
+                'merchant_terminal_rejected_action_rejected',
+                lambda: action_client.execute(
+                    journal.data['identity'],
+                    'merchant',
+                    'approve',
+                    rows['merchant:C']['id'],
+                    2,
+                    secrets.token_hex(16),
+                    {'actionReason': '非法复用终态驳回商户'},
+                ),
+            ))
+
+    passed = []
+    for name, fn in probes:
+        rejected = False
+        try:
+            fn()
+        except Failure:
+            rejected = True
+        require(rejected, f'negative probe unexpectedly succeeded: {name}')
+        passed.append(name)
+    return passed
+
+
+def run(plan, models, gateway, journal, action_client=None, allow_existing=False, skip_negative_probes=False):
     rows = journal.data['records']
     actions = journal.data['actions']
+    updates = journal.data.setdefault('updates', {})
+    deletes = journal.data.setdefault('deletes', {})
     intakes = journal.data['intakes']
     mode = plan.get('mode', 'replay')
 
@@ -555,6 +705,59 @@ def run(plan, models, gateway, journal, action_client=None, allow_existing=False
             actions[skey]['status'] = 'confirmed'
             journal.save()
 
+    # Stage 2b: Controlled scalar updates & deletes
+    for step in plan.get('updateSteps', []):
+        ukey = step['key']
+        target_key = step['targetKey']
+        if rows[target_key].get('reused'):
+            updates[ukey] = {'status': 'confirmed', 'reused': True}
+            journal.save()
+            continue
+        target_id = rows[target_key]['id']
+        fields = resolve(step['fields'], rows)
+        uentry = updates.get(ukey)
+        step_digest = digest({'step': step, 'fields': fields})
+        if uentry is None:
+            updates[ukey] = {'status': 'sending', 'payloadDigest': step_digest}
+            journal.save()
+            payload = {'version': int(step['expectedVersion']), **fields}
+            result, operation = gateway.call(step['entity'], 'update', fields=payload, value_id=target_id)
+            accepted = accept_update(result, operation, step, target_id, journal, model=models[step['entity']])
+            updates[ukey].update(accepted)
+            journal.save()
+        else:
+            require(uentry.get('payloadDigest') == step_digest, 'update payload changed on ' + ukey)
+            require(uentry.get('status') in ('received', 'confirmed'),
+                    'update outcome unknown: stop and inspect original operation; do not retry')
+        if updates[ukey]['status'] != 'confirmed':
+            actual = gateway.get(step['entity'], target_id)
+            compare(actual, fields, models[step['entity']])
+            require(int(identity(actual.get('version'))) >= step['expectedVersion'] + 1,
+                    'post-update record version did not advance')
+            updates[ukey]['status'] = 'confirmed'
+            journal.save()
+
+    for step in plan.get('deleteSteps', []):
+        dkey = step['key']
+        target_key = step['targetKey']
+        target_id = rows[target_key]['id']
+        dentry = deletes.get(dkey)
+        step_digest = digest(step)
+        if dentry is None:
+            deletes[dkey] = {'status': 'sending', 'payloadDigest': step_digest}
+            journal.save()
+            result, operation = gateway.call(step['entity'], 'delete', value_id=target_id, expected_version=step['expectedVersion'])
+            accepted = accept_delete(result, operation, step, target_id, journal, model=models[step['entity']])
+            deletes[dkey].update(accepted)
+            journal.save()
+        else:
+            require(dentry.get('payloadDigest') == step_digest, 'delete payload changed on ' + dkey)
+            require(dentry.get('status') in ('received', 'confirmed'),
+                    'delete outcome unknown: stop and inspect original operation; do not retry')
+        if deletes[dkey]['status'] != 'confirmed':
+            deletes[dkey]['status'] = 'confirmed'
+            journal.save()
+
     # Stage 3: Reliable source ingestion (bookingIntake -> CreateEffect)
     for row in plan.get('intakeCreates', []):
         key, entity = row['key'], row['entity']
@@ -579,11 +782,23 @@ def run(plan, models, gateway, journal, action_client=None, allow_existing=False
             intakes[key]['status'] = 'confirmed'
             journal.save()
 
+    # Stage 4: Non-destructive negative boundary probes (replay default)
+    neg_passed = journal.data.get('negativeProbes') or []
+    if mode == 'replay' and not skip_negative_probes and not neg_passed:
+        neg_passed = _run_negative_probes(plan, gateway, journal, action_client=action_client)
+        journal.data['negativeProbes'] = neg_passed
+        journal.save()
+
     return {
         'mode': mode,
         'directConfirmed': len(rows),
         'actionsConfirmed': len(actions),
+        'updatesConfirmed': len(updates),
+        'deletesConfirmed': len(deletes),
         'intakesConfirmed': len(intakes),
+        'coveredActions': plan.get('coveredActions', []),
+        'negativeProbesPassed': len(neg_passed),
+        'negativeProbeDetails': neg_passed,
         'derivedVerified': False,
         'taskReceiptsVerified': False,
     }
@@ -601,6 +816,8 @@ def base32_b32(raw):
 def verify(plan, models, gateway, journal, wait_seconds=0, allow_existing=False):
     rows = journal.data['records']
     actions = journal.data['actions']
+    updates = journal.data.get('updates', {})
+    deletes = journal.data.get('deletes', {})
     intakes_journal = journal.data['intakes']
     journal.data.pop('readbackVerified', None)
     journal.save()
@@ -608,34 +825,66 @@ def verify(plan, models, gateway, journal, wait_seconds=0, allow_existing=False)
     require(set(rows) == {r['key'] for r in plan.get('directCreates', [])} and journal.data['identity'],
             'direct phase incomplete')
     require(set(actions) == {s['key'] for s in plan.get('actionSteps', [])}, 'action phase incomplete')
+    require(set(updates) == {s['key'] for s in plan.get('updateSteps', [])}, 'update phase incomplete')
+    require(set(deletes) == {s['key'] for s in plan.get('deleteSteps', [])}, 'delete phase incomplete')
     require(set(intakes_journal) == {r['key'] for r in plan.get('intakeCreates', [])}, 'intake phase incomplete')
 
     final_states = plan.get('finalStates', {})
     final_versions = plan.get('finalVersions', {})
+    deleted_keys = {s['targetKey'] for s in plan.get('deleteSteps', [])}
 
     for row in plan.get('directCreates', []):
         entry = rows[row['key']]
         require(entry.get('status') == 'confirmed', 'direct write not confirmed')
+        if row['key'] in deleted_keys:
+            continue
         actual = gateway.get(row['entity'], entry['id'])
         if entry.get('reused'):
             continue
+        entity = row['entity']
         expected_values = resolve(row['values'], rows)
-        state_rule = models[row['entity']].get('writeRules', {}).get('state')
-        ignored = ()
+        rules = models[entity].get('writeRules', {})
+        state_rule = rules.get('state')
+        triggered_time_fields = set()
+        triggered_subject_fields = set()
         if state_rule and row['key'] in final_states:
-            sf = state_rule['field']
-            expected_values[sf] = final_states[row['key']]
-            action_owned = [f for a in models[row['entity']]['writeRules'].get('actions', [])
-                            for f in (a.get('timeField'), a.get('subjectField'), *a.get('inputFields', [])) if f]
-            ignored = tuple(action_owned)
-        compare(actual, expected_values, models[row['entity']], ignored_fields=ignored)
-        if row['entity'] == 'bookingRule':
+            expected_values[state_rule['field']] = final_states[row['key']]
+            actions_meta = {a['key']: a for a in rules.get('actions', [])}
+            for step in plan.get('actionSteps', []):
+                if step['targetKey'] != row['key']:
+                    continue
+                act_rule = actions_meta[step['action']]
+                expected_values[state_rule['field']] = act_rule['to']
+                for fname, fval in (step.get('fields') or {}).items():
+                    expected_values[fname] = fval
+                if act_rule.get('timeField'):
+                    triggered_time_fields.add(act_rule['timeField'])
+                if act_rule.get('subjectField'):
+                    triggered_subject_fields.add(act_rule['subjectField'])
+        for ustep in plan.get('updateSteps', []):
+            if ustep['targetKey'] == row['key']:
+                expected_values.update(resolve(ustep.get('fields', {}), rows))
+        compare(actual, expected_values, models[entity])
+        for tf in sorted(triggered_time_fields):
+            tval = actual.get(tf)
+            require(isinstance(tval, str) and bool(tval.strip()), f'missing action timeField {row["key"]}.{tf}')
+            if re.fullmatch(r'\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}', tval):
+                tval = tval.replace(' ', 'T') + 'Z'
+            instant(tval)
+        for subf in sorted(triggered_subject_fields):
+            sval = actual.get(subf)
+            require(isinstance(sval, str) and bool(sval.strip()), f'missing action subjectField {row["key"]}.{subf}')
+        if entity == 'bookingRule':
             require(str(actual.get('ruleCode', '')).startswith('BRL-'), 'missing ruleCode from codeGenerator')
         expected_ver = str(final_versions.get(row['key'], 1))
         require(identity(actual.get('version')) == expected_ver, f'post-action version mismatch on {row["key"]}')
 
     for step in plan.get('actionSteps', []):
         require(actions[step['key']].get('status') == 'confirmed', 'action step not confirmed')
+    for step in plan.get('updateSteps', []):
+        require(updates[step['key']].get('status') == 'confirmed', 'update step not confirmed')
+    for step in plan.get('deleteSteps', []):
+        require(deletes[step['key']].get('status') == 'confirmed', 'delete step not confirmed')
 
     for row in plan.get('intakeCreates', []):
         ientry = intakes_journal[row['key']]
@@ -643,6 +892,12 @@ def verify(plan, models, gateway, journal, wait_seconds=0, allow_existing=False)
         actual = gateway.get(row['entity'], ientry['id'])
         compare(actual, resolve(row['values'], rows), models[row['entity']])
         require(identity(actual.get('version')) == '1', 'independent intake version mismatch')
+
+    customer_masked_ids = {
+        identity(rows[r['key']]['id'])
+        for r in plan.get('directCreates', [])
+        if r['entity'] == 'customerProfile' and r['key'] in rows and not rows[r['key']].get('reused') and r['values'].get('contactRef')
+    }
 
     deadline = time.monotonic() + wait_seconds
     intakes = {r['key']: r for r in plan.get('intakeCreates', [])}
@@ -653,6 +908,11 @@ def verify(plan, models, gateway, journal, wait_seconds=0, allow_existing=False)
             inventories[name] = gateway.scan(name)
             total += len(inventories[name])
             require(total <= 1000, 'total read row budget exceeded')
+        for cp in inventories.get('customerProfile', []):
+            cp_id = identity(cp.get('id'))
+            if cp_id in customer_masked_ids:
+                require(cp.get('contactRef') == '***已脱敏***',
+                        f'customerProfile.contactRef masking not applied on query readback for {cp_id}')
         missing = False
         target_ids = {name: set() for name in ('roomOccupancy', 'orderEvent')}
         for expected in derived_plan:
@@ -675,7 +935,7 @@ def verify(plan, models, gateway, journal, wait_seconds=0, allow_existing=False)
             elif name == 'bookingIntake':
                 expected_ids = {identity(intakes_journal[r['key']]['id']) for r in plan.get('intakeCreates', [])}
             else:
-                expected_ids = {identity(rows[r['key']]['id']) for r in plan.get('directCreates', []) if r['entity'] == name}
+                expected_ids = {identity(rows[r['key']]['id']) for r in plan.get('directCreates', []) if r['entity'] == name and r['key'] not in deleted_keys}
             if allow_existing:
                 require(expected_ids <= actual_ids, f'missing expected records in {name}')
             else:
@@ -686,8 +946,12 @@ def verify(plan, models, gateway, journal, wait_seconds=0, allow_existing=False)
             return {
                 'directConfirmed': len(rows),
                 'actionsConfirmed': len(actions),
+                'updatesConfirmed': len(updates),
+                'deletesConfirmed': len(deletes),
                 'intakesConfirmed': len(intakes_journal),
                 'derivedReadbackConfirmed': len(derived_plan),
+                'coveredActions': plan.get('coveredActions', []),
+                'negativeProbesPassed': len(journal.data.get('negativeProbes') or []),
                 'totalRecords': total,
                 'taskReceiptsVerified': False,
                 'liveAccepted': False,
@@ -732,6 +996,7 @@ def main():
     parser.add_argument('--action-token-file', type=Path)
     parser.add_argument('--ca-file', type=Path)
     parser.add_argument('--trust-leaf', action='store_true')
+    parser.add_argument('--skip-negative-probes', action='store_true')
     parser.add_argument('--wait-seconds', type=int, default=0)
     args = parser.parse_args()
     journal = None
@@ -764,9 +1029,9 @@ def main():
         if args.command == 'run' and plan.get('actionSteps'):
             token = action_secret(args.action_token_file) if (args.action_token_file or os.environ.get('CHESS_SIM_ACTION_TOKEN')) else None
             action_client = ActionClient(args.action_url, token, ca_file=args.ca_file, trust_leaf=args.trust_leaf) if token else None
-            result = run(plan, models, gateway, journal, action_client=action_client, allow_existing=allow_existing)
+            result = run(plan, models, gateway, journal, action_client=action_client, allow_existing=allow_existing, skip_negative_probes=args.skip_negative_probes)
         elif args.command == 'run':
-            result = run(plan, models, gateway, journal, allow_existing=allow_existing)
+            result = run(plan, models, gateway, journal, allow_existing=allow_existing, skip_negative_probes=args.skip_negative_probes)
         else:
             result = verify(plan, models, gateway, journal, args.wait_seconds, allow_existing=allow_existing)
         print(dumps(result))

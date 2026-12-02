@@ -1,6 +1,6 @@
 """Offline admission checks for 13-entity closure, state machines, action audit rules, and bookingIntake."""
 import copy
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import re
 
 
@@ -62,6 +62,12 @@ def validate_contract(entities):
     check_map = {c['key']: c for c in intake.get('checks', [])}
     if check_map['pending-hold'].get('when', {}).get('in') != ['pending_confirmation', 'pending_expired']:
         raise ValueError('pending-hold condition drift detected')
+
+    opening_exc = entities['openingException']['writeRules']
+    if opening_exc.get('calendarDates') != ['localDate']:
+        raise ValueError('openingException calendarDates drift detected')
+    if not {'replace-requires-windows', 'close-forbids-windows'} <= {c['key'] for c in opening_exc.get('checks', [])}:
+        raise ValueError('openingException writeRules checks drift detected')
     return {
         'entitiesChecked': len(entities),
         'stateEntitiesChecked': sum(1 for e in entities.values() if e.get('writeRules', {}).get('state')),
@@ -144,6 +150,12 @@ def _validate_row_rules(row, models, rows):
         if not good:
             raise ValueError('record check mismatch: ' + row['key'] + '/' + rule['key'])
 
+    for field_name in entity.get('writeRules', {}).get('calendarDates', []):
+        v = values.get(field_name)
+        if v is not None:
+            if not isinstance(v, str) or date.fromisoformat(v).isoformat() != v:
+                raise ValueError('invalid calendar date: ' + row['key'] + '.' + field_name)
+
 
 def _action_owned_fields(rules):
     owned = set()
@@ -161,6 +173,8 @@ def validate_plan(plan, entities):
     validate_contract(models)
     direct_rows = plan.get('directCreates', [])
     action_steps = plan.get('actionSteps', [])
+    update_steps = plan.get('updateSteps', [])
+    delete_steps = plan.get('deleteSteps', [])
     intake_rows = plan.get('intakeCreates', [])
     rows = {}
     versions = {}
@@ -206,8 +220,8 @@ def validate_plan(plan, entities):
             raise ValueError(f"illegal transition {current_state} via {step['action']} on {target_key}")
         submitted = step.get('fields', {})
         allowed_inputs = set(rule.get('inputFields', []))
-        if not set(submitted) <= allowed_inputs:
-            raise ValueError(f"undeclared input fields on action {step['action']}")
+        if set(submitted) != allowed_inputs:
+            raise ValueError(f"action input fields must exactly match rule inputFields on {step['action']}")
         for nb in rule.get('nonBlankInputs', []):
             val = submitted.get(nb)
             if not isinstance(val, str) or not val.strip():
@@ -220,6 +234,50 @@ def validate_plan(plan, entities):
             record[rule['subjectField']] = step.get('actorSubject') or 'apps:operator'
         versions[target_key] += 1
 
+    for step in update_steps:
+        target_key = step['targetKey']
+        if target_key not in rows:
+            raise ValueError('unknown update target: ' + target_key)
+        entity_name, record = rows[target_key]
+        if step['entity'] != entity_name:
+            raise ValueError('update entity mismatch: ' + target_key)
+        if step['expectedVersion'] != versions[target_key]:
+            raise ValueError('update version conflict: ' + target_key)
+        model = models[entity_name]
+        caps = {c['key']: c['enabled'] for c in model['serviceExpose']['capabilities']}
+        rules = model.get('writeRules', {})
+        if not caps.get('update') or rules.get('appendOnly'):
+            raise ValueError('update capability disabled on ' + entity_name)
+        submitted = step.get('fields', {})
+        if not isinstance(submitted, dict) or not submitted:
+            raise ValueError('update step requires non-empty fields: ' + step['key'])
+        forbidden = {'id', rules.get('versionField', 'version')} | set(rules.get('immutable', [])) | _action_owned_fields(rules)
+        state_rule = rules.get('state')
+        if state_rule and not state_rule.get('editableTransitions'):
+            forbidden.add(state_rule['field'])
+        overlap = set(submitted) & forbidden
+        if overlap:
+            raise ValueError(f"forbidden update fields on {entity_name}: {sorted(overlap)}")
+        record.update(copy.deepcopy(submitted))
+        versions[target_key] += 1
+        _validate_row_rules({'key': target_key, 'entity': entity_name, 'values': record}, models, rows)
+
+    for step in delete_steps:
+        target_key = step['targetKey']
+        if target_key not in rows:
+            raise ValueError('unknown delete target: ' + target_key)
+        entity_name, _record = rows[target_key]
+        if step['entity'] != entity_name:
+            raise ValueError('delete entity mismatch: ' + target_key)
+        if step['expectedVersion'] != versions[target_key]:
+            raise ValueError('delete version conflict: ' + target_key)
+        model = models[entity_name]
+        caps = {c['key']: c['enabled'] for c in model['serviceExpose']['capabilities']}
+        if not caps.get('delete') or model.get('writeRules', {}).get('appendOnly'):
+            raise ValueError('delete capability disabled on ' + entity_name)
+        rows.pop(target_key)
+        versions.pop(target_key)
+
     for row in intake_rows:
         if row['key'] in rows:
             raise ValueError('duplicate intake key: ' + row['key'])
@@ -229,6 +287,8 @@ def validate_plan(plan, entities):
     return {
         'directCreatesChecked': len(direct_rows),
         'actionStepsChecked': len(action_steps),
+        'updateStepsChecked': len(update_steps),
+        'deleteStepsChecked': len(delete_steps),
         'intakeCreatesChecked': len(intake_rows),
         'databaseExecuted': False,
         'liveAccepted': False,

@@ -454,9 +454,83 @@ def simulation_plan(anchor, run_id, mode='replay', cycles=4):
     records = copy.deepcopy(baseline['records'])
     records['staffAssignment'][0]['values']['storeIds'].append({'$ref': 'store:A2'})
 
+    base_dt = instant(anchor)
+    run_upper = run_id.upper()
+    if mode == 'replay':
+        records['merchant'].extend([
+            {
+                'key': 'merchant:C',
+                'values': {
+                    'code': 'MCH-SH-02',
+                    'name': '云弈浦东体验店',
+                    'contactRef': 'pudong@yunyi-chess.example',
+                    'availability': 'rejected',
+                    'version': 1,
+                },
+            },
+            {
+                'key': 'merchant:D',
+                'values': {
+                    'code': 'MCH-HZ-02',
+                    'name': '西湖清雅棋牌馆',
+                    'contactRef': 'xihu2@yunyi-chess.example',
+                    'availability': 'closed',
+                    'version': 1,
+                },
+            },
+        ])
+        records['store'].append({
+            'key': 'store:B2',
+            'values': {
+                'merchantId': {'$ref': 'merchant:B'},
+                'code': 'TY-SB-01',
+                'name': '雅居涩谷分店',
+                'city': '东京都',
+                'address': '东京都涩谷区道玄坂 2-10-12 3F',
+                'location': '35.6595,139.6987',
+                'timeZone': 'Asia/Tokyo',
+                'availability': 'closed',
+                'published': False,
+                'version': 1,
+            },
+        })
+        records['room'].append({
+            'key': 'room:B2-R1',
+            'values': {
+                'merchantId': {'$ref': 'merchant:B'},
+                'storeId': {'$ref': 'store:B2'},
+                'code': 'B2-R1',
+                'name': '涉谷雅室',
+                'roomType': 'mahjong',
+                'capacity': 4,
+                'hourlyRate': 8200,
+                'minDurationMinutes': 60,
+                'features': '闭店测试对照包间',
+                'availability': 'closed',
+                'referencePriceDescription': '82 元/小时（已关停）',
+                'version': 1,
+            },
+        })
+        records['openingException'].append({
+            'key': 'openingException:EX2',
+            'values': {
+                'merchantId': {'$ref': 'merchant:A'},
+                'storeId': {'$ref': 'store:A2'},
+                'roomId': None,
+                'scopeKey': 'fixture:store:A2',
+                'localDate': (base_dt + timedelta(days=1)).date().isoformat(),
+                'localWindows': json.dumps({'windows': [{'start': '10:00', 'end': '22:00'}]}),
+                'effect': 'replace',
+                'reason': '节假日延长营业时段',
+                'version': 1,
+            },
+        })
+
     master_entities = ('merchant', 'store', 'room', 'bookingRule', 'openingException', 'customerProfile', 'staffAssignment')
     direct = []
     action_steps = []
+    update_steps = []
+    delete_steps = []
     intake_creates = []
     derived = []
     final_states = {}
@@ -469,22 +543,165 @@ def simulation_plan(anchor, run_id, mode='replay', cycles=4):
             if entity == 'bookingRule':
                 values.pop('ruleCode', None)  # Auto-generated on server insert via codeGenerator block.
             if entity == 'merchant':
-                final_states[row['key']] = 'active'
+                target_state = values['availability']
                 values['availability'] = 'pending_review'
-                action_steps.append({
-                    'key': f"act:{row['key']}:1:approve",
-                    'entity': 'merchant',
-                    'targetKey': row['key'],
-                    'action': 'approve',
-                    'expectedVersion': 1,
-                    'fields': {'actionReason': '营业资质审核通过'},
-                })
-                final_versions[row['key']] = 2
+                if mode == 'replay' and row['key'] == 'merchant:B':
+                    action_steps.extend([
+                        {
+                            'key': 'act:merchant:B:1:approve',
+                            'entity': 'merchant',
+                            'targetKey': 'merchant:B',
+                            'action': 'approve',
+                            'expectedVersion': 1,
+                            'fields': {'actionReason': '营业资质审核通过'},
+                        },
+                        {
+                            'key': 'act:merchant:B:2:suspend',
+                            'entity': 'merchant',
+                            'targetKey': 'merchant:B',
+                            'action': 'suspend',
+                            'expectedVersion': 2,
+                            'fields': {'actionReason': '例行合规抽检暂停接单'},
+                        },
+                        {
+                            'key': 'act:merchant:B:3:resume',
+                            'entity': 'merchant',
+                            'targetKey': 'merchant:B',
+                            'action': 'resume',
+                            'expectedVersion': 3,
+                            'fields': {'actionReason': '合规抽检通过恢复运营'},
+                        },
+                    ])
+                    final_states[row['key']] = 'active'
+                    final_versions[row['key']] = 4
+                elif mode == 'replay' and target_state == 'rejected':
+                    action_steps.append({
+                        'key': f"act:{row['key']}:1:reject",
+                        'entity': 'merchant',
+                        'targetKey': row['key'],
+                        'action': 'reject',
+                        'expectedVersion': 1,
+                        'fields': {'actionReason': '门店产权证明待补充驳回'},
+                    })
+                    final_states[row['key']] = 'rejected'
+                    final_versions[row['key']] = 2
+                elif mode == 'replay' and target_state == 'closed':
+                    action_steps.extend([
+                        {
+                            'key': f"act:{row['key']}:1:approve",
+                            'entity': 'merchant',
+                            'targetKey': row['key'],
+                            'action': 'approve',
+                            'expectedVersion': 1,
+                            'fields': {'actionReason': '入驻审核通过'},
+                        },
+                        {
+                            'key': f"act:{row['key']}:2:close",
+                            'entity': 'merchant',
+                            'targetKey': row['key'],
+                            'action': 'close',
+                            'expectedVersion': 2,
+                            'fields': {'actionReason': '商户合同到期主动闭店'},
+                        },
+                    ])
+                    final_states[row['key']] = 'closed'
+                    final_versions[row['key']] = 3
+                else:
+                    final_states[row['key']] = 'active'
+                    action_steps.append({
+                        'key': f"act:{row['key']}:1:approve",
+                        'entity': 'merchant',
+                        'targetKey': row['key'],
+                        'action': 'approve',
+                        'expectedVersion': 1,
+                        'fields': {'actionReason': '营业资质审核通过'},
+                    })
+                    final_versions[row['key']] = 2
+            elif entity == 'store':
+                target_state = values['availability']
+                values['availability'] = 'active'
+                if mode == 'replay' and row['key'] == 'store:A2':
+                    action_steps.extend([
+                        {
+                            'key': 'act:store:A2:1:suspend',
+                            'entity': 'store',
+                            'targetKey': 'store:A2',
+                            'action': 'suspend',
+                            'expectedVersion': 1,
+                            'fields': {'actionReason': '西湖店电路年度检修暂停营业'},
+                        },
+                        {
+                            'key': 'act:store:A2:2:resume',
+                            'entity': 'store',
+                            'targetKey': 'store:A2',
+                            'action': 'resume',
+                            'expectedVersion': 2,
+                            'fields': {'actionReason': '检修验收合格恢复营业'},
+                        },
+                    ])
+                    final_states[row['key']] = 'active'
+                    final_versions[row['key']] = 3
+                elif mode == 'replay' and target_state == 'closed':
+                    action_steps.append({
+                        'key': f"act:{row['key']}:1:close",
+                        'entity': 'store',
+                        'targetKey': row['key'],
+                        'action': 'close',
+                        'expectedVersion': 1,
+                        'fields': {'actionReason': '租约期满停止门店营业'},
+                    })
+                    final_states[row['key']] = 'closed'
+                    final_versions[row['key']] = 2
+                else:
+                    final_states[row['key']] = 'active'
+                    final_versions[row['key']] = 1
             elif entity == 'room':
                 target_state = values['availability']
                 values['availability'] = 'active'
-                final_states[row['key']] = target_state
-                if target_state == 'maintenance':
+                if mode == 'replay' and row['key'] == 'room:A1-R2':
+                    action_steps.extend([
+                        {
+                            'key': 'act:room:A1-R2:1:enter-maintenance',
+                            'entity': 'room',
+                            'targetKey': 'room:A1-R2',
+                            'action': 'enter-maintenance',
+                            'expectedVersion': 1,
+                            'fields': {'actionReason': '德扑VIP厅桌布更换维护'},
+                        },
+                        {
+                            'key': 'act:room:A1-R2:2:finish-maintenance',
+                            'entity': 'room',
+                            'targetKey': 'room:A1-R2',
+                            'action': 'finish-maintenance',
+                            'expectedVersion': 2,
+                            'fields': {'actionReason': '桌布更换完成恢复可订'},
+                        },
+                    ])
+                    final_states[row['key']] = 'active'
+                    final_versions[row['key']] = 3
+                elif mode == 'replay' and row['key'] == 'room:B1-R1':
+                    action_steps.extend([
+                        {
+                            'key': 'act:room:B1-R1:1:suspend',
+                            'entity': 'room',
+                            'targetKey': 'room:B1-R1',
+                            'action': 'suspend',
+                            'expectedVersion': 1,
+                            'fields': {'actionReason': '新风设备清洁临时停用'},
+                        },
+                        {
+                            'key': 'act:room:B1-R1:2:resume',
+                            'entity': 'room',
+                            'targetKey': 'room:B1-R1',
+                            'action': 'resume',
+                            'expectedVersion': 2,
+                            'fields': {'actionReason': '清洁完成恢复开放'},
+                        },
+                    ])
+                    final_states[row['key']] = 'active'
+                    final_versions[row['key']] = 3
+                elif target_state == 'maintenance':
+                    final_states[row['key']] = target_state
                     action_steps.append({
                         'key': f"act:{row['key']}:1:enter-maintenance",
                         'entity': 'room',
@@ -495,6 +712,7 @@ def simulation_plan(anchor, run_id, mode='replay', cycles=4):
                     })
                     final_versions[row['key']] = 2
                 elif target_state == 'suspended':
+                    final_states[row['key']] = target_state
                     action_steps.append({
                         'key': f"act:{row['key']}:1:suspend",
                         'entity': 'room',
@@ -504,14 +722,23 @@ def simulation_plan(anchor, run_id, mode='replay', cycles=4):
                         'fields': {'actionReason': '包间装修调整暂停预约'},
                     })
                     final_versions[row['key']] = 2
+                elif mode == 'replay' and target_state == 'closed':
+                    final_states[row['key']] = 'closed'
+                    action_steps.append({
+                        'key': f"act:{row['key']}:1:close",
+                        'entity': 'room',
+                        'targetKey': row['key'],
+                        'action': 'close',
+                        'expectedVersion': 1,
+                        'fields': {'actionReason': '所属分店闭店同步关停包间'},
+                    })
+                    final_versions[row['key']] = 2
                 else:
+                    final_states[row['key']] = 'active'
                     final_versions[row['key']] = 1
             else:
                 final_versions[row['key']] = 1
             direct.append({'entity': entity, 'key': row['key'], 'values': values, 'createEnabled': True, 'blockedBy': []})
-
-    base_dt = instant(anchor)
-    run_upper = run_id.upper()
     if mode == 'replay':
         orders = {r['key']: r['values'] for r in records['bookingOrder']}
         events = {r['values']['orderId']['$ref']: r for r in records['orderEvent']}
@@ -528,6 +755,67 @@ def simulation_plan(anchor, run_id, mode='replay', cycles=4):
             final_states[row['key']] = target_status
             final_versions[row['key']] = 1 + len(steps)
 
+        records['complaint'].extend([
+            {
+                'key': 'complaint:C03',
+                'values': {
+                    'caseNo': 'CASE-20261101-C03',
+                    'merchantId': {'$ref': 'merchant:A'},
+                    'storeId': {'$ref': 'store:A1'},
+                    'orderId': {'$ref': 'bookingOrder:O08'},
+                    'complainantId': {'$ref': 'customerProfile:U2'},
+                    'complainantSubject': 'fixture:customer:U2',
+                    'category': 'billing',
+                    'summary': '离店结算参考价说明核对完毕',
+                    'status': 'closed',
+                    'version': 1,
+                },
+            },
+            {
+                'key': 'complaint:C04',
+                'values': {
+                    'caseNo': 'CASE-20261101-C04',
+                    'merchantId': {'$ref': 'merchant:A'},
+                    'storeId': {'$ref': 'store:A1'},
+                    'orderId': {'$ref': 'bookingOrder:O03'},
+                    'complainantId': {'$ref': 'customerProfile:U1'},
+                    'complainantSubject': 'fixture:customer:U1',
+                    'category': 'environment',
+                    'summary': '包间空调出风口静音调整跟进',
+                    'status': 'processing',
+                    'version': 1,
+                },
+            },
+        ])
+        records['complaintEntry'].extend([
+            {
+                'key': 'complaintEntry:C03-1',
+                'values': {
+                    'complaintId': {'$ref': 'complaint:C03'},
+                    'entrySequence': 1,
+                    'kind': 'message',
+                    'authorSubject': 'fixture:customer:U2',
+                    'content': '已收到参考价核对说明，确认无误并同意关单。',
+                    'visibility': 'customer',
+                    'occurredAt': stamp(base_dt + timedelta(hours=22)),
+                    'version': 1,
+                },
+            },
+            {
+                'key': 'complaintEntry:C04-1',
+                'values': {
+                    'complaintId': {'$ref': 'complaint:C04'},
+                    'entrySequence': 1,
+                    'kind': 'note',
+                    'authorSubject': 'fixture:operator',
+                    'content': '工程维保人员已现场排查空调风速。',
+                    'visibility': 'merchant',
+                    'occurredAt': stamp(base_dt + timedelta(hours=23)),
+                    'version': 1,
+                },
+            },
+        ])
+
         for row in records['complaint']:
             values = dict(row['values'])
             values.pop('version')
@@ -536,7 +824,18 @@ def simulation_plan(anchor, run_id, mode='replay', cycles=4):
             values.pop('assignedSubject', None)
             values.pop('resolution', None)
             direct.append({'entity': 'complaint', 'key': row['key'], 'values': values, 'createEnabled': True, 'blockedBy': []})
-            if target_status == 'resolved':
+            if target_status == 'processing':
+                action_steps.append({
+                    'key': f"act:{row['key']}:1:start-processing",
+                    'entity': 'complaint',
+                    'targetKey': row['key'],
+                    'action': 'start-processing',
+                    'expectedVersion': 1,
+                    'fields': {},
+                })
+                final_states[row['key']] = 'processing'
+                final_versions[row['key']] = 2
+            elif target_status == 'resolved':
                 action_steps.append({
                     'key': f"act:{row['key']}:1:start-processing",
                     'entity': 'complaint',
@@ -555,6 +854,35 @@ def simulation_plan(anchor, run_id, mode='replay', cycles=4):
                 })
                 final_states[row['key']] = 'resolved'
                 final_versions[row['key']] = 3
+            elif target_status == 'closed':
+                action_steps.extend([
+                    {
+                        'key': f"act:{row['key']}:1:start-processing",
+                        'entity': 'complaint',
+                        'targetKey': row['key'],
+                        'action': 'start-processing',
+                        'expectedVersion': 1,
+                        'fields': {},
+                    },
+                    {
+                        'key': f"act:{row['key']}:2:resolve",
+                        'entity': 'complaint',
+                        'targetKey': row['key'],
+                        'action': 'resolve',
+                        'expectedVersion': 2,
+                        'fields': {'resolution': '已完成结算口径核对与回访'},
+                    },
+                    {
+                        'key': f"act:{row['key']}:3:close",
+                        'entity': 'complaint',
+                        'targetKey': row['key'],
+                        'action': 'close',
+                        'expectedVersion': 3,
+                        'fields': {'actionReason': '客户确认满意归档关单'},
+                    },
+                ])
+                final_states[row['key']] = 'closed'
+                final_versions[row['key']] = 4
             else:
                 final_states[row['key']] = 'open'
                 final_versions[row['key']] = 1
@@ -564,6 +892,32 @@ def simulation_plan(anchor, run_id, mode='replay', cycles=4):
             values.pop('version')
             direct.append({'entity': 'complaintEntry', 'key': row['key'], 'values': values, 'createEnabled': True, 'blockedBy': []})
             final_versions[row['key']] = 1
+
+        update_steps.extend([
+            {
+                'key': 'upd:customerProfile:U1:1',
+                'entity': 'customerProfile',
+                'targetKey': 'customerProfile:U1',
+                'expectedVersion': 1,
+                'fields': {'consentVersion': '2026-11'},
+            },
+            {
+                'key': 'upd:store:A1:1',
+                'entity': 'store',
+                'targetKey': 'store:A1',
+                'expectedVersion': 1,
+                'fields': {'address': '上海市静安区南京西路 1601 号 3 层 102 室'},
+            },
+            {
+                'key': 'upd:openingException:EX2:1',
+                'entity': 'openingException',
+                'targetKey': 'openingException:EX2',
+                'expectedVersion': 1,
+                'fields': {'reason': '节假日延长营业时段（已复核）'},
+            },
+        ])
+        for ustep in update_steps:
+            final_versions[ustep['targetKey']] += 1
 
         for row in records['roomOccupancy']:
             occupancy = row['values']
@@ -771,6 +1125,7 @@ def simulation_plan(anchor, run_id, mode='replay', cycles=4):
     visible_business = len(direct)
     source_records = len(intake_creates)
     derived_count = len(derived)
+    covered_actions = sorted({f"{step['entity']}.{step['action']}" for step in action_steps})
     return {
         'schemaVersion': 'chess-room-booking.simulation-fixture-plan/v1',
         'version': '0.1.0-dev.5',
@@ -787,13 +1142,19 @@ def simulation_plan(anchor, run_id, mode='replay', cycles=4):
         'timeMode': 'live-window-stream' if mode == 'live-stream' else 'fixed-replay-not-current-business-state',
         'directCreates': direct,
         'actionSteps': action_steps,
+        'updateSteps': update_steps,
+        'deleteSteps': delete_steps,
         'intakeCreates': intake_creates,
         'derivedExpectations': derived,
         'finalStates': final_states,
         'finalVersions': final_versions,
+        'coveredActions': covered_actions,
         'counts': {
             'visibleBusinessRecords': visible_business,
             'actionSteps': len(action_steps),
+            'updateSteps': len(update_steps),
+            'deleteSteps': len(delete_steps),
+            'coveredActions': len(covered_actions),
             'sourceRecords': source_records,
             'derivedRecords': derived_count,
             'totalPersistedRecords': visible_business + source_records + derived_count,
@@ -805,6 +1166,7 @@ def simulation_plan(anchor, run_id, mode='replay', cycles=4):
             'resolve aliases to owner allocated exact IDs before writes',
             'create records in initial state without action-owned timestamps or subjects',
             'execute business state transitions strictly through Apps EntityAction with expectedVersion',
+            'execute scalar mutable updates with explicit expected version',
             'ingest bookingIntake via Gateway reliable source after target order reaches post-action status',
             'both independent effects and readback required; never bypass state machines',
         ],

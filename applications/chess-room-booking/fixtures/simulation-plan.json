@@ -48,6 +48,30 @@
       "blockedBy": []
     },
     {
+      "entity": "merchant",
+      "key": "merchant:C",
+      "values": {
+        "code": "MCH-SH-02",
+        "name": "云弈浦东体验店",
+        "contactRef": "pudong@yunyi-chess.example",
+        "availability": "pending_review"
+      },
+      "createEnabled": true,
+      "blockedBy": []
+    },
+    {
+      "entity": "merchant",
+      "key": "merchant:D",
+      "values": {
+        "code": "MCH-HZ-02",
+        "name": "西湖清雅棋牌馆",
+        "contactRef": "xihu2@yunyi-chess.example",
+        "availability": "pending_review"
+      },
+      "createEnabled": true,
+      "blockedBy": []
+    },
+    {
       "entity": "store",
       "key": "store:A1",
       "values": {
@@ -100,6 +124,25 @@
         "timeZone": "Asia/Tokyo",
         "availability": "active",
         "published": true
+      },
+      "createEnabled": true,
+      "blockedBy": []
+    },
+    {
+      "entity": "store",
+      "key": "store:B2",
+      "values": {
+        "merchantId": {
+          "$ref": "merchant:B"
+        },
+        "code": "TY-SB-01",
+        "name": "雅居涩谷分店",
+        "city": "东京都",
+        "address": "东京都涩谷区道玄坂 2-10-12 3F",
+        "location": "35.6595,139.6987",
+        "timeZone": "Asia/Tokyo",
+        "availability": "active",
+        "published": false
       },
       "createEnabled": true,
       "blockedBy": []
@@ -243,6 +286,29 @@
       "blockedBy": []
     },
     {
+      "entity": "room",
+      "key": "room:B2-R1",
+      "values": {
+        "merchantId": {
+          "$ref": "merchant:B"
+        },
+        "storeId": {
+          "$ref": "store:B2"
+        },
+        "code": "B2-R1",
+        "name": "涉谷雅室",
+        "roomType": "mahjong",
+        "capacity": 4,
+        "hourlyRate": 8200,
+        "minDurationMinutes": 60,
+        "features": "闭店测试对照包间",
+        "availability": "active",
+        "referencePriceDescription": "82 元/小时（已关停）"
+      },
+      "createEnabled": true,
+      "blockedBy": []
+    },
+    {
       "entity": "bookingRule",
       "key": "bookingRule:A1-R1",
       "values": {
@@ -371,6 +437,26 @@
         "localDate": "2026-11-01",
         "effect": "close",
         "reason": "季度麻将机桌面校准维护"
+      },
+      "createEnabled": true,
+      "blockedBy": []
+    },
+    {
+      "entity": "openingException",
+      "key": "openingException:EX2",
+      "values": {
+        "merchantId": {
+          "$ref": "merchant:A"
+        },
+        "storeId": {
+          "$ref": "store:A2"
+        },
+        "roomId": null,
+        "scopeKey": "fixture:store:A2",
+        "localDate": "2026-11-02",
+        "localWindows": "{\"windows\": [{\"start\": \"10:00\", \"end\": \"22:00\"}]}",
+        "effect": "replace",
+        "reason": "节假日延长营业时段"
       },
       "createEnabled": true,
       "blockedBy": []
@@ -772,6 +858,56 @@
       "blockedBy": []
     },
     {
+      "entity": "complaint",
+      "key": "complaint:C03",
+      "values": {
+        "caseNo": "CASE-20261101-C03",
+        "merchantId": {
+          "$ref": "merchant:A"
+        },
+        "storeId": {
+          "$ref": "store:A1"
+        },
+        "orderId": {
+          "$ref": "bookingOrder:O08"
+        },
+        "complainantId": {
+          "$ref": "customerProfile:U2"
+        },
+        "complainantSubject": "fixture:customer:U2",
+        "category": "billing",
+        "summary": "离店结算参考价说明核对完毕",
+        "status": "open"
+      },
+      "createEnabled": true,
+      "blockedBy": []
+    },
+    {
+      "entity": "complaint",
+      "key": "complaint:C04",
+      "values": {
+        "caseNo": "CASE-20261101-C04",
+        "merchantId": {
+          "$ref": "merchant:A"
+        },
+        "storeId": {
+          "$ref": "store:A1"
+        },
+        "orderId": {
+          "$ref": "bookingOrder:O03"
+        },
+        "complainantId": {
+          "$ref": "customerProfile:U1"
+        },
+        "complainantSubject": "fixture:customer:U1",
+        "category": "environment",
+        "summary": "包间空调出风口静音调整跟进",
+        "status": "open"
+      },
+      "createEnabled": true,
+      "blockedBy": []
+    },
+    {
       "entity": "complaintEntry",
       "key": "complaintEntry:C01-1",
       "values": {
@@ -821,6 +957,40 @@
       },
       "createEnabled": true,
       "blockedBy": []
+    },
+    {
+      "entity": "complaintEntry",
+      "key": "complaintEntry:C03-1",
+      "values": {
+        "complaintId": {
+          "$ref": "complaint:C03"
+        },
+        "entrySequence": 1,
+        "kind": "message",
+        "authorSubject": "fixture:customer:U2",
+        "content": "已收到参考价核对说明，确认无误并同意关单。",
+        "visibility": "customer",
+        "occurredAt": "2026-11-01T22:00:00.000Z"
+      },
+      "createEnabled": true,
+      "blockedBy": []
+    },
+    {
+      "entity": "complaintEntry",
+      "key": "complaintEntry:C04-1",
+      "values": {
+        "complaintId": {
+          "$ref": "complaint:C04"
+        },
+        "entrySequence": 1,
+        "kind": "note",
+        "authorSubject": "fixture:operator",
+        "content": "工程维保人员已现场排查空调风速。",
+        "visibility": "merchant",
+        "occurredAt": "2026-11-01T23:00:00.000Z"
+      },
+      "createEnabled": true,
+      "blockedBy": []
     }
   ],
   "actionSteps": [
@@ -845,6 +1015,126 @@
       }
     },
     {
+      "key": "act:merchant:B:2:suspend",
+      "entity": "merchant",
+      "targetKey": "merchant:B",
+      "action": "suspend",
+      "expectedVersion": 2,
+      "fields": {
+        "actionReason": "例行合规抽检暂停接单"
+      }
+    },
+    {
+      "key": "act:merchant:B:3:resume",
+      "entity": "merchant",
+      "targetKey": "merchant:B",
+      "action": "resume",
+      "expectedVersion": 3,
+      "fields": {
+        "actionReason": "合规抽检通过恢复运营"
+      }
+    },
+    {
+      "key": "act:merchant:C:1:reject",
+      "entity": "merchant",
+      "targetKey": "merchant:C",
+      "action": "reject",
+      "expectedVersion": 1,
+      "fields": {
+        "actionReason": "门店产权证明待补充驳回"
+      }
+    },
+    {
+      "key": "act:merchant:D:1:approve",
+      "entity": "merchant",
+      "targetKey": "merchant:D",
+      "action": "approve",
+      "expectedVersion": 1,
+      "fields": {
+        "actionReason": "入驻审核通过"
+      }
+    },
+    {
+      "key": "act:merchant:D:2:close",
+      "entity": "merchant",
+      "targetKey": "merchant:D",
+      "action": "close",
+      "expectedVersion": 2,
+      "fields": {
+        "actionReason": "商户合同到期主动闭店"
+      }
+    },
+    {
+      "key": "act:store:A2:1:suspend",
+      "entity": "store",
+      "targetKey": "store:A2",
+      "action": "suspend",
+      "expectedVersion": 1,
+      "fields": {
+        "actionReason": "西湖店电路年度检修暂停营业"
+      }
+    },
+    {
+      "key": "act:store:A2:2:resume",
+      "entity": "store",
+      "targetKey": "store:A2",
+      "action": "resume",
+      "expectedVersion": 2,
+      "fields": {
+        "actionReason": "检修验收合格恢复营业"
+      }
+    },
+    {
+      "key": "act:store:B2:1:close",
+      "entity": "store",
+      "targetKey": "store:B2",
+      "action": "close",
+      "expectedVersion": 1,
+      "fields": {
+        "actionReason": "租约期满停止门店营业"
+      }
+    },
+    {
+      "key": "act:room:A1-R2:1:enter-maintenance",
+      "entity": "room",
+      "targetKey": "room:A1-R2",
+      "action": "enter-maintenance",
+      "expectedVersion": 1,
+      "fields": {
+        "actionReason": "德扑VIP厅桌布更换维护"
+      }
+    },
+    {
+      "key": "act:room:A1-R2:2:finish-maintenance",
+      "entity": "room",
+      "targetKey": "room:A1-R2",
+      "action": "finish-maintenance",
+      "expectedVersion": 2,
+      "fields": {
+        "actionReason": "桌布更换完成恢复可订"
+      }
+    },
+    {
+      "key": "act:room:B1-R1:1:suspend",
+      "entity": "room",
+      "targetKey": "room:B1-R1",
+      "action": "suspend",
+      "expectedVersion": 1,
+      "fields": {
+        "actionReason": "新风设备清洁临时停用"
+      }
+    },
+    {
+      "key": "act:room:B1-R1:2:resume",
+      "entity": "room",
+      "targetKey": "room:B1-R1",
+      "action": "resume",
+      "expectedVersion": 2,
+      "fields": {
+        "actionReason": "清洁完成恢复开放"
+      }
+    },
+    {
       "key": "act:room:B1-R2:1:enter-maintenance",
       "entity": "room",
       "targetKey": "room:B1-R2",
@@ -862,6 +1152,16 @@
       "expectedVersion": 1,
       "fields": {
         "actionReason": "包间装修调整暂停预约"
+      }
+    },
+    {
+      "key": "act:room:B2-R1:1:close",
+      "entity": "room",
+      "targetKey": "room:B2-R1",
+      "action": "close",
+      "expectedVersion": 1,
+      "fields": {
+        "actionReason": "所属分店闭店同步关停包间"
       }
     },
     {
@@ -995,8 +1295,74 @@
       "fields": {
         "resolution": "已完成客户回访并妥善处理"
       }
+    },
+    {
+      "key": "act:complaint:C03:1:start-processing",
+      "entity": "complaint",
+      "targetKey": "complaint:C03",
+      "action": "start-processing",
+      "expectedVersion": 1,
+      "fields": {}
+    },
+    {
+      "key": "act:complaint:C03:2:resolve",
+      "entity": "complaint",
+      "targetKey": "complaint:C03",
+      "action": "resolve",
+      "expectedVersion": 2,
+      "fields": {
+        "resolution": "已完成结算口径核对与回访"
+      }
+    },
+    {
+      "key": "act:complaint:C03:3:close",
+      "entity": "complaint",
+      "targetKey": "complaint:C03",
+      "action": "close",
+      "expectedVersion": 3,
+      "fields": {
+        "actionReason": "客户确认满意归档关单"
+      }
+    },
+    {
+      "key": "act:complaint:C04:1:start-processing",
+      "entity": "complaint",
+      "targetKey": "complaint:C04",
+      "action": "start-processing",
+      "expectedVersion": 1,
+      "fields": {}
     }
   ],
+  "updateSteps": [
+    {
+      "key": "upd:customerProfile:U1:1",
+      "entity": "customerProfile",
+      "targetKey": "customerProfile:U1",
+      "expectedVersion": 1,
+      "fields": {
+        "consentVersion": "2026-11"
+      }
+    },
+    {
+      "key": "upd:store:A1:1",
+      "entity": "store",
+      "targetKey": "store:A1",
+      "expectedVersion": 1,
+      "fields": {
+        "address": "上海市静安区南京西路 1601 号 3 层 102 室"
+      }
+    },
+    {
+      "key": "upd:openingException:EX2:1",
+      "entity": "openingException",
+      "targetKey": "openingException:EX2",
+      "expectedVersion": 1,
+      "fields": {
+        "reason": "节假日延长营业时段（已复核）"
+      }
+    }
+  ],
+  "deleteSteps": [],
   "intakeCreates": [
     {
       "entity": "bookingIntake",
@@ -1990,12 +2356,19 @@
   "finalStates": {
     "merchant:A": "active",
     "merchant:B": "active",
+    "merchant:C": "rejected",
+    "merchant:D": "closed",
+    "store:A1": "active",
+    "store:A2": "active",
+    "store:B1": "active",
+    "store:B2": "closed",
     "room:A1-R1": "active",
     "room:A1-R2": "active",
     "room:A2-R1": "active",
     "room:B1-R1": "active",
     "room:B1-R2": "maintenance",
     "room:B1-R3": "suspended",
+    "room:B2-R1": "closed",
     "bookingOrder:O01": "pending_confirmation",
     "bookingOrder:O02": "confirmed",
     "bookingOrder:O03": "merchant_rejected",
@@ -2006,26 +2379,33 @@
     "bookingOrder:O08": "completed",
     "bookingOrder:O09": "no_show",
     "complaint:C01": "open",
-    "complaint:C02": "resolved"
+    "complaint:C02": "resolved",
+    "complaint:C03": "closed",
+    "complaint:C04": "processing"
   },
   "finalVersions": {
     "merchant:A": 2,
-    "merchant:B": 2,
-    "store:A1": 1,
-    "store:A2": 1,
+    "merchant:B": 4,
+    "merchant:C": 2,
+    "merchant:D": 3,
+    "store:A1": 2,
+    "store:A2": 3,
     "store:B1": 1,
+    "store:B2": 2,
     "room:A1-R1": 1,
-    "room:A1-R2": 1,
+    "room:A1-R2": 3,
     "room:A2-R1": 1,
-    "room:B1-R1": 1,
+    "room:B1-R1": 3,
     "room:B1-R2": 2,
     "room:B1-R3": 2,
+    "room:B2-R1": 2,
     "bookingRule:A1-R1": 1,
     "bookingRule:A1-R2": 1,
     "bookingRule:A2-R1": 1,
     "bookingRule:B1-R1": 1,
     "openingException:maintenance": 1,
-    "customerProfile:U1": 1,
+    "openingException:EX2": 2,
+    "customerProfile:U1": 2,
     "customerProfile:U2": 1,
     "staffAssignment:EA1": 1,
     "staffAssignment:MB": 1,
@@ -2040,17 +2420,50 @@
     "bookingOrder:O09": 3,
     "complaint:C01": 1,
     "complaint:C02": 3,
+    "complaint:C03": 4,
+    "complaint:C04": 2,
     "complaintEntry:C01-1": 1,
     "complaintEntry:C02-1": 1,
-    "complaintEntry:C02-2": 1
+    "complaintEntry:C02-2": 1,
+    "complaintEntry:C03-1": 1,
+    "complaintEntry:C04-1": 1
   },
+  "coveredActions": [
+    "bookingOrder.cancel-by-customer",
+    "bookingOrder.cancel-by-merchant",
+    "bookingOrder.check-in",
+    "bookingOrder.complete",
+    "bookingOrder.confirm",
+    "bookingOrder.expire",
+    "bookingOrder.mark-no-show",
+    "bookingOrder.reject",
+    "complaint.close",
+    "complaint.resolve",
+    "complaint.start-processing",
+    "merchant.approve",
+    "merchant.close",
+    "merchant.reject",
+    "merchant.resume",
+    "merchant.suspend",
+    "room.close",
+    "room.enter-maintenance",
+    "room.finish-maintenance",
+    "room.resume",
+    "room.suspend",
+    "store.close",
+    "store.resume",
+    "store.suspend"
+  ],
   "counts": {
-    "visibleBusinessRecords": 34,
-    "actionSteps": 18,
+    "visibleBusinessRecords": 43,
+    "actionSteps": 35,
+    "updateSteps": 3,
+    "deleteSteps": 0,
+    "coveredActions": 24,
     "sourceRecords": 9,
     "derivedRecords": 18,
-    "totalPersistedRecords": 61,
-    "directCreates": 34,
+    "totalPersistedRecords": 70,
+    "directCreates": 43,
     "intakeCreates": 9,
     "derivedCreates": 18
   },
@@ -2058,6 +2471,7 @@
     "resolve aliases to owner allocated exact IDs before writes",
     "create records in initial state without action-owned timestamps or subjects",
     "execute business state transitions strictly through Apps EntityAction with expectedVersion",
+    "execute scalar mutable updates with explicit expected version",
     "ingest bookingIntake via Gateway reliable source after target order reaches post-action status",
     "both independent effects and readback required; never bypass state machines"
   ]

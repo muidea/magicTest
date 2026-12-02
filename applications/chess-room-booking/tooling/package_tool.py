@@ -185,11 +185,39 @@ def validate_source(root=MODEL_ROOT):
 
     if pages.get('navigationMode') != 'tree' or len(pages.get('navigation', [])) != 5:
         raise ValueError('pages must declare navigationMode=tree with 5 groups')
+    if len(pages.get('pages', [])) != 24 or len(pages.get('dataSources', [])) != 51:
+        raise ValueError('pages must declare 24 pages and 51 dataSources')
+    if sum(len(e.get('fields', [])) for e in entities) != 214:
+        raise ValueError('entities must preserve 214 fields total')
     if not pages.get('actions'):
         raise ValueError('interactive workbench must declare page actions')
+    pages_by_key = {pg['key']: pg for pg in pages['pages']}
+    expected_detail_actions = {
+        ('order-detail', 'summary-bookingOrder'): {f'bookingOrder.{a}' for _, a in {x for x in EXPECTED_ACTIONS if x[0] == 'bookingOrder'}},
+        ('store-detail', 'summary-store'): {'store.suspend', 'store.resume', 'store.close'},
+        ('room-detail', 'summary-room'): {'room.enter-maintenance', 'room.finish-maintenance', 'room.suspend', 'room.resume', 'room.close'},
+        ('merchant-detail', 'summary-merchant'): {'merchant.approve', 'merchant.reject', 'merchant.suspend', 'merchant.resume', 'merchant.close'},
+        ('booking-rules', 'exception-detail'): {'openingException.create', 'openingException.update', 'openingException.delete'},
+    }
+    for (page_key, comp_key), req_actions in expected_detail_actions.items():
+        pg = pages_by_key.get(page_key)
+        comp = next((c for c in (pg or {}).get('components', []) if c.get('key') == comp_key), None)
+        if not comp or set(comp.get('properties', {}).get('actions', [])) != req_actions:
+            raise ValueError(f'page detail/selected action closure mismatch on {page_key}.{comp_key}')
     for pg in pages['pages']:
         if any(marker in pg.get('title', '') for marker in ('（验证）', '布局核对', '边界')):
             raise ValueError('internal verification wording remains in page title: ' + pg['key'])
+    required_writable_view_fields = {
+        '/chessRoomBooking/merchant': ('code', 'name', 'contactRef'),
+        '/chessRoomBooking/complaint': ('caseNo', 'category', 'summary'),
+        '/chessRoomBooking/openingException': ('localDate', 'effect', 'reason'),
+    }
+    for ek, fnames in required_writable_view_fields.items():
+        ev_fields = {f['name']: f for f in pages['entityViews'].get(ek, {}).get('fields', [])}
+        for fname in fnames:
+            meta = ev_fields.get(fname)
+            if not meta or meta.get('readonly') or meta.get('hiddenInCreate'):
+                raise ValueError(f'entityView writable form field cannot be readonly/hiddenInCreate: {ek}.{fname}')
     for ek, view in pages['entityViews'].items():
         name = ek.rsplit('/', 1)[-1]
         expected_caps = {

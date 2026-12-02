@@ -56,7 +56,7 @@ MQTT_SPEC: dict[str, Any] = {
         "orderEvent/query",
     ),
     "outboundEvents": ("bookingIntake/created",),
-    "negativeProbes": ("roomOccupancy/create",),
+    "negativeProbes": ("roomOccupancy/create", "orderEvent/create"),
     "protocols": ["5.0", "3.1.1"],
 }
 
@@ -108,6 +108,8 @@ def e2e_live(args: argparse.Namespace, run_subprocess) -> dict[str, Any]:
         common_flags.extend(["--anchor-utc", args.crb_anchor_utc])
     if args.crb_run_id:
         common_flags.extend(["--run-id", args.crb_run_id])
+    if args.crb_mode == "live-stream":
+        common_flags.append("--allow-existing")
     if args.ca_file:
         common_flags.extend(["--ca-file", str(args.ca_file)])
     if args.trust_leaf:
@@ -119,10 +121,29 @@ def e2e_live(args: argparse.Namespace, run_subprocess) -> dict[str, Any]:
             [sys.executable, "-I", str(crb_sim), "verify", "--wait-seconds", str(args.crb_wait_seconds), *common_flags],
             MAGIC_TEST_ROOT,
         )
-    passed = run_res["returncode"] == 0 and (verify_res is None or verify_res["returncode"] == 0)
+    run_summary = None
+    verify_summary = None
+    try:
+        if run_res["returncode"] == 0 and run_res.get("stdout", "").strip():
+            run_summary = json.loads(run_res["stdout"].strip().splitlines()[-1])
+    except json.JSONDecodeError:
+        run_summary = None
+    try:
+        if verify_res and verify_res["returncode"] == 0 and verify_res.get("stdout", "").strip():
+            verify_summary = json.loads(verify_res["stdout"].strip().splitlines()[-1])
+    except json.JSONDecodeError:
+        verify_summary = None
+    passed = (
+        run_res["returncode"] == 0
+        and verify_res is not None
+        and verify_res["returncode"] == 0
+        and isinstance(verify_summary, dict)
+    )
     return {
         "run": run_res,
         "verify": verify_res,
+        "runSummary": run_summary,
+        "verifySummary": verify_summary,
         "passed": passed,
     }
 

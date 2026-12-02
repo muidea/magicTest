@@ -104,13 +104,18 @@ class FixtureTests(unittest.TestCase):
     def test_replay_seed_and_live_stream_plans_validate_against_models(self):
         replay = fixture.simulation_plan('2026-11-01T00:00:00Z', 'unit-replay', mode='replay')
         self.assertTrue(replay['executable'])
-        self.assertEqual(len(replay['directCreates']), 34)
-        self.assertEqual(len(replay['actionSteps']), 18)
+        self.assertEqual(len(replay['directCreates']), 43)
+        self.assertEqual(len(replay['actionSteps']), 35)
+        self.assertEqual(len(replay['updateSteps']), 3)
+        self.assertEqual(len(replay['deleteSteps']), 0)
+        self.assertEqual(len(replay['coveredActions']), 24)
         self.assertEqual(len(replay['intakeCreates']), 9)
         self.assertEqual(len(replay['derivedExpectations']), 18)
         self.assertEqual(admission.validate_plan(replay, self.models), {
-            'directCreatesChecked': 34,
-            'actionStepsChecked': 18,
+            'directCreatesChecked': 43,
+            'actionStepsChecked': 35,
+            'updateStepsChecked': 3,
+            'deleteStepsChecked': 0,
             'intakeCreatesChecked': 9,
             'databaseExecuted': False,
             'liveAccepted': False,
@@ -119,6 +124,7 @@ class FixtureTests(unittest.TestCase):
         seed = fixture.simulation_plan('2026-11-01T00:00:00Z', 'unit-seed', mode='seed')
         self.assertEqual(len(seed['directCreates']), 20)
         self.assertEqual(len(seed['actionSteps']), 4)
+        self.assertEqual(len(seed['updateSteps']), 0)
         self.assertEqual(len(seed['intakeCreates']), 0)
         self.assertEqual(admission.validate_plan(seed, self.models)['directCreatesChecked'], 20)
 
@@ -157,19 +163,37 @@ class FixtureTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'illegal transition'):
             admission.validate_plan(bad_tx, self.models)
 
+        bad_act_input = copy.deepcopy(plan)
+        next(s for s in bad_act_input['actionSteps'] if s['action'] == 'resume' and s['entity'] == 'merchant')['fields'] = {}
+        with self.assertRaisesRegex(ValueError, 'inputFields'):
+            admission.validate_plan(bad_act_input, self.models)
+
+        bad_upd_immut = copy.deepcopy(plan)
+        bad_upd_immut['updateSteps'][0]['fields'] = {'subject': 'tampered'}
+        with self.assertRaisesRegex(ValueError, 'forbidden update'):
+            admission.validate_plan(bad_upd_immut, self.models)
+
+        bad_exc = copy.deepcopy(plan)
+        next(r for r in bad_exc['directCreates'] if r['key'] == 'openingException:EX2')['values']['localWindows'] = None
+        with self.assertRaisesRegex(ValueError, 'replace-requires-windows'):
+            admission.validate_plan(bad_exc, self.models)
+
         bad_intake = copy.deepcopy(plan)
         intake = bad_intake['intakeCreates'][0]
         intake['values']['holdUntil'] = None
         with self.assertRaises(ValueError):
             admission.validate_plan(bad_intake, self.models)
 
-        for fault in ('missing', 'wrong-path', 'wrong-condition'):
+        for fault in ('missing', 'wrong-path', 'wrong-condition', 'opening-exception-check'):
             changed = copy.deepcopy(self.models)
             model = next(e for e in changed if e['name'] == 'bookingIntake')
             if fault == 'missing':
                 model['writeRules']['checks'].pop()
             elif fault == 'wrong-path':
                 model['writeRules']['assertions'][0]['right'] = ['orderId']
+            elif fault == 'opening-exception-check':
+                exc_model = next(e for e in changed if e['name'] == 'openingException')
+                exc_model['writeRules']['checks'].pop()
             else:
                 model['writeRules']['checks'][1]['when'] = {'field': 'status', 'in': ['completed']}
             with self.subTest(fault=fault), self.assertRaises(ValueError):
@@ -181,7 +205,7 @@ class PackageSafetyTests(unittest.TestCase):
         self.assertEqual(package.validate_source()['applicationKey'], 'chess-room-booking')
 
     def test_gates_assets_actions_and_protections_cannot_be_silently_removed(self):
-        for mutation in ('gate', 'appendOnlyIntake', 'bookingOrderUpdateCap', 'staffRequired', 'extraBlockFile', 'missingAsset', 'nonTreeNav', 'badActionKey', 'maskedAgg'):
+        for mutation in ('gate', 'appendOnlyIntake', 'bookingOrderUpdateCap', 'staffRequired', 'extraBlockFile', 'missingAsset', 'nonTreeNav', 'badActionKey', 'maskedAgg', 'missingStoreDetailAction'):
             with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
                 shutil.copytree(package.MODEL_ROOT / 'definition', root / 'definition')
@@ -220,6 +244,11 @@ class PackageSafetyTests(unittest.TestCase):
                         'mode': 'aggregate', 'fields': ['availability'],
                         'metrics': [{'key': 'cnt', 'operation': 'count'}],
                     })
+                    pages_path.write_text(json.dumps(pages))
+                elif mutation == 'missingStoreDetailAction':
+                    pages = package.read_json(pages_path)
+                    sd = next(pg for pg in pages['pages'] if pg['key'] == 'store-detail')
+                    sd['components'][0]['properties']['actions'] = ['store.suspend']
                     pages_path.write_text(json.dumps(pages))
                 else:
                     value = package.read_json(order_path)

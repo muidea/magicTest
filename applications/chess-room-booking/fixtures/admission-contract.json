@@ -103,12 +103,18 @@
         "room-store",
         "room-merchant"
       ],
-      "checks": [],
+      "calendarDates": [
+        "localDate"
+      ],
+      "checks": [
+        "replace-requires-windows",
+        "close-forbids-windows"
+      ],
       "actions": []
     },
     "orderEvent": {
       "assertions": [
-        "order-id"
+        "order-status"
       ],
       "checks": [],
       "actions": []

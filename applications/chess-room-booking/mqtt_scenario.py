@@ -117,6 +117,7 @@ def run_mqtt_scenario(
     derived_occupancies = 0
     derived_events = 0
     reconnects = 0
+    protocol_311_verified = False
 
     with _open_client(
         mqtt_url=mqtt_url,
@@ -150,7 +151,7 @@ def run_mqtt_scenario(
         ).get("values") or []
         require_cond(len(orders) > 0, "no bookingOrder rows found in chess-room-booking; seed master data first")
 
-        safe_run = re.sub(r"[^A-Za-z0-9_-]", "", run_id) or "SIM"
+        safe_run = (re.sub(r"[^A-Za-z0-9_-]", "", run_id) or "SIM").upper()
         stream_start = time.monotonic()
         stream_deadline = (stream_start + duration_seconds) if (mode == "live-stream" and duration_seconds is not None and duration_seconds > 0) else None
         prev_dt: datetime | None = None
@@ -158,6 +159,7 @@ def run_mqtt_scenario(
         last_order_id = 0
         created_order_ids: set[int] = set()
         created_intake_keys: set[str] = set()
+        expected_by_order: dict[int, dict[str, str]] = {}
         base_start = datetime.now(timezone.utc) + timedelta(hours=24)
         idx = 0
         while True:
@@ -217,8 +219,18 @@ def run_mqtt_scenario(
                 "status": "pending_confirmation",
             }
             intake_key = f"FIXTURE-INTAKE-MQTT{safe_run}-C{idx+1}"
+            require_cond(
+                re.fullmatch(r"[A-Z0-9][A-Z0-9_-]{3,127}", intake_key) is not None,
+                f"invalid uppercase intakeKey format: {intake_key}",
+            )
             last_intake_key = intake_key
             created_intake_keys.add(intake_key)
+            expected_by_order[created_order_id] = {
+                "intake_key": intake_key,
+                "occ_state": "active",
+                "status": "pending_confirmation",
+                "event_type": "channel_sync",
+            }
             payload = _build_booking_intake_from_order(order_row, intake_key, sequence=idx + 1)
             if mode == "live-stream":
                 res, rec = _call_and_record_resilient(
@@ -259,10 +271,45 @@ def run_mqtt_scenario(
             _call_and_record(
                 kiosk, ledger, app="chess-room-booking", role="neg-closed-occupancy-create",
                 topic=f"{base}/roomOccupancy/create",
-                payload={"occupancyKey": f"OCC-FORGE-{run_id}"},
+                payload={"intakeKey": f"OCC-FORGE-{safe_run}"},
                 expected_statuses=("rejected",), timeout=timeout,
             )
             negative_probes_passed += 1
+            _call_and_record(
+                kiosk, ledger, app="chess-room-booking", role="neg-closed-event-create",
+                topic=f"{base}/orderEvent/create",
+                payload={"intakeKey": f"EVT-FORGE-{safe_run}"},
+                expected_statuses=("rejected",), timeout=timeout,
+            )
+            negative_probes_passed += 1
+
+            cid_311 = f"crb-kiosk311-{run_id}"
+            with _open_client(
+                mqtt_url=mqtt_url,
+                namespace=namespace,
+                client_id=cid_311,
+                api_key=api_key,
+                auth_username=auth_user,
+                protocol="3.1.1",
+                ca_file=ca_file,
+                trust_leaf=trust_leaf,
+                target_address=target_address,
+                timeout=timeout,
+                subscriptions=[f"replies/{cid_311}"],
+            ) as client311:
+                q311 = _call_and_record(
+                    client311, ledger, app="chess-room-booking", role="mqtt311-bookingOrder-query",
+                    topic=f"{base}/bookingOrder/query", payload={"pageSize": 1},
+                    expected_statuses=("succeeded",), timeout=timeout,
+                )
+                require_cond(len(q311.get("values") or []) >= 1, "MQTT 3.1.1 bookingOrder/query returned no values")
+                _call_and_record(
+                    client311, ledger, app="chess-room-booking", role="mqtt311-neg-occupancy-create",
+                    topic=f"{base}/roomOccupancy/create",
+                    payload={"intakeKey": f"OCC-311-{safe_run}"},
+                    expected_statuses=("rejected",), timeout=timeout,
+                )
+            protocol_311_verified = True
 
         # Independent readback of dual derived targets via MQTT query
         target_order_ids = created_order_ids if mode == "live-stream" else {last_order_id}
@@ -277,7 +324,7 @@ def run_mqtt_scenario(
                     e for e in rows
                     if e.get("orderId") is not None
                     and extract_id(e.get("orderId")) in target_order_ids
-                    and (e.get("operationId") in target_intake_keys or e.get("intakeKey") in target_intake_keys)
+                    and (e.get("operationId") in target_intake_keys or str(e.get("intakeKey") or "").startswith("CRB-I-"))
                 ],
                 timeout=timeout,
                 resilient=(mode == "live-stream"),
@@ -290,7 +337,7 @@ def run_mqtt_scenario(
                     o for o in rows
                     if o.get("orderId") is not None
                     and extract_id(o.get("orderId")) in target_order_ids
-                    and str(o.get("intakeKey") or "").startswith(("CRB-I-", "OCC-", "FIXTURE-INTAKE-"))
+                    and str(o.get("intakeKey") or "").startswith("CRB-I-")
                 ],
                 timeout=timeout,
                 resilient=(mode == "live-stream"),
@@ -298,7 +345,21 @@ def run_mqtt_scenario(
             reconnects += rec1 + rec2
             derived_occupancies = len(occ_matched)
             derived_events = len(evt_matched)
-            if derived_occupancies >= 1 and derived_events >= 1:
+            ready = (
+                (derived_occupancies == 1 and derived_events == 1)
+                if mode == "replay"
+                else (derived_occupancies >= 1 and derived_events >= 1)
+            )
+            if ready:
+                for occ in occ_matched:
+                    exp = expected_by_order[extract_id(occ.get("orderId"))]
+                    require_cond(occ.get("state") == exp["occ_state"], f"derived roomOccupancy state mismatch: {occ}")
+                for evt in evt_matched:
+                    exp = expected_by_order[extract_id(evt.get("orderId"))]
+                    require_cond(
+                        evt.get("toStatus") == exp["status"] and evt.get("eventType") == exp["event_type"],
+                        f"derived orderEvent field mismatch: {evt}",
+                    )
                 break
             if time.monotonic() >= deadline:
                 raise ScenarioAssertionError(
@@ -313,6 +374,7 @@ def run_mqtt_scenario(
         "bookingIntakesCreated": intakes_created,
         "outboundEventsObserved": events_observed,
         "negativeProbesPassed": negative_probes_passed,
+        "protocol311Verified": protocol_311_verified,
         "derivedOccupanciesMatched": derived_occupancies,
         "derivedOrderEventsMatched": derived_events,
         "reconnects": reconnects,

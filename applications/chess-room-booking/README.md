@@ -41,7 +41,7 @@ python3 -B run_tests.py --target app-chess-room-booking-unit
 
 ```sh
 cd ~/codespace/magicTest
-# HTTP Gateway + Apps 模拟器（直通 arguments 至 tooling/simulation_tool.py）
+# HTTP Gateway + Apps 模拟器（覆盖 24 动作、受控更新、脱敏/审计校验与 7 项负向探针）
 python3 -B applications/chess-room-booking/app_cli.py simulate --mode replay plan
 
 # MQTT 3.1.1 / 5.0 业务数据接入（topic prefix: chess-room-booking/chessRoomBooking/）
