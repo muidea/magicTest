@@ -1194,6 +1194,90 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
         self.assertIsNotNone(fallback_any)
         self.assertEqual(fallback_any["clientId"], "client-dis-only")
 
+    def test_ensure_app_operator_token_binds_all_required_templates(self):
+        dep_dm = "dep-dm-1"
+        calls: list[tuple[str, str, dict | None]] = []
+
+        class FakeSess:
+            base_url = "https://panel.example.com"
+            timeout = 10
+
+            def proxy_json(self, method, path, payload=None):
+                calls.append((method, path, payload))
+                if method == "GET" and "/role-templates/" in path:
+                    return {
+                        "values": [
+                            {
+                                "key": "app-dm-operator",
+                                "subjectType": "account",
+                                "status": 2,
+                                "roleRefs": [{"module": f"/applications/{dep_dm}", "key": "device.activate"}],
+                                "applicationAccess": [{"applicationUuid": dep_dm, "accessLevel": "read"}],
+                            },
+                            {
+                                "key": "app-dm-master-data",
+                                "subjectType": "account",
+                                "status": 2,
+                                "roleRefs": [{"module": f"/applications/{dep_dm}", "key": "device.retire"}],
+                                "applicationAccess": [{"applicationUuid": dep_dm, "accessLevel": "manager"}],
+                            },
+                        ],
+                        "pagination": {"total": 2},
+                    }
+                if method == "GET" and path.endswith("/accounts/"):
+                    return {"values": [], "pagination": {"total": 0}}
+                if method == "POST" and path.endswith("/accounts/"):
+                    return {"value": {"id": 321, "account": "dm-sim-operator"}}
+                if method == "GET" and path.endswith("/oauth/clients/"):
+                    return {"values": [], "pagination": {"total": 0}}
+                if method == "POST" and path.endswith("/oauth/clients/"):
+                    return {"value": {"clientId": "pkce-dm-1"}}
+                return {"value": {}}
+
+        with tempfile.TemporaryDirectory(prefix="bsa-dm-op-") as tmp:
+            secrets_dir = bsa.ensure_private_dir(Path(tmp) / "secrets")
+            orig_acquire = bsa.acquire_pkce_access_token
+            bsa.acquire_pkce_access_token = lambda *args, **kwargs: "tok-dm-1"  # type: ignore[assignment]
+            try:
+                res = bsa.ensure_app_operator_token(
+                    FakeSess(),  # type: ignore[arg-type]
+                    secrets_dir,
+                    app_key="device-management",
+                    namespace="panel",
+                    deployment_id=dep_dm,
+                    operator_account="dm-sim-operator",
+                    operator_password="SimOp!password",
+                    ssl_context=ssl.create_default_context(),
+                    preferred_template_keys=("operator",),
+                    required_template_keys=("operator", "master-data"),
+                    pkce_client_name="dm-sim-pkce-client",
+                    token_filename="dm-operator.token",
+                )
+            finally:
+                bsa.acquire_pkce_access_token = orig_acquire  # type: ignore[assignment]
+
+            self.assertEqual(res["templateKey"], "app-dm-operator")
+            self.assertEqual(res["templateKeys"], ["app-dm-operator", "app-dm-master-data"])
+            acc_posts = [p for m, path, p in calls if m == "POST" and path.endswith("/accounts/")]
+            self.assertEqual(len(acc_posts), 1)
+            self.assertEqual(acc_posts[0]["roleTemplateKeys"], ["app-dm-operator", "app-dm-master-data"])
+            acc_puts = [p for m, path, p in calls if m == "PUT" and path.endswith("/accounts/321/role-templates")]
+            self.assertEqual(len(acc_puts), 1)
+            self.assertEqual(acc_puts[0]["roleTemplateKeys"], ["app-dm-operator", "app-dm-master-data"])
+            self.assertEqual(
+                acc_puts[0]["applicationScopes"],
+                [
+                    {
+                        "templateKey": "app-dm-operator",
+                        "applicationAccess": [{"applicationUuid": dep_dm, "accessLevel": "manager"}],
+                    },
+                    {
+                        "templateKey": "app-dm-master-data",
+                        "applicationAccess": [{"applicationUuid": dep_dm, "accessLevel": "manager"}],
+                    },
+                ],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

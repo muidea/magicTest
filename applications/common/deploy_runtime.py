@@ -1392,34 +1392,52 @@ def ensure_app_operator_token(
     preferred_template_keys: tuple[str, ...],
     pkce_client_name: str,
     token_filename: str,
+    required_template_keys: tuple[str, ...] = (),
     on_password_changed: Callable[[str], None] | None = None,
     password_source: str = "provided",
     on_password_created: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     app_uuid = APP_SPECS[app_key]["uuid"]
     templates = _list_all_pages(session, f"/api/v1/web/proxy/cas/namespaces/{namespace}/role-templates/")
-    chosen_template = _select_preferred_template(
-        templates,
-        subject_type="account",
-        deployment_id=deployment_id,
-        preferred_keys=preferred_template_keys,
-    )
-    if chosen_template is None:
-        chosen_template = next(
-            (
-                t for t in templates
-                if t.get("subjectType") == "account"
-                and int(t.get("status") or 0) == 2
-                and (
-                    app_uuid in str(t.get("key") or "")
-                    or any(a.get("applicationUuid") == app_uuid for a in (t.get("applicationAccess") or []))
+    chosen_templates: list[dict[str, Any]] = []
+    if required_template_keys:
+        for req_key in required_template_keys:
+            matched = _select_preferred_template(
+                templates,
+                subject_type="account",
+                deployment_id=deployment_id,
+                preferred_keys=(req_key,),
+            )
+            if matched is None:
+                raise BootstrapError(
+                    f"required {app_key} account role template {req_key!r} not found in namespace {namespace}"
                 )
-            ),
-            None,
+            if all(t.get("key") != matched.get("key") for t in chosen_templates):
+                chosen_templates.append(matched)
+    else:
+        chosen_template = _select_preferred_template(
+            templates,
+            subject_type="account",
+            deployment_id=deployment_id,
+            preferred_keys=preferred_template_keys,
         )
-    if chosen_template is None:
-        raise BootstrapError(f"no {app_key} account role template found in namespace {namespace}")
-    tpl_key = str(chosen_template["key"])
+        if chosen_template is None:
+            chosen_template = next(
+                (
+                    t for t in templates
+                    if t.get("subjectType") == "account"
+                    and int(t.get("status") or 0) == 2
+                    and (
+                        app_uuid in str(t.get("key") or "")
+                        or any(a.get("applicationUuid") == app_uuid for a in (t.get("applicationAccess") or []))
+                    )
+                ),
+                None,
+            )
+        if chosen_template is None:
+            raise BootstrapError(f"no {app_key} account role template found in namespace {namespace}")
+        chosen_templates.append(chosen_template)
+    tpl_keys = [str(t["key"]) for t in chosen_templates]
 
     accounts = _list_all_pages(session, f"/api/v1/web/proxy/cas/namespaces/{namespace}/accounts/")
     acc = next((a for a in accounts if a.get("account") == operator_account), None)
@@ -1441,22 +1459,25 @@ def ensure_app_operator_token(
                 "email": f"{operator_account}@{namespace}.local",
                 "description": f"Least-privilege operator for {app_key} simulation",
                 "status": 2,
-                "roleTemplateKeys": [tpl_key],
+                "roleTemplateKeys": tpl_keys,
             },
         )
         acc = created.get("value") or {}
     acc_id = int(acc["id"])
 
-    app_scopes = (
-        [{"templateKey": tpl_key, "applicationAccess": [{"applicationUuid": deployment_id, "accessLevel": "manager"}]}]
-        if chosen_template.get("applicationAccess")
-        else []
-    )
+    app_scopes = [
+        {
+            "templateKey": str(t["key"]),
+            "applicationAccess": [{"applicationUuid": deployment_id, "accessLevel": "manager"}],
+        }
+        for t in chosen_templates
+        if t.get("applicationAccess")
+    ]
     session.proxy_json(
         "PUT",
         f"/api/v1/web/proxy/cas/namespaces/{namespace}/accounts/{acc_id}/role-templates",
         payload={
-            "roleTemplateKeys": [tpl_key],
+            "roleTemplateKeys": tpl_keys,
             "applicationScopes": app_scopes,
         },
     )
@@ -1530,7 +1551,8 @@ def ensure_app_operator_token(
     return {
         "operatorAccount": operator_account,
         "accountId": acc_id,
-        "templateKey": tpl_key,
+        "templateKey": tpl_keys[0],
+        "templateKeys": tpl_keys,
         "clientId": client_id,
         "tokenBytes": len(token.encode("utf-8")),
         "actionTokenFile": str(token_path),
@@ -1819,6 +1841,7 @@ def main(argv: list[str] | None = None) -> int:
                 operator_password=op_pw,
                 ssl_context=ssl_ctx,
                 preferred_template_keys=tuple(tok_cfg["preferredTemplates"]),
+                required_template_keys=tuple(tok_cfg.get("requiredTemplates") or ()),
                 pkce_client_name=str(tok_cfg["pkceClientName"]),
                 token_filename=str(tok_cfg["tokenFilename"]),
                 on_password_changed=lambda new_pw, p=op_pw_path: write_secret_file(p, new_pw),

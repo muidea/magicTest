@@ -30,6 +30,7 @@ APP_SPEC: dict[str, Any] = {
         "summaryKey": "dmOperator",
         "account": "dm-sim-operator",
         "preferredTemplates": ("operator",),
+        "requiredTemplates": ("operator", "master-data"),
         "pkceClientName": "dm-sim-pkce-client",
         "tokenFilename": "dm-operator.token",
     },
