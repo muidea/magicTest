@@ -151,6 +151,49 @@ def iso_utc(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _extract_id(value: Any) -> int | None:
+    if isinstance(value, dict) and value.get("id") is not None:
+        return int(value["id"])
+    if isinstance(value, (int, str)) and str(value).strip():
+        return int(value)
+    return None
+
+
+def _action_step(
+    target_key: str,
+    entity: str,
+    action: str,
+    payload: dict[str, Any],
+    *,
+    expected_status: str,
+    time_field: str,
+    subject_field: str,
+) -> dict[str, Any]:
+    return {
+        "targetKey": target_key,
+        "entity": entity,
+        "action": action,
+        "payload": payload,
+        "expectedStatus": expected_status,
+        "timeField": time_field,
+        "subjectField": subject_field,
+    }
+
+
+def _update_step(
+    key: str,
+    target_key: str,
+    entity: str,
+    fields: dict[str, Any],
+) -> dict[str, Any]:
+    return {
+        "key": key,
+        "targetKey": target_key,
+        "entity": entity,
+        "fields": fields,
+    }
+
+
 def simulation_plan(anchor_utc: str | None = None, run_id: str | None = None, mode: str = "seed") -> dict[str, Any]:
     require(mode in ("seed", "replay", "live-stream"), f"unsupported mode: {mode}")
     anchor = parse_utc(anchor_utc)
@@ -187,17 +230,109 @@ def simulation_plan(anchor_utc: str | None = None, run_id: str | None = None, mo
         {"key": "replenishmentLine:high", "entity": "replenishmentLine", "values": {"itemCode": f"VMI-RL-{rid}-01", "orderId": {"$ref": "replenishmentOrder:o1"}, "storeId": {"$ref": "store:s1"}, "inventoryId": {"$ref": "storeInventory:inv1"}, "quantity": 20, "unitPrice": 79.0, "subtotal": 1580.0, "occurredAt": t1}},
     ]
     post_action_creates: list[dict[str, Any]] = []
-    for step in creates:
-        step["serviceKey"] = service_key_for_entity(step["entity"])
+    update_steps: list[dict[str, Any]] = []
+    delete_steps: list[dict[str, Any]] = []
+    alert_triage_steps: list[dict[str, Any]] = []
 
     actions = [
-        {"targetKey": "storeInventory:inv1", "entity": "storeInventory", "action": "mark-low-stock", "payload": {}},
-        {"targetKey": "replenishmentOrder:o1", "entity": "replenishmentOrder", "action": "approve", "payload": {}},
-        {"targetKey": "replenishmentOrder:o1", "entity": "replenishmentOrder", "action": "start-fulfill", "payload": {}},
-        {"targetKey": "replenishmentOrder:o1", "entity": "replenishmentOrder", "action": "complete", "payload": {}},
-        {"targetKey": "replenishmentOrder:o2", "entity": "replenishmentOrder", "action": "approve", "payload": {}},
-        {"targetKey": "replenishmentOrder:o3", "entity": "replenishmentOrder", "action": "cancel", "payload": {"cancelReason": "门店临时调整档期并取消补货"}},
+        _action_step("storeInventory:inv1", "storeInventory", "mark-low-stock", {}, expected_status="low_stock", time_field="lowStockAt", subject_field="lowStockBy"),
+        _action_step("replenishmentOrder:o1", "replenishmentOrder", "approve", {}, expected_status="approved", time_field="approvedAt", subject_field="approvedBy"),
+        _action_step("replenishmentOrder:o1", "replenishmentOrder", "start-fulfill", {}, expected_status="fulfilling", time_field="fulfilledAt", subject_field="fulfilledBy"),
+        _action_step("replenishmentOrder:o1", "replenishmentOrder", "complete", {}, expected_status="completed", time_field="completedAt", subject_field="completedBy"),
+        _action_step("replenishmentOrder:o2", "replenishmentOrder", "approve", {}, expected_status="approved", time_field="approvedAt", subject_field="approvedBy"),
+        _action_step("replenishmentOrder:o3", "replenishmentOrder", "cancel", {"cancelReason": "门店临时调整档期并取消补货"}, expected_status="canceled", time_field="canceledAt", subject_field="canceledBy"),
     ]
+    expected_alerts = 2
+
+    if mode in ("replay", "live-stream"):
+        creates.extend([
+            {"key": "supplier:branch2", "entity": "supplier", "values": {"code": f"VMI-SUP-{rid}-BR", "name": "华南区域末端网点", "level": "branch", "parentId": {"$ref": "supplier:branch"}, "contactName": "林晓", "contactPhone": "0755-80003003", "status": "active"}},
+            {"key": "warehouse:wh2", "entity": "warehouse", "values": {"code": f"VMI-WH-{rid}-B", "name": "华南分拨中心仓", "region": "华南", "address": "深圳市前海保税港区8号", "managerName": "赵刚"}},
+            {"key": "warehouse:lifecycle", "entity": "warehouse", "values": {"code": f"VMI-WH-{rid}-LC", "name": "临时中转备仓", "region": "华东", "address": "苏州市工业园区物流港9号", "managerName": "孙强"}},
+            {"key": "shelf:b1", "entity": "shelf", "values": {"code": f"VMI-SH-{rid}-B1", "name": "华南常温主货架B1", "warehouseId": {"$ref": "warehouse:wh2"}, "zoneType": "ambient", "capacity": 400, "usedCapacity": 180}},
+            {"key": "shelf:lifecycle", "entity": "shelf", "values": {"code": f"VMI-SH-{rid}-LC", "name": "保税备品货架LC", "warehouseId": {"$ref": "warehouse:wh2"}, "zoneType": "bonded", "capacity": 200, "usedCapacity": 50}},
+            {"key": "product:lifecycle", "entity": "product", "values": {"code": f"VMI-PR-{rid}-LC", "name": "季节限定桂花乌龙", "supplierId": {"$ref": "supplier:branch"}, "category": "限定茶饮", "shelfLifeHours": 720}},
+            {"key": "productSpec:sku3", "entity": "productSpec", "values": {"sku": f"VMI-SKU-{rid}-LC", "productId": {"$ref": "product:tea"}, "specName": "试饮小包装", "unitPrice": 48.0, "unitWeightKg": 5.0, "minOrderQty": 2}},
+            {"key": "store:s3", "entity": "store", "values": {"code": f"VMI-ST-{rid}-03", "name": "南山试点门店", "city": "深圳", "warehouseId": {"$ref": "warehouse:wh2"}, "shelfIds": [{"$ref": "shelf:b1"}]}},
+            {"key": "storeInventory:inv3", "entity": "storeInventory", "values": {"skuCode": f"VMI-INV-{rid}-03", "name": "体验店断货补采商品", "storeId": {"$ref": "store:s2"}, "warehouseId": {"$ref": "warehouse:main"}, "productSpecId": {"$ref": "productSpec:sku2"}, "shelfIds": [{"$ref": "shelf:a2"}], "unitPrice": 66.0, "stockCount": 0, "safetyStock": 20}},
+            {"key": "storeInventory:inv4", "entity": "storeInventory", "values": {"skuCode": f"VMI-INV-{rid}-04", "name": "体验店下架调整商品", "storeId": {"$ref": "store:s2"}, "warehouseId": {"$ref": "warehouse:main"}, "productSpecId": {"$ref": "productSpec:sku1"}, "shelfIds": [{"$ref": "shelf:a2"}], "unitPrice": 79.0, "stockCount": 30, "safetyStock": 10}},
+            {"key": "consignmentNote:cn2", "entity": "consignmentNote", "values": {"direction": "out", "supplierId": {"$ref": "supplier:branch"}, "warehouseId": {"$ref": "warehouse:main"}, "storeId": {"$ref": "store:s2"}, "plannedQuantity": 60, "status": "draft", "remarks": "西湖体验店协同退调"}},
+            {"key": "replenishmentOrder:o4", "entity": "replenishmentOrder", "values": {"orderNo": f"VMI-RO-{rid}-04", "storeId": {"$ref": "store:s2"}, "warehouseId": {"$ref": "warehouse:main"}, "totalCost": 660.0, "totalItems": 10}},
+            {"key": "replenishmentOrder:o5", "entity": "replenishmentOrder", "values": {"orderNo": f"VMI-RO-{rid}-05", "storeId": {"$ref": "store:s2"}, "warehouseId": {"$ref": "warehouse:main"}, "totalCost": 6600.0, "totalItems": 100}},
+            {"key": "stockMovement:critical", "entity": "stockMovement", "values": {"lineNo": f"VMI-MV-{rid}-03", "direction": "in", "consignmentNoteId": {"$ref": "consignmentNote:cn2"}, "storeId": {"$ref": "store:s2"}, "inventoryId": {"$ref": "storeInventory:inv2"}, "productSpecId": {"$ref": "productSpec:sku2"}, "quantity": 520, "unitPrice": 66.0, "occurredAt": t1}},
+            {"key": "replenishmentLine:low", "entity": "replenishmentLine", "values": {"itemCode": f"VMI-RL-{rid}-02", "orderId": {"$ref": "replenishmentOrder:o4"}, "storeId": {"$ref": "store:s2"}, "inventoryId": {"$ref": "storeInventory:inv2"}, "quantity": 5, "unitPrice": 66.0, "subtotal": 330.0, "occurredAt": t0}},
+            {"key": "replenishmentLine:critical", "entity": "replenishmentLine", "values": {"itemCode": f"VMI-RL-{rid}-03", "orderId": {"$ref": "replenishmentOrder:o5"}, "storeId": {"$ref": "store:s2"}, "inventoryId": {"$ref": "storeInventory:inv2"}, "quantity": 100, "unitPrice": 66.0, "subtotal": 6600.0, "occurredAt": t1}},
+        ])
+        actions.extend([
+            _action_step("warehouse:lifecycle", "warehouse", "suspend", {"actionReason": "中转仓年度消防例行检修"}, expected_status="suspended", time_field="suspendedAt", subject_field="suspendedBy"),
+            _action_step("warehouse:lifecycle", "warehouse", "resume", {"actionReason": "消防复检合格恢复收发货"}, expected_status="active", time_field="resumedAt", subject_field="resumedBy"),
+            _action_step("warehouse:lifecycle", "warehouse", "close", {"actionReason": "临时租约到期正式关仓"}, expected_status="closed", time_field="closedAt", subject_field="closedBy"),
+            _action_step("shelf:lifecycle", "shelf", "enter-maintenance", {"actionReason": "货架承重梁激光校准"}, expected_status="maintenance", time_field="maintenanceEnteredAt", subject_field="maintenanceEnteredBy"),
+            _action_step("shelf:lifecycle", "shelf", "finish-maintenance", {"actionReason": "激光校准完成恢复可用"}, expected_status="active", time_field="maintenanceFinishedAt", subject_field="maintenanceFinishedBy"),
+            _action_step("shelf:lifecycle", "shelf", "close", {"actionReason": "试运行货架停用拆除"}, expected_status="closed", time_field="closedAt", subject_field="closedBy"),
+            _action_step("product:lifecycle", "product", "deactivate", {"actionReason": "季度盘点暂停供应"}, expected_status="inactive", time_field="deactivatedAt", subject_field="deactivatedBy"),
+            _action_step("product:lifecycle", "product", "activate", {"actionReason": "盘点无误恢复目录供应"}, expected_status="active", time_field="activatedAt", subject_field="activatedBy"),
+            _action_step("product:lifecycle", "product", "discontinue", {"actionReason": "季节限定款清仓停产"}, expected_status="discontinued", time_field="discontinuedAt", subject_field="discontinuedBy"),
+            _action_step("productSpec:sku3", "productSpec", "deactivate", {"actionReason": "小包装规格换版暂停订购"}, expected_status="inactive", time_field="deactivatedAt", subject_field="deactivatedBy"),
+            _action_step("productSpec:sku3", "productSpec", "activate", {}, expected_status="active", time_field="activatedAt", subject_field="activatedBy"),
+            _action_step("store:s3", "store", "suspend", {"actionReason": "试点门店装修升级"}, expected_status="suspended", time_field="suspendedAt", subject_field="suspendedBy"),
+            _action_step("store:s3", "store", "resume", {}, expected_status="active", time_field="resumedAt", subject_field="resumedBy"),
+            _action_step("store:s3", "store", "close", {"actionReason": "试点期结束门店迁址"}, expected_status="closed", time_field="closedAt", subject_field="closedBy"),
+            _action_step("storeInventory:inv3", "storeInventory", "mark-out-of-stock", {}, expected_status="out_of_stock", time_field="outOfStockAt", subject_field="outOfStockBy"),
+            _action_step("storeInventory:inv3", "storeInventory", "restock", {}, expected_status="on_shelf", time_field="restockedAt", subject_field="restockedBy"),
+            _action_step("storeInventory:inv3", "storeInventory", "mark-out-of-stock", {}, expected_status="out_of_stock", time_field="outOfStockAt", subject_field="outOfStockBy"),
+            _action_step("storeInventory:inv4", "storeInventory", "take-off-shelf", {}, expected_status="off_shelf", time_field="offShelfAt", subject_field="offShelfBy"),
+            _action_step("storeInventory:inv4", "storeInventory", "put-on-shelf", {}, expected_status="on_shelf", time_field="onShelfAt", subject_field="onShelfBy"),
+            _action_step("storeInventory:inv4", "storeInventory", "take-off-shelf", {}, expected_status="off_shelf", time_field="offShelfAt", subject_field="offShelfBy"),
+            _action_step("replenishmentOrder:o5", "replenishmentOrder", "approve", {}, expected_status="approved", time_field="approvedAt", subject_field="approvedBy"),
+            _action_step("replenishmentOrder:o5", "replenishmentOrder", "start-fulfill", {}, expected_status="fulfilling", time_field="fulfilledAt", subject_field="fulfilledBy"),
+        ])
+        update_steps.extend([
+            _update_step("upd:supplier:branch2:1", "supplier:branch2", "supplier", {"status": "suspended", "contactPhone": "0755-80003999"}),
+            _update_step("upd:supplier:branch2:2", "supplier:branch2", "supplier", {"status": "active", "contactPhone": "0755-80003888"}),
+            _update_step("upd:supplier:branch2:3", "supplier:branch2", "supplier", {"status": "archived"}),
+            _update_step("upd:consignmentNote:cn1:1", "consignmentNote:cn1", "consignmentNote", {"status": "submitted", "remarks": "已提交仓库复核备货"}),
+            _update_step("upd:consignmentNote:cn1:2", "consignmentNote:cn1", "consignmentNote", {"status": "completed", "plannedQuantity": 160, "remarks": "调拨完成并自动销项待办"}),
+            _update_step("upd:consignmentNote:cn2:1", "consignmentNote:cn2", "consignmentNote", {"status": "submitted", "remarks": "退调通知已发出等待仓店协同"}),
+            _update_step("upd:shelf:b1:1", "shelf:b1", "shelf", {"usedCapacity": 210}),
+            _update_step("upd:storeInventory:inv2:1", "storeInventory:inv2", "storeInventory", {"stockCount": 135}),
+        ])
+        alert_triage_steps.extend([
+            {
+                "key": "triage:alert1:ack",
+                "slot": 0,
+                "entity": "inventoryAlert",
+                "action": "acknowledge",
+                "payload": {"ackNote": "值班仓管已确认异动数量并核对调拨单"},
+                "expectedStatus": "acknowledged",
+                "timeField": "acknowledgedAt",
+                "subjectField": "acknowledgedBy",
+            },
+            {
+                "key": "triage:alert2:ack",
+                "slot": 1,
+                "entity": "inventoryAlert",
+                "action": "acknowledge",
+                "payload": {"ackNote": "已签收复盘大额补货异常明细"},
+                "expectedStatus": "acknowledged",
+                "timeField": "acknowledgedAt",
+                "subjectField": "acknowledgedBy",
+            },
+            {
+                "key": "triage:alert2:resolve",
+                "slot": 1,
+                "entity": "inventoryAlert",
+                "action": "resolve",
+                "payload": {"resolution": "已完成实物盘点与台账核销，闭环解除告警"},
+                "expectedStatus": "resolved",
+                "timeField": "resolvedAt",
+                "subjectField": "resolvedBy",
+            },
+        ])
+        expected_alerts = 4
+
+    for step in creates:
+        step["serviceKey"] = service_key_for_entity(step["entity"])
 
     return {
         "schemaVersion": "vendor-managed-inventory.simulation-plan/v1",
@@ -216,8 +351,11 @@ def simulation_plan(anchor_utc: str | None = None, run_id: str | None = None, mo
         ],
         "creates": creates,
         "actions": actions,
+        "updateSteps": update_steps,
+        "deleteSteps": delete_steps,
+        "alertTriageSteps": alert_triage_steps,
         "postActionCreates": post_action_creates,
-        "expectedAlertCount": 2,
+        "expectedAlertCount": expected_alerts,
     }
 
 
@@ -269,8 +407,8 @@ def _http_json(
             payload = resp.read((8 << 20) + 1)
             require(len(payload) <= (8 << 20), "response exceeded 8MiB")
             parsed = strict_json(payload)
-            if isinstance(parsed, dict) and parsed.get("error") is not None:
-                raise Failure(f"API error {method} {url}: {parsed['error']}")
+            if isinstance(parsed, dict) and (parsed.get("error") is not None or parsed.get("errorCode")):
+                raise Failure(f"API error {method} {url}: {parsed.get('error') or parsed.get('errorReason') or parsed.get('errorCode')}")
             return resp.status, parsed
     except HTTPError as exc:
         err_raw = exc.read(1 << 20)
@@ -284,17 +422,31 @@ def _http_status(
     method: str,
     url: str,
     headers: dict[str, str],
+    body: Any = None,
     timeout: float = 30.0,
-) -> int:
-    req = Request(url, method=method, headers=headers)
+) -> tuple[int, Any]:
+    raw_body = dumps(body).encode("utf-8") if body is not None else None
+    req = Request(url, data=raw_body, method=method, headers=headers)
     try:
         with opener.open(req, timeout=timeout) as resp:
-            resp.read(64 << 10)
-            return int(resp.status)
+            raw = resp.read(256 << 10)
+            parsed = None
+            if raw:
+                try:
+                    parsed = strict_json(raw)
+                except Failure:
+                    parsed = None
+            return int(resp.status), parsed
     except HTTPError as exc:
         try:
-            exc.read(64 << 10)
-            return int(exc.code)
+            err_raw = exc.read(256 << 10)
+            parsed = None
+            if err_raw:
+                try:
+                    parsed = strict_json(err_raw)
+                except Failure:
+                    parsed = None
+            return int(exc.code), parsed
         finally:
             exc.close()
     except URLError as exc:
@@ -374,6 +526,10 @@ def _save_journal(
     id_map: dict[str, Any],
     version_map: dict[str, int],
     completed_actions: list[str],
+    *,
+    completed_updates: list[str] | None = None,
+    completed_deletes: list[str] | None = None,
+    alert_targets: dict[str, Any] | None = None,
 ) -> None:
     journal_path.write_text(
         dumps({
@@ -382,6 +538,9 @@ def _save_journal(
             "ids": id_map,
             "versions": version_map,
             "actions": completed_actions,
+            "updates": list(completed_updates or []),
+            "deletes": list(completed_deletes or []),
+            "alertTargets": dict(alert_targets or {}),
         }) + "\n",
         encoding="utf-8",
     )
@@ -433,6 +592,30 @@ def _normalize_action_identity(scope: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _save_state_snapshot(
+    journal_path: Path,
+    plan_run_id: str,
+    identity_holder: dict[str, Any],
+    id_map: dict[str, Any],
+    version_map: dict[str, int],
+    completed_actions: list[str],
+    completed_updates: list[str],
+    completed_deletes: list[str],
+    alert_targets: dict[str, Any],
+) -> None:
+    _save_journal(
+        journal_path,
+        plan_run_id,
+        identity_holder["identity"],
+        id_map,
+        version_map,
+        completed_actions,
+        completed_updates=completed_updates,
+        completed_deletes=completed_deletes,
+        alert_targets=alert_targets,
+    )
+
+
 def _execute_create_batch(
     steps: list[dict[str, Any]],
     routes: dict[str, dict[str, str]],
@@ -444,7 +627,13 @@ def _execute_create_batch(
     identity_holder: dict[str, Any],
     journal_path: Path,
     used_services: set[str],
+    completed_updates: list[str] | None = None,
+    completed_deletes: list[str] | None = None,
+    alert_targets: dict[str, Any] | None = None,
 ) -> None:
+    upd_list = completed_updates if completed_updates is not None else []
+    del_list = completed_deletes if completed_deletes is not None else []
+    alerts_dict = alert_targets if alert_targets is not None else {}
     for step in steps:
         k = step["key"]
         svc_key = step.get("serviceKey") or service_key_for_entity(step["entity"])
@@ -467,7 +656,196 @@ def _execute_create_batch(
                 require(identity_holder["identity"] == norm_scope, f"execution identity changed on {k}")
         id_map[k] = val["id"]
         version_map[k] = int(val.get("version") or (receipt.get("version") if isinstance(receipt, dict) else None) or 1)
-        _save_journal(journal_path, plan_run_id, identity_holder["identity"], id_map, version_map, completed_actions)
+        _save_state_snapshot(
+            journal_path, plan_run_id, identity_holder, id_map, version_map,
+            completed_actions, upd_list, del_list, alerts_dict,
+        )
+
+
+def _execute_action_step(
+    *,
+    sig: str,
+    entity: str,
+    action: str,
+    target_key: str,
+    payload: dict[str, Any],
+    opener,
+    action_url: str,
+    act_headers: dict[str, str],
+    norm_scope: dict[str, Any],
+    plan_run_id: str,
+    id_map: dict[str, Any],
+    version_map: dict[str, int],
+    completed_actions: list[str],
+    identity_holder: dict[str, Any],
+    journal_path: Path,
+    completed_updates: list[str],
+    completed_deletes: list[str],
+    alert_targets: dict[str, Any],
+) -> None:
+    if sig in completed_actions:
+        return
+    target_id = id_map[target_key]
+    expected_version = int(version_map[target_key])
+    op_id = secrets.token_hex(16)
+    body = {
+        "apiVersion": "magic.entity-action/v1",
+        "operationId": op_id,
+        "identity": norm_scope,
+        "entity": f"/{PKG_PREFIX}/{entity}",
+        "action": action,
+        "id": str(target_id),
+        "expectedVersion": str(expected_version),
+        "fields": [{"name": k, "value": v} for k, v in sorted(payload.items())],
+    }
+    _, resp = _http_json(opener, "POST", action_url, act_headers, body)
+    receipt = resp.get("value") if isinstance(resp, dict) else None
+    require(
+        isinstance(receipt, dict)
+        and receipt.get("apiVersion") == "magic.entity-action/v1"
+        and receipt.get("operationId") == op_id
+        and receipt.get("action") == action
+        and str(receipt.get("id") or "") == str(target_id),
+        f"invalid action receipt on {sig}: {resp}",
+    )
+    next_ver = int(receipt["version"])
+    require(next_ver == expected_version + 1, f"unexpected version on {sig}: {receipt}")
+    version_map[target_key] = next_ver
+    completed_actions.append(sig)
+    _save_state_snapshot(
+        journal_path, plan_run_id, identity_holder, id_map, version_map,
+        completed_actions, completed_updates, completed_deletes, alert_targets,
+    )
+
+
+def _execute_update_batch(
+    steps: list[dict[str, Any]],
+    routes: dict[str, dict[str, str]],
+    opener,
+    plan_run_id: str,
+    id_map: dict[str, Any],
+    version_map: dict[str, int],
+    completed_actions: list[str],
+    completed_updates: list[str],
+    completed_deletes: list[str],
+    alert_targets: dict[str, Any],
+    identity_holder: dict[str, Any],
+    journal_path: Path,
+    used_services: set[str],
+) -> None:
+    for step in steps:
+        ukey = step["key"]
+        svc_key = step.get("serviceKey") or service_key_for_entity(step["entity"])
+        used_services.add(svc_key)
+        if ukey in completed_updates:
+            continue
+        target_key = step["targetKey"]
+        require(target_key in id_map, f"update {ukey} references missing record {target_key}")
+        target_id = id_map[target_key]
+        expected_version = int(version_map[target_key])
+        route = routes[svc_key]
+        gw_headers = _gateway_headers(route["apiKey"], with_body=True)
+        resolved_fields = {fname: _resolve_value(fval, id_map) for fname, fval in step["fields"].items()}
+        payload = {"version": expected_version, **resolved_fields}
+        _, resp = _http_json(opener, "PUT", f"{route['serviceUrl']}/{step['entity']}_update/{int(target_id)}", gw_headers, payload)
+        val = resp.get("value") if isinstance(resp, dict) else None
+        receipt = resp.get("receipt") if isinstance(resp, dict) else None
+        if isinstance(receipt, dict) and receipt.get("identity"):
+            norm_scope = _normalize_action_identity(receipt["identity"])
+            if identity_holder["identity"] is None:
+                identity_holder["identity"] = norm_scope
+            else:
+                require(identity_holder["identity"] == norm_scope, f"execution identity changed on {ukey}")
+        require(isinstance(val, dict) and str(val.get("id") or "") == str(target_id), f"invalid update response on {ukey}: {resp}")
+        next_ver = int(val.get("version") or (receipt.get("version") if isinstance(receipt, dict) else None) or (expected_version + 1))
+        require(next_ver >= expected_version + 1, f"update version did not advance on {ukey}: {resp}")
+        version_map[target_key] = next_ver
+        completed_updates.append(ukey)
+        _save_state_snapshot(
+            journal_path, plan_run_id, identity_holder, id_map, version_map,
+            completed_actions, completed_updates, completed_deletes, alert_targets,
+        )
+
+
+def _execute_delete_batch(
+    steps: list[dict[str, Any]],
+    routes: dict[str, dict[str, str]],
+    opener,
+    plan_run_id: str,
+    id_map: dict[str, Any],
+    version_map: dict[str, int],
+    completed_actions: list[str],
+    completed_updates: list[str],
+    completed_deletes: list[str],
+    alert_targets: dict[str, Any],
+    identity_holder: dict[str, Any],
+    journal_path: Path,
+    used_services: set[str],
+) -> None:
+    for step in steps:
+        dkey = step["key"]
+        svc_key = step.get("serviceKey") or service_key_for_entity(step["entity"])
+        used_services.add(svc_key)
+        if dkey in completed_deletes:
+            continue
+        target_key = step["targetKey"]
+        require(target_key in id_map, f"delete {dkey} references missing record {target_key}")
+        target_id = int(id_map[target_key])
+        expected_version = int(version_map[target_key])
+        route = routes[svc_key]
+        gw_headers = _gateway_headers(route["apiKey"])
+        qs = urlencode({"expectedVersion": expected_version})
+        _, resp = _http_json(opener, "DELETE", f"{route['serviceUrl']}/{step['entity']}_delete/{target_id}?{qs}", gw_headers)
+        receipt = resp.get("receipt") if isinstance(resp, dict) else None
+        if isinstance(receipt, dict) and receipt.get("identity"):
+            norm_scope = _normalize_action_identity(receipt["identity"])
+            if identity_holder["identity"] is None:
+                identity_holder["identity"] = norm_scope
+            else:
+                require(identity_holder["identity"] == norm_scope, f"execution identity changed on {dkey}")
+        completed_deletes.append(dkey)
+        _save_state_snapshot(
+            journal_path, plan_run_id, identity_holder, id_map, version_map,
+            completed_actions, completed_updates, completed_deletes, alert_targets,
+        )
+
+
+def _poll_open_derived_alerts(
+    routes: dict[str, dict[str, str]],
+    opener,
+    id_map: dict[str, Any],
+    min_count: int,
+    wait_seconds: int,
+) -> list[dict[str, Any]]:
+    svc_key = "store_inventory_service"
+    require(svc_key in routes, f"missing service route for {svc_key!r}")
+    route = routes[svc_key]
+    headers = _gateway_headers(route["apiKey"])
+    query_qs = urlencode({"_pageNum": 1, "_pageSize": 100, "_viewType": "detail"})
+    tracked_store_ids = {int(v) for k, v in id_map.items() if k.startswith("store:")}
+    tracked_inv_ids = {int(v) for k, v in id_map.items() if k.startswith("storeInventory:")}
+
+    deadline = time.monotonic() + max(1, int(wait_seconds))
+    matched: list[dict[str, Any]] = []
+    while True:
+        _, doc = _http_json(opener, "GET", f"{route['serviceUrl']}/inventoryAlert_query?{query_qs}", headers)
+        rows = doc.get("values") or []
+        candidate_open: list[dict[str, Any]] = []
+        for row in rows:
+            if str(row.get("status") or "open") != "open":
+                continue
+            sid = _extract_id(row.get("storeId"))
+            iid = _extract_id(row.get("inventoryId"))
+            if sid is not None and iid is not None and (sid not in tracked_store_ids or iid not in tracked_inv_ids):
+                continue
+            candidate_open.append(row)
+        candidate_open.sort(key=lambda r: (str(r.get("alertCode") or ""), int(r["id"])))
+        matched = candidate_open
+        if len(matched) >= min_count or time.monotonic() >= deadline:
+            break
+        time.sleep(1.5)
+    require(len(matched) >= min_count, f"expected at least {min_count} open derived inventoryAlert rows for triage, got {len(matched)}")
+    return matched
 
 
 def run_plan(args: argparse.Namespace) -> dict[str, Any]:
@@ -476,8 +854,11 @@ def run_plan(args: argparse.Namespace) -> dict[str, Any]:
     plan = strict_json(Path(args.plan).read_text(encoding="utf-8"))
     routes = load_service_routes(args)
     pre_creates = list(plan.get("creates") or [])
+    update_steps = list(plan.get("updateSteps") or [])
+    delete_steps = list(plan.get("deleteSteps") or [])
     post_creates = list(plan.get("postActionCreates") or [])
-    for step in (*pre_creates, *post_creates):
+    alert_triage_steps = list(plan.get("alertTriageSteps") or [])
+    for step in (*pre_creates, *update_steps, *delete_steps, *post_creates):
         svc_key = step.get("serviceKey") or service_key_for_entity(step["entity"])
         require(svc_key in routes, f"missing service route for {svc_key!r}")
 
@@ -490,12 +871,18 @@ def run_plan(args: argparse.Namespace) -> dict[str, Any]:
     id_map: dict[str, Any] = {}
     version_map: dict[str, int] = {}
     completed_actions: list[str] = []
+    completed_updates: list[str] = []
+    completed_deletes: list[str] = []
+    alert_targets: dict[str, Any] = {}
     identity_holder: dict[str, Any] = {"identity": None}
     if journal_path.is_file():
         journal = strict_json(journal_path.read_text(encoding="utf-8"))
         id_map = dict(journal.get("ids") or {})
         version_map = dict(journal.get("versions") or {})
         completed_actions = list(journal.get("actions") or [])
+        completed_updates = list(journal.get("updates") or [])
+        completed_deletes = list(journal.get("deletes") or [])
+        alert_targets = dict(journal.get("alertTargets") or {})
         raw_identity = journal.get("identity")
         if isinstance(raw_identity, dict) and raw_identity.get("deploymentId"):
             identity_holder["identity"] = _normalize_action_identity(raw_identity)
@@ -504,56 +891,110 @@ def run_plan(args: argparse.Namespace) -> dict[str, Any]:
 
     used_services: set[str] = set()
     _execute_create_batch(
-        pre_creates, routes, opener, plan["runId"], id_map, version_map, completed_actions, identity_holder, journal_path, used_services
+        pre_creates, routes, opener, plan["runId"], id_map, version_map, completed_actions,
+        identity_holder, journal_path, used_services, completed_updates, completed_deletes, alert_targets,
     )
 
     act_headers = {"Authorization": f"Bearer {action_token}", "Content-Type": "application/json", "Accept": "application/json"}
     actions = list(plan.get("actions") or [])
-    if actions:
+    norm_scope: dict[str, Any] | None = None
+    action_url = ""
+    if actions or alert_triage_steps:
         scope = identity_holder["identity"]
         require(isinstance(scope, dict) and bool(scope.get("deploymentId")), "missing execution identity from Gateway create receipt")
         norm_scope = _normalize_action_identity(scope)
         sep = "&" if "?" in args.action_url else "?"
         action_url = f"{args.action_url}{sep}{urlencode({'application': 'vendor-managed-inventory', 'deploymentId': norm_scope['deploymentId']})}"
-        for idx, act in enumerate(actions):
-            sig = f"{idx}:{act['targetKey']}:{act['action']}"
-            if sig in completed_actions:
-                continue
-            target_id = id_map[act["targetKey"]]
-            expected_version = version_map[act["targetKey"]]
-            op_id = secrets.token_hex(16)
-            body = {
-                "apiVersion": "magic.entity-action/v1",
-                "operationId": op_id,
-                "identity": norm_scope,
-                "entity": f"/{PKG_PREFIX}/{act['entity']}",
-                "action": act["action"],
-                "id": str(target_id),
-                "expectedVersion": str(expected_version),
-                "fields": [{"name": k, "value": v} for k, v in sorted((act.get("payload") or {}).items())],
-            }
-            _, resp = _http_json(opener, "POST", action_url, act_headers, body)
-            receipt = resp.get("value") if isinstance(resp, dict) else None
-            require(
-                isinstance(receipt, dict)
-                and receipt.get("apiVersion") == "magic.entity-action/v1"
-                and receipt.get("operationId") == op_id
-                and receipt.get("action") == act["action"]
-                and str(receipt.get("id") or "") == str(target_id),
-                f"invalid action receipt on {sig}: {resp}",
-            )
-            next_ver = int(receipt["version"])
-            require(next_ver == expected_version + 1, f"unexpected version on {sig}: {receipt}")
-            version_map[act["targetKey"]] = next_ver
-            completed_actions.append(sig)
-            _save_journal(journal_path, plan["runId"], norm_scope, id_map, version_map, completed_actions)
+
+    for idx, act in enumerate(actions):
+        assert norm_scope is not None
+        sig = f"{idx}:{act['targetKey']}:{act['action']}"
+        _execute_action_step(
+            sig=sig,
+            entity=act["entity"],
+            action=act["action"],
+            target_key=act["targetKey"],
+            payload=dict(act.get("payload") or {}),
+            opener=opener,
+            action_url=action_url,
+            act_headers=act_headers,
+            norm_scope=norm_scope,
+            plan_run_id=plan["runId"],
+            id_map=id_map,
+            version_map=version_map,
+            completed_actions=completed_actions,
+            identity_holder=identity_holder,
+            journal_path=journal_path,
+            completed_updates=completed_updates,
+            completed_deletes=completed_deletes,
+            alert_targets=alert_targets,
+        )
+
+    _execute_update_batch(
+        update_steps, routes, opener, plan["runId"], id_map, version_map, completed_actions,
+        completed_updates, completed_deletes, alert_targets, identity_holder, journal_path, used_services,
+    )
 
     _execute_create_batch(
-        post_creates, routes, opener, plan["runId"], id_map, version_map, completed_actions, identity_holder, journal_path, used_services
+        post_creates, routes, opener, plan["runId"], id_map, version_map, completed_actions,
+        identity_holder, journal_path, used_services, completed_updates, completed_deletes, alert_targets,
     )
+
+    if alert_triage_steps:
+        assert norm_scope is not None
+        slots_needed = sorted({int(step["slot"]) for step in alert_triage_steps})
+        missing_slots = [s for s in slots_needed if f"inventoryAlert:slot{s}" not in id_map]
+        if missing_slots:
+            open_alerts = _poll_open_derived_alerts(
+                routes, opener, id_map, min_count=max(slots_needed) + 1, wait_seconds=getattr(args, "alert_wait_seconds", 15),
+            )
+            for slot_idx in slots_needed:
+                akey = f"inventoryAlert:slot{slot_idx}"
+                if akey not in id_map:
+                    row = open_alerts[slot_idx]
+                    id_map[akey] = row["id"]
+                    version_map[akey] = int(row.get("version") or 1)
+                    alert_targets[akey] = {"id": row["id"], "alertCode": row.get("alertCode", ""), "severity": row.get("severity", "")}
+            _save_state_snapshot(
+                journal_path, plan["runId"], identity_holder, id_map, version_map,
+                completed_actions, completed_updates, completed_deletes, alert_targets,
+            )
+
+        for idx, tstep in enumerate(alert_triage_steps):
+            akey = f"inventoryAlert:slot{int(tstep['slot'])}"
+            sig = f"triage:{idx}:{akey}:{tstep['action']}"
+            _execute_action_step(
+                sig=sig,
+                entity="inventoryAlert",
+                action=tstep["action"],
+                target_key=akey,
+                payload=dict(tstep.get("payload") or {}),
+                opener=opener,
+                action_url=action_url,
+                act_headers=act_headers,
+                norm_scope=norm_scope,
+                plan_run_id=plan["runId"],
+                id_map=id_map,
+                version_map=version_map,
+                completed_actions=completed_actions,
+                identity_holder=identity_holder,
+                journal_path=journal_path,
+                completed_updates=completed_updates,
+                completed_deletes=completed_deletes,
+                alert_targets=alert_targets,
+            )
+
+    _execute_delete_batch(
+        delete_steps, routes, opener, plan["runId"], id_map, version_map, completed_actions,
+        completed_updates, completed_deletes, alert_targets, identity_holder, journal_path, used_services,
+    )
+
     return {
-        "created": len(id_map),
+        "created": len([k for k in id_map if not k.startswith("inventoryAlert:slot")]),
         "actions": len(completed_actions),
+        "updates": len(completed_updates),
+        "deletes": len(completed_deletes),
+        "alertTriaged": len(alert_targets),
         "runId": plan["runId"],
         "servicesUsed": sorted(used_services),
     }
@@ -568,7 +1009,7 @@ def _check_domain_isolation(routes: dict[str, dict[str, str]], opener) -> dict[s
     foreign_entity = SERVICE_BY_KEY[foreign_svc]["entities"][0]
     probe_route = routes[probe_svc]
     probe_url = f"{probe_route['serviceUrl']}/{foreign_entity}_query?_pageNum=1&_pageSize=1"
-    status_code = _http_status(
+    status_code, _ = _http_status(
         opener,
         "GET",
         probe_url,
@@ -586,6 +1027,222 @@ def _check_domain_isolation(routes: dict[str, dict[str, str]], opener) -> dict[s
     }
 
 
+def _gateway_get_record(route: dict[str, str], opener, entity: str, record_id: Any) -> dict[str, Any]:
+    headers = _gateway_headers(route["apiKey"])
+    _, doc = _http_json(opener, "GET", f"{route['serviceUrl']}/{entity}_get/{int(record_id)}", headers)
+    val = doc.get("value") if isinstance(doc, dict) else None
+    require(isinstance(val, dict) and str(val.get("id") or "") == str(record_id), f"invalid {entity}_get/{record_id} response: {doc}")
+    return val
+
+
+def _verify_journal_readback(
+    *,
+    plan: dict[str, Any],
+    journal: dict[str, Any],
+    routes: dict[str, dict[str, str]],
+    selected: tuple[str, ...],
+    opener,
+) -> dict[str, Any]:
+    id_map: dict[str, Any] = dict(journal.get("ids") or {})
+    version_map: dict[str, int] = dict(journal.get("versions") or {})
+    deleted_targets = {
+        step["targetKey"]
+        for step in (plan.get("deleteSteps") or [])
+        if step["key"] in set(journal.get("deletes") or [])
+    }
+
+    entity_by_key: dict[str, str] = {step["key"]: step["entity"] for step in (plan.get("creates") or [])}
+    for step in (plan.get("postActionCreates") or []):
+        entity_by_key[step["key"]] = step["entity"]
+    for akey in (journal.get("alertTargets") or {}):
+        entity_by_key[akey] = "inventoryAlert"
+
+    records_by_key: dict[str, dict[str, Any]] = {}
+    consignment_codes: dict[str, str] = {}
+    for key, rec_id in id_map.items():
+        if key in deleted_targets:
+            continue
+        ent = entity_by_key.get(key)
+        if not ent:
+            continue
+        svc_key = service_key_for_entity(ent)
+        if svc_key not in selected:
+            continue
+        rec = _gateway_get_record(routes[svc_key], opener, ent, rec_id)
+        records_by_key[key] = rec
+        expected_min_ver = int(version_map.get(key) or 1)
+        require(int(rec.get("version") or 0) >= expected_min_ver, f"version mismatch on {key}: expected>={expected_min_ver}, got {rec}")
+        if ent == "consignmentNote":
+            note_no = str(rec.get("noteNo") or "")
+            require(note_no.startswith("CN-"), f"consignmentNote {key} missing codeGenerator CN- noteNo: {rec}")
+            consignment_codes[key] = note_no
+
+    # Verify multi-reference shelfIds integrity on created stores/inventories when present
+    if "store:s1" in records_by_key and "shelf:a1" in id_map and "shelf:a2" in id_map:
+        s1_shelves = {_extract_id(item) for item in (records_by_key["store:s1"].get("shelfIds") or [])}
+        require({int(id_map["shelf:a1"]), int(id_map["shelf:a2"])}.issubset(s1_shelves), f"store:s1 shelfIds mismatch: {records_by_key['store:s1']}")
+    if "storeInventory:inv1" in records_by_key and "shelf:a1" in id_map:
+        inv1_shelves = {_extract_id(item) for item in (records_by_key["storeInventory:inv1"].get("shelfIds") or [])}
+        require(int(id_map["shelf:a1"]) in inv1_shelves, f"storeInventory:inv1 shelfIds mismatch: {records_by_key['storeInventory:inv1']}")
+
+    # Aggregate final expected state/field after ordered updates & actions
+    expected_final_fields: dict[str, dict[str, Any]] = {}
+    expected_audit: dict[str, list[tuple[str, str]]] = {}
+    for act in (plan.get("actions") or []):
+        tkey = act["targetKey"]
+        expected_final_fields.setdefault(tkey, {})["status"] = act["expectedStatus"]
+        for in_name, in_val in (act.get("payload") or {}).items():
+            if isinstance(in_val, str) and in_val.strip():
+                expected_final_fields[tkey][in_name] = in_val
+        expected_audit.setdefault(tkey, []).append((act["timeField"], act["subjectField"]))
+    for ustep in (plan.get("updateSteps") or []):
+        if ustep["key"] in set(journal.get("updates") or []):
+            tkey = ustep["targetKey"]
+            for fname, fval in ustep["fields"].items():
+                expected_final_fields.setdefault(tkey, {})[fname] = fval
+    for tstep in (plan.get("alertTriageSteps") or []):
+        akey = f"inventoryAlert:slot{int(tstep['slot'])}"
+        if akey in id_map:
+            expected_final_fields.setdefault(akey, {})["status"] = tstep["expectedStatus"]
+            for in_name, in_val in (tstep.get("payload") or {}).items():
+                if isinstance(in_val, str) and in_val.strip():
+                    expected_final_fields[akey][in_name] = in_val
+            expected_audit.setdefault(akey, []).append((tstep["timeField"], tstep["subjectField"]))
+
+    for tkey, expected_map in expected_final_fields.items():
+        if tkey not in records_by_key:
+            continue
+        rec = records_by_key[tkey]
+        for fname, fval in expected_map.items():
+            require(rec.get(fname) == fval, f"readback {tkey}.{fname} expected {fval!r}, got {rec.get(fname)!r}")
+
+    for tkey, audit_items in expected_audit.items():
+        if tkey not in records_by_key:
+            continue
+        rec = records_by_key[tkey]
+        for time_field, subject_field in audit_items:
+            require(bool(str(rec.get(time_field) or "").strip()), f"missing action timeField {tkey}.{time_field}: {rec}")
+            require(bool(str(rec.get(subject_field) or "").strip()), f"missing action subjectField {tkey}.{subject_field}: {rec}")
+
+    return {
+        "recordsChecked": len(records_by_key),
+        "consignmentNoteNos": consignment_codes,
+        "updatesVerified": len(journal.get("updates") or []),
+        "actionsVerified": len(journal.get("actions") or []),
+    }
+
+
+def _run_negative_probes(
+    *,
+    routes: dict[str, dict[str, str]],
+    selected: tuple[str, ...],
+    opener,
+    journal: dict[str, Any] | None,
+    action_url: str = "",
+    action_token: str | None = None,
+) -> dict[str, Any]:
+    probes: dict[str, Any] = {}
+    id_map = dict((journal or {}).get("ids") or {})
+
+    if "store_inventory_service" in selected:
+        inv_route = routes["store_inventory_service"]
+        sc_alert, _ = _http_status(
+            opener,
+            "POST",
+            f"{inv_route['serviceUrl']}/inventoryAlert_create",
+            _gateway_headers(inv_route["apiKey"], with_body=True),
+            {"alertCode": f"VMI-NEG-{secrets.token_hex(4)}", "severity": "warning", "status": "open", "message": "should fail"},
+        )
+        require(sc_alert in (400, 403, 404), f"derived readonly inventoryAlert_create was not rejected: HTTP {sc_alert}")
+        probes["derivedReadonlyAlertCreate"] = {"status": sc_alert, "blocked": True}
+
+        if "warehouse:main" in id_map and "shelf:b1" in id_map:
+            sc_xshelf, _ = _http_status(
+                opener,
+                "POST",
+                f"{inv_route['serviceUrl']}/store_create",
+                _gateway_headers(inv_route["apiKey"], with_body=True),
+                {
+                    "code": f"VMI-NEG-ST-{secrets.token_hex(4)}",
+                    "name": "跨仓货架非法门店",
+                    "city": "上海",
+                    "warehouseId": {"id": int(id_map["warehouse:main"])},
+                    "shelfIds": [{"id": int(id_map["shelf:b1"])}],
+                },
+            )
+            require(sc_xshelf in (400, 409, 422), f"cross-warehouse store.shelfIds assertion did not reject: HTTP {sc_xshelf}")
+            probes["crossWarehouseShelfAssertion"] = {"status": sc_xshelf, "blocked": True}
+
+    if "inventory_warehouse_service" in selected and "warehouse:main" in id_map:
+        wh_route = routes["inventory_warehouse_service"]
+        sc_cap, _ = _http_status(
+            opener,
+            "POST",
+            f"{wh_route['serviceUrl']}/shelf_create",
+            _gateway_headers(wh_route["apiKey"], with_body=True),
+            {
+                "code": f"VMI-NEG-SH-{secrets.token_hex(4)}",
+                "name": "超库容非法货架",
+                "warehouseId": {"id": int(id_map["warehouse:main"])},
+                "zoneType": "ambient",
+                "capacity": 100,
+                "usedCapacity": 200,
+            },
+        )
+        require(sc_cap in (400, 422), f"shelf usedCapacity > capacity check did not reject: HTTP {sc_cap}")
+        probes["shelfCapacityCheck"] = {"status": sc_cap, "blocked": True}
+
+    if action_token and action_url and journal and isinstance(journal.get("identity"), dict) and journal["identity"].get("deploymentId"):
+        norm_scope = _normalize_action_identity(journal["identity"])
+        sep = "&" if "?" in action_url else "?"
+        full_act_url = f"{action_url}{sep}{urlencode({'application': 'vendor-managed-inventory', 'deploymentId': norm_scope['deploymentId']})}"
+        act_headers = {"Authorization": f"Bearer {action_token}", "Content-Type": "application/json", "Accept": "application/json"}
+
+        if "storeInventory:inv2" in id_map:
+            stale_status, stale_body = _http_status(
+                opener,
+                "POST",
+                full_act_url,
+                act_headers,
+                {
+                    "apiVersion": "magic.entity-action/v1",
+                    "operationId": secrets.token_hex(16),
+                    "identity": norm_scope,
+                    "entity": f"/{PKG_PREFIX}/storeInventory",
+                    "action": "mark-low-stock",
+                    "id": str(id_map["storeInventory:inv2"]),
+                    "expectedVersion": "0",
+                    "fields": [],
+                },
+            )
+            stale_blocked = stale_status in (400, 409) or (stale_status == 200 and isinstance(stale_body, dict) and stale_body.get("error") is not None)
+            require(stale_blocked, f"stale version action was not rejected: status={stale_status}, body={stale_body}")
+            probes["staleVersionAction"] = {"status": stale_status, "blocked": True}
+
+        if "replenishment_order_service" in selected and "replenishmentOrder:o3" in id_map:
+            term_status, term_body = _http_status(
+                opener,
+                "POST",
+                full_act_url,
+                act_headers,
+                {
+                    "apiVersion": "magic.entity-action/v1",
+                    "operationId": secrets.token_hex(16),
+                    "identity": norm_scope,
+                    "entity": f"/{PKG_PREFIX}/replenishmentOrder",
+                    "action": "approve",
+                    "id": str(id_map["replenishmentOrder:o3"]),
+                    "expectedVersion": str((journal.get("versions") or {}).get("replenishmentOrder:o3", 2)),
+                    "fields": [],
+                },
+            )
+            term_blocked = term_status in (400, 409) or (term_status == 200 and isinstance(term_body, dict) and term_body.get("error") is not None)
+            require(term_blocked, f"terminal state replenishmentOrder.approve was not rejected: status={term_status}, body={term_body}")
+            probes["terminalStateAction"] = {"status": term_status, "blocked": True}
+
+    return probes
+
+
 def verify_plan(args: argparse.Namespace) -> dict[str, Any]:
     routes = load_service_routes(args)
     selected = resolve_domain_filter(args.domains)
@@ -595,6 +1252,7 @@ def verify_plan(args: argparse.Namespace) -> dict[str, Any]:
     opener = _build_opener(args.ca_file, args.trust_leaf)
     check_alerts = "store_inventory_service" in selected
     expected_alerts = 0
+    plan: dict[str, Any] | None = None
     if args.plan is not None:
         plan = strict_json(Path(args.plan).read_text(encoding="utf-8"))
         expected_alerts = int(plan["expectedAlertCount"])
@@ -602,6 +1260,7 @@ def verify_plan(args: argparse.Namespace) -> dict[str, Any]:
         raise Failure("--plan is required when verifying store_inventory_service")
 
     deadline = time.monotonic() + max(1, int(args.wait_seconds))
+    inspected: dict[str, Any] = {}
     while True:
         inspected = inspect_remote(routes, opener, selected_services=selected)
         if not check_alerts:
@@ -615,8 +1274,50 @@ def verify_plan(args: argparse.Namespace) -> dict[str, Any]:
             break
         time.sleep(2)
 
+    if check_alerts and expected_alerts >= 2:
+        inv_route = routes["store_inventory_service"]
+        query_qs = urlencode({"_pageNum": 1, "_pageSize": 100, "_viewType": "detail"})
+        _, alert_doc = _http_json(opener, "GET", f"{inv_route['serviceUrl']}/inventoryAlert_query?{query_qs}", _gateway_headers(inv_route["apiKey"]))
+        alert_rows = alert_doc.get("values") or []
+        codes = [str(row.get("alertCode") or "") for row in alert_rows if row.get("alertCode")]
+        if codes:
+            require(any(c.startswith("VMI-MV-") for c in codes), f"missing movement VMI-MV- derived alert in {codes}")
+            require(any(c.startswith("VMI-RL-") for c in codes), f"missing replenishmentLine VMI-RL- derived alert in {codes}")
+
+    state_dir = Path(args.state_dir).expanduser().resolve()
+    journal_path = state_dir / "journal.json"
+    journal: dict[str, Any] | None = None
+    if journal_path.is_file():
+        loaded_journal = strict_json(journal_path.read_text(encoding="utf-8"))
+        if plan is None or loaded_journal.get("planRunId") == plan.get("runId"):
+            journal = loaded_journal
+
+    if plan is not None and journal is not None:
+        inspected["readback"] = _verify_journal_readback(
+            plan=plan,
+            journal=journal,
+            routes=routes,
+            selected=selected,
+            opener=opener,
+        )
+
+    action_token: str | None = None
+    if getattr(args, "action_token_file", None):
+        action_token = _read_secret(args.action_token_file, "INVENTORY_SIM_ACTION_TOKEN", "ActionToken")
+
+    negative_probes = _run_negative_probes(
+        routes=routes,
+        selected=selected,
+        opener=opener,
+        journal=journal,
+        action_url=str(getattr(args, "action_url", "") or "").strip(),
+        action_token=action_token,
+    )
     if args.service_map and not args.skip_isolation_check and len(routes) >= 2:
-        inspected["isolationCheck"] = _check_domain_isolation(routes, opener)
+        iso = _check_domain_isolation(routes, opener)
+        inspected["isolationCheck"] = iso
+        negative_probes["crossDomainIsolation"] = iso
+    inspected["negativeProbes"] = negative_probes
     return inspected
 
 
@@ -638,6 +1339,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ca-file", default=None)
     parser.add_argument("--trust-leaf", action="store_true")
     parser.add_argument("--wait-seconds", type=int, default=60)
+    parser.add_argument("--alert-wait-seconds", type=int, default=15)
     parser.add_argument("command", choices=["plan", "inspect", "run", "verify"])
     args = parser.parse_args(argv)
 

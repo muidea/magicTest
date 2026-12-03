@@ -269,7 +269,15 @@ class _MockBroker:
             effects = 1 if int(payload.get("quantity") or 0) >= 100 else 0
             if effects:
                 with self._lock:
-                    self._alerts.append({"id": self._next_entity_id(), "severity": "warning"})
+                    self._alerts.append({
+                        "id": self._next_entity_id(),
+                        "alertCode": f"VMI-MV-mockdep-{payload['lineNo']}",
+                        "storeId": payload["storeId"],
+                        "inventoryId": payload["inventoryId"],
+                        "severity": "warning",
+                        "status": "open",
+                        "message": f"流水 {payload['lineNo']} 触发告警",
+                    })
             receipt = {"status": "accepted" if effects else "succeeded", "operation": "create", "entity": "/inventory/stockMovement", "id": str(rid), "version": "1", "effectCount": effects}
             self._broadcast_event("vendor-managed-inventory/inventory/stockMovement/created", {"id": rid, **payload})
         elif topic.endswith("/replenishmentLine/create"):
@@ -277,7 +285,15 @@ class _MockBroker:
             effects = 1 if float(payload.get("subtotal") or 0) >= 1000 else 0
             if effects:
                 with self._lock:
-                    self._alerts.append({"id": self._next_entity_id(), "severity": "warning"})
+                    self._alerts.append({
+                        "id": self._next_entity_id(),
+                        "alertCode": f"VMI-RL-mockdep-{payload['itemCode']}",
+                        "storeId": payload["storeId"],
+                        "inventoryId": payload["inventoryId"],
+                        "severity": "warning",
+                        "status": "open",
+                        "message": f"补货明细 {payload['itemCode']} 触发预警",
+                    })
             receipt = {"status": "accepted" if effects else "succeeded", "operation": "create", "entity": "/inventory/replenishmentLine", "id": str(rid), "version": "1", "effectCount": effects}
             self._broadcast_event("vendor-managed-inventory/inventory/replenishmentLine/created", {"id": rid, **payload})
         elif topic.endswith("/inventoryAlert/query"):
@@ -524,6 +540,9 @@ class MQTTSimTests(unittest.TestCase):
                     self.assertEqual(summary["apps"]["device-management"]["idempotentReplaysVerified"], 1)
                     self.assertEqual(summary["apps"]["device-management"]["negativeProbesPassed"], 2)
                     self.assertEqual(summary["apps"]["vendor-managed-inventory"]["derivedAlertsObserved"], 2)
+                    self.assertEqual(summary["apps"]["vendor-managed-inventory"]["matchedSourceAlerts"], 2)
+                    self.assertEqual(summary["apps"]["vendor-managed-inventory"]["negativeProbesPassed"], 2)
+                    self.assertTrue(summary["apps"]["vendor-managed-inventory"]["protocol311Parity"])
                     self.assertEqual(summary["apps"]["chess-room-booking"]["derivedOccupanciesMatched"], 1)
                     self.assertEqual(summary["apps"]["chess-room-booking"]["derivedOrderEventsMatched"], 1)
                     self.assertEqual(summary["apps"]["chess-room-booking"]["negativeProbesPassed"], 2)

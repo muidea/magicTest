@@ -138,10 +138,94 @@ def validate_source(root: Path = MODEL_ROOT):
                 raise ValueError(f"endpoint template {template.get('key')} cannot include human-only roles: {bad_roles}")
 
     readiness = read_json(root / "definition/readiness.json")
-    if enabled != readiness["enabledCapabilities"] or readiness["liveReady"] or readiness["businessReady"]:
+    total_fields = sum(len(e.get("fields", [])) for e in entities)
+    if (
+        enabled != readiness["enabledCapabilities"]
+        or readiness.get("entityCount") != 12
+        or readiness.get("fieldCount") != total_fields
+        or total_fields != 168
+        or readiness.get("pageCount") != len(pages.get("pages", []))
+        or readiness.get("entityActionCount") != len(declared_action_pairs)
+        or len(declared_action_pairs) != 25
+        or len(templates) != 5
+        or readiness["liveReady"]
+        or readiness["businessReady"]
+    ):
         raise ValueError("capability readiness mismatch")
-    if pages.get("navigationMode") != "tree" or len(pages.get("navigation", [])) != 5 or len(pages.get("pages", [])) != 24:
-        raise ValueError("pages must declare navigationMode=tree with 5 groups and 24 pages")
+    if (
+        pages.get("navigationMode") != "tree"
+        or len(pages.get("navigation", [])) != 5
+        or len(pages.get("pages", [])) != 24
+        or len(pages.get("dataSources", [])) != 37
+    ):
+        raise ValueError("pages must declare navigationMode=tree with 5 groups, 24 pages, and 37 dataSources")
+
+    entities_by_name = {e["name"]: e for e in entities}
+    ack_action = next(
+        (act for act in entities_by_name["inventoryAlert"].get("writeRules", {}).get("actions", []) if act.get("key") == "acknowledge"),
+        None,
+    )
+    if not ack_action or ack_action.get("nonBlankInputs") != ["ackNote"]:
+        raise ValueError("inventoryAlert.acknowledge must declare nonBlankInputs=['ackNote']")
+
+    pages_by_key = {pg["key"]: pg for pg in pages.get("pages", [])}
+    screen_comps = {c["key"]: c for c in pages_by_key["screen"].get("components", [])}
+    screen_shelves = screen_comps.get("screen-shelves", {})
+    if "shelfUtilization" not in screen_shelves.get("properties", {}).get("metrics", []):
+        raise ValueError("screen-shelves must expose shelfUtilization metric")
+
+    consignment_comps = {c["key"]: c for c in pages_by_key["consignments"].get("components", [])}
+    if consignment_comps.get("consignment-detail", {}).get("properties", {}).get("actions") != [
+        "consignmentNote.create",
+        "consignmentNote.update",
+        "consignmentNote.delete",
+    ]:
+        raise ValueError("consignment-detail must declare create/update/delete actions")
+
+    entity_views = pages.get("entityViews", {})
+    if "form" in entity_views.get("/inventory/consignmentNote", {}):
+        raise ValueError("entityViews[/inventory/consignmentNote] must not define inline form when routing to external pages")
+
+    store_edit_ro = pages_by_key["store-edit"]["components"][0]["properties"].get("readonlyFields", [])
+    inventory_edit_ro = pages_by_key["inventory-edit"]["components"][0]["properties"].get("readonlyFields", [])
+    if "code" not in store_edit_ro or "skuCode" not in inventory_edit_ro:
+        raise ValueError("store-edit and inventory-edit must keep immutable codes in readonlyFields")
+
+    action_managed = {
+        "warehouse",
+        "shelf",
+        "product",
+        "productSpec",
+        "store",
+        "storeInventory",
+        "replenishmentOrder",
+        "inventoryAlert",
+    }
+    for ename, entity_doc in entities_by_name.items():
+        ep = f"/{app['pkgPrefix']}/{ename}"
+        view_fields = {f["name"]: f for f in entity_views.get(ep, {}).get("fields", [])}
+        wr = entity_doc.get("writeRules", {})
+        if ename == "inventoryAlert":
+            for fname, vf in view_fields.items():
+                if not (vf.get("readonly") and vf.get("hiddenInCreate") and vf.get("hiddenInUpdate")):
+                    raise ValueError(f"inventoryAlert entityView field {fname} must be readonly and hidden in forms")
+        elif ename in action_managed:
+            reserved = {"status"}
+            for act in wr.get("actions", []):
+                if act.get("timeField"):
+                    reserved.add(act["timeField"])
+                if act.get("subjectField"):
+                    reserved.add(act["subjectField"])
+                reserved.update(act.get("inputFields") or [])
+            for fname in sorted(reserved):
+                vf = view_fields.get(fname, {})
+                if not (vf.get("readonly") and vf.get("hiddenInCreate") and vf.get("hiddenInUpdate")):
+                    raise ValueError(f"{ename}.{fname} must be readonly and hidden in create/update entityViews")
+        elif wr.get("appendOnly"):
+            for fname, vf in view_fields.items():
+                if fname not in ("id", "version") and not vf.get("hiddenInUpdate"):
+                    raise ValueError(f"appendOnly {ename}.{fname} must have hiddenInUpdate=true")
+
     return profile
 
 

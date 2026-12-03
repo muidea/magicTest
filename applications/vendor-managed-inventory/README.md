@@ -8,8 +8,8 @@
 ## 1. 应用资产与能力概览
 
 - **标识与前缀**：`name="vendor-managed-inventory"`、`showName="供应商库存与补货管理"`、`pkgPrefix="inventory"`（UUID `7c4a91e6b2d84f039a5e1d8c6f3b2041`）
-- **模型规模**：12 实体（168 字段）、`consignmentNote` 4 类内建功能块与 `supplier` `operationlog`、`movement-alert` + `line-alert` 双 Go `CreateEffect` 派生、`store.shelfIds`/`storeInventory.shelfIds` 同仓断言、25 具名动作、5 类 CAS 模板、26 页 / 40 数据源
-- **接入服务**：4 个互不相交功能域 Gateway 服务（`inventory_catalog_service`、`inventory_warehouse_service`、`store_inventory_service`、`replenishment_order_service`）；MQTT 接入 `stockMovement` 与 `replenishmentLine`
+- **模型规模**：12 实体（168 字段）、`consignmentNote` 4 类内建功能块与 `supplier` `operationlog`、`movement-alert` + `line-alert` 双 Go `CreateEffect` 派生、`store.shelfIds`/`storeInventory.shelfIds` 同仓断言、25 具名动作、5 类 CAS 模板、24 页 / 37 数据源
+- **接入服务**：4 个互不相交功能域 Gateway 服务（`inventory_catalog_service`、`inventory_warehouse_service`、`store_inventory_service`、`replenishment_order_service`）；`replay` 模式覆盖 25/25 动作、调拨单与供应商 `PUT` 更新、派生告警分流（`acknowledge`/`resolve`）、深层回读与 6 项负向探针；MQTT 5.0/3.1.1 接入 `stockMovement` 与 `replenishmentLine` 并核对双源告警派生
 
 ## 2. 应用定义与打包
 

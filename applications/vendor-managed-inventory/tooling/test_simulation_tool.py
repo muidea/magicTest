@@ -31,6 +31,14 @@ MOCK_ACTION_IDENTITY = {
 }
 
 
+def _load_entity_rules() -> dict[str, dict]:
+    entities_dir = simulation_tool.MODEL_ROOT / "definition/application/entities"
+    return {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in entities_dir.glob("*.json")}
+
+
+ENTITY_RULES = _load_entity_rules()
+
+
 class _MockDomainGatewayHandler(BaseHTTPRequestHandler):
     state: dict = {}
 
@@ -50,15 +58,21 @@ class _MockDomainGatewayHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def _auth_gateway(self, svc_key: str) -> bool:
+        state = self.__class__.state
+        if self.headers.get("Authorization") != f"ApiKey {state['keys'].get(svc_key)}":
+            self._send_json(401, {"error": {"message": "API key is inactive or invalid"}})
+            return False
+        return True
+
     def do_GET(self):  # noqa: N802
         parsed = urlsplit(self.path)
         parts = [p for p in parsed.path.split("/") if p]
+        state = self.__class__.state
         # /api/v1/gateway/services/<svc_key>/<entity>_query
         if len(parts) == 6 and parts[:4] == ["api", "v1", "gateway", "services"] and parts[5].endswith("_query"):
             svc_key, entity = parts[4], parts[5][: -len("_query")]
-            state = self.__class__.state
-            if self.headers.get("Authorization") != f"ApiKey {state['keys'].get(svc_key)}":
-                self._send_json(401, {"error": {"message": "API key is inactive or invalid"}})
+            if not self._auth_gateway(svc_key):
                 return
             state["calls"].append(("GET", svc_key, entity))
             allowed = state["allowed_entities"].get(svc_key, set())
@@ -68,6 +82,23 @@ class _MockDomainGatewayHandler(BaseHTTPRequestHandler):
             rows = state["records"].get(entity, [])
             self._send_json(200, {"values": rows, "pagination": {"total": len(rows)}})
             return
+
+        # /api/v1/gateway/services/<svc_key>/<entity>_get/<id>
+        if len(parts) == 7 and parts[:4] == ["api", "v1", "gateway", "services"] and parts[5].endswith("_get"):
+            svc_key, entity, raw_id = parts[4], parts[5][: -len("_get")], parts[6]
+            if not self._auth_gateway(svc_key):
+                return
+            if entity not in state["allowed_entities"].get(svc_key, set()):
+                self._send_json(404, {"error": {"message": f"entity {entity} not bound to {svc_key}"}})
+                return
+            rec = next((r for r in state["records"].get(entity, []) if str(r["id"]) == str(raw_id)), None)
+            if rec is None:
+                self._send_json(404, {"error": {"message": f"{entity}:{raw_id} not found"}})
+                return
+            state["calls"].append(("GET_ONE", svc_key, entity, int(rec["id"])))
+            self._send_json(200, {"value": rec})
+            return
+
         self._send_json(404, {"error": {"message": "not found"}})
 
     def do_POST(self):  # noqa: N802
@@ -79,16 +110,23 @@ class _MockDomainGatewayHandler(BaseHTTPRequestHandler):
         # /api/v1/gateway/services/<svc_key>/<entity>_create
         if len(parts) == 6 and parts[:4] == ["api", "v1", "gateway", "services"] and parts[5].endswith("_create"):
             svc_key, entity = parts[4], parts[5][: -len("_create")]
-            if self.headers.get("Authorization") != f"ApiKey {state['keys'].get(svc_key)}":
-                self._send_json(401, {"error": {"message": "API key is inactive or invalid"}})
+            if not self._auth_gateway(svc_key):
                 return
             if entity not in state["allowed_entities"].get(svc_key, set()):
                 self._send_json(404, {"error": {"message": f"entity {entity} not bound to {svc_key}"}})
+                return
+            model = ENTITY_RULES.get(entity, {})
+            caps = {c["key"]: c["enabled"] for c in model.get("serviceExpose", {}).get("capabilities", [])}
+            if not caps.get("create", False):
+                self._send_json(403, {"error": {"message": f"{entity}_create disabled"}})
                 return
             for forbidden_audit in ("createdAt", "updatedAt", "updatedBy"):
                 assert forbidden_audit not in body, f"{entity}_create should not pass manual audit field {forbidden_audit}"
             if entity == "consignmentNote":
                 assert not body.get("noteNo"), "consignmentNote create must omit codeGenerator noteNo"
+            if entity == "shelf" and int(body.get("usedCapacity", 0)) > int(body.get("capacity", 0)):
+                self._send_json(400, {"error": {"message": "usedCapacity must be <= capacity"}})
+                return
             if entity in ("store", "storeInventory") and body.get("shelfIds"):
                 wh_id = int(body["warehouseId"]["id"])
                 shelves = {r["id"]: r for r in state["records"].get("shelf", [])}
@@ -107,21 +145,47 @@ class _MockDomainGatewayHandler(BaseHTTPRequestHandler):
             new_id = state["next_id"]
             state["next_id"] += 1
             record = {"id": new_id, "version": 1, **body}
+            wr_state = model.get("writeRules", {}).get("state")
+            if wr_state and not record.get(wr_state["field"]):
+                record[wr_state["field"]] = wr_state["initial"]
             if entity == "consignmentNote":
                 record["noteNo"] = f"CN-20261202-{new_id:04d}"
-            elif entity == "replenishmentOrder":
-                record["status"] = "pending_approval"
-            elif entity == "storeInventory":
-                record["status"] = "on_shelf"
             state["records"].setdefault(entity, []).append(record)
             if entity == "stockMovement" and (
                 (body.get("direction") == "in" and int(body.get("quantity") or 0) >= 100)
                 or (body.get("direction") == "out" and int(body.get("quantity") or 0) >= 50)
                 or float(body.get("quantity") or 0) * float(body.get("unitPrice") or 0) >= 5000
             ):
-                state["records"].setdefault("inventoryAlert", []).append({"id": 900 + new_id, "version": 1, "source": "stockMovement"})
+                qty = int(body.get("quantity") or 0)
+                price = float(body.get("unitPrice") or 0)
+                sev = "critical" if qty >= 500 or qty * price >= 20000 else "warning"
+                aid = 9000 + new_id
+                state["records"].setdefault("inventoryAlert", []).append({
+                    "id": aid,
+                    "version": 1,
+                    "alertCode": f"VMI-MV-mockdep-{body['lineNo']}",
+                    "storeId": body["storeId"],
+                    "inventoryId": body["inventoryId"],
+                    "severity": sev,
+                    "status": "open",
+                    "message": f"流水 {body['lineNo']} 触发告警",
+                    "source": "stockMovement",
+                })
             if entity == "replenishmentLine" and float(body.get("subtotal") or 0) >= 1000:
-                state["records"].setdefault("inventoryAlert", []).append({"id": 900 + new_id, "version": 1, "source": "replenishmentLine"})
+                sub = float(body.get("subtotal") or 0)
+                sev = "critical" if sub >= 5000 else "warning"
+                aid = 9000 + new_id
+                state["records"].setdefault("inventoryAlert", []).append({
+                    "id": aid,
+                    "version": 1,
+                    "alertCode": f"VMI-RL-mockdep-{body['itemCode']}",
+                    "storeId": body["storeId"],
+                    "inventoryId": body["inventoryId"],
+                    "severity": sev,
+                    "status": "open",
+                    "message": f"补货明细 {body['itemCode']} 触发预警",
+                    "source": "replenishmentLine",
+                })
             self._send_json(
                 200,
                 {
@@ -153,25 +217,46 @@ class _MockDomainGatewayHandler(BaseHTTPRequestHandler):
             ent_name = str(body.get("entity") or "").rsplit("/", 1)[-1]
             act_name = body.get("action")
             rec_id = int(body.get("id") or 0)
-            new_status = ""
-            for rec in state["records"].get(ent_name, []):
-                if rec["id"] == rec_id:
-                    rec["version"] += 1
-                    if ent_name == "storeInventory" and act_name == "mark-low-stock":
-                        new_status = "low_stock"
-                    elif ent_name == "replenishmentOrder":
-                        if act_name == "cancel":
-                            fields = {f["name"]: f["value"] for f in (body.get("fields") or [])}
-                            assert str(fields.get("cancelReason") or "").strip(), "cancel requires non-blank cancelReason"
-                        new_status = {
-                            "approve": "approved",
-                            "start-fulfill": "fulfilling",
-                            "complete": "completed",
-                            "cancel": "canceled",
-                        }[act_name]
-                    rec["status"] = new_status
+            expected = int(body.get("expectedVersion") or 0)
+
+            model = ENTITY_RULES.get(ent_name, {})
+            act_rule = next((a for a in model.get("writeRules", {}).get("actions", []) if a["key"] == act_name), None)
+            if act_rule is None:
+                self._send_json(400, {"error": {"message": f"unknown action {ent_name}.{act_name}"}})
+                return
+
+            req_fields = body.get("fields") or []
+            req_field_map = {f["name"]: f["value"] for f in req_fields}
+            declared_inputs = list(act_rule.get("inputFields") or [])
+            if set(req_field_map) != set(declared_inputs):
+                self._send_json(400, {"error": {"message": f"inputFields mismatch on {ent_name}.{act_name}: expected {declared_inputs}, got {list(req_field_map)}"}})
+                return
+            for req_nonblank in (act_rule.get("nonBlankInputs") or []):
+                if not str(req_field_map.get(req_nonblank) or "").strip():
+                    self._send_json(400, {"error": {"message": f"nonBlankInput {req_nonblank} missing"}})
+                    return
+
+            rec = next((r for r in state["records"].get(ent_name, []) if r["id"] == rec_id), None)
+            if rec is None:
+                self._send_json(404, {"error": {"message": f"{ent_name}:{rec_id} not found"}})
+                return
+            if int(rec["version"]) != expected:
+                self._send_json(409, {"error": {"message": f"version conflict on {ent_name}:{rec_id}: expected {expected}, actual {rec['version']}"}})
+                return
+            allowed_from = act_rule.get("fromStates") or ([act_rule["from"]] if act_rule.get("from") else [])
+            if str(rec.get("status") or "") not in allowed_from:
+                self._send_json(400, {"error": {"message": f"illegal state {rec.get('status')} for {ent_name}.{act_name}"}})
+                return
+
+            new_status = act_rule["to"]
+            rec["version"] += 1
+            rec["status"] = new_status
+            rec[act_rule["timeField"]] = "2026-11-01T00:05:00Z"
+            rec[act_rule["subjectField"]] = "account:vendor-managed-inventory-sim-operator"
+            for in_name, in_val in req_field_map.items():
+                rec[in_name] = in_val
+
             state["action_calls"].append((body.get("entity"), act_name, body.get("id")))
-            expected = int(body.get("expectedVersion") or 1)
             self._send_json(
                 200,
                 {
@@ -191,6 +276,129 @@ class _MockDomainGatewayHandler(BaseHTTPRequestHandler):
 
         self._send_json(404, {"error": {"message": "not found"}})
 
+    def do_PUT(self):  # noqa: N802
+        parsed = urlsplit(self.path)
+        parts = [p for p in parsed.path.split("/") if p]
+        state = self.__class__.state
+        body = self._read_json()
+        # /api/v1/gateway/services/<svc_key>/<entity>_update/<id>
+        if len(parts) == 7 and parts[:4] == ["api", "v1", "gateway", "services"] and parts[5].endswith("_update"):
+            svc_key, entity, raw_id = parts[4], parts[5][: -len("_update")], parts[6]
+            if not self._auth_gateway(svc_key):
+                return
+            if entity not in state["allowed_entities"].get(svc_key, set()):
+                self._send_json(404, {"error": {"message": f"entity {entity} not bound to {svc_key}"}})
+                return
+            model = ENTITY_RULES.get(entity, {})
+            wr = model.get("writeRules", {})
+            if wr.get("appendOnly"):
+                self._send_json(403, {"error": {"message": f"appendOnly entity {entity} cannot be updated"}})
+                return
+            for imm in (wr.get("immutable") or []):
+                if imm in body:
+                    self._send_json(400, {"error": {"message": f"immutable field {imm} passed on update"}})
+                    return
+            rec = next((r for r in state["records"].get(entity, []) if str(r["id"]) == str(raw_id)), None)
+            if rec is None:
+                self._send_json(404, {"error": {"message": f"{entity}:{raw_id} not found"}})
+                return
+            expected_ver = int(body.get("version") or 0)
+            if expected_ver != int(rec["version"]):
+                self._send_json(409, {"error": {"message": "version mismatch on update"}})
+                return
+            if "status" in body:
+                ed_trans = (wr.get("state") or {}).get("editableTransitions") or []
+                cur_status = rec.get("status")
+                if not any(t["from"] == cur_status and t["to"] == body["status"] for t in ed_trans):
+                    self._send_json(400, {"error": {"message": f"illegal editable transition {cur_status} -> {body['status']}"}})
+                    return
+            for k, v in body.items():
+                if k != "version":
+                    rec[k] = v
+            rec["version"] += 1
+            state["calls"].append(("PUT", svc_key, entity, int(rec["id"])))
+            self._send_json(
+                200,
+                {
+                    "value": rec,
+                    "receipt": {
+                        "apiVersion": "magic.entity-value-write/v1",
+                        "identity": MOCK_GATEWAY_IDENTITY,
+                        "id": rec["id"],
+                        "version": rec["version"],
+                    },
+                },
+            )
+            return
+        self._send_json(404, {"error": {"message": "not found"}})
+
+    def do_DELETE(self):  # noqa: N802
+        parsed = urlsplit(self.path)
+        parts = [p for p in parsed.path.split("/") if p]
+        state = self.__class__.state
+        # /api/v1/gateway/services/<svc_key>/<entity>_delete/<id>?expectedVersion=N
+        if len(parts) == 7 and parts[:4] == ["api", "v1", "gateway", "services"] and parts[5].endswith("_delete"):
+            svc_key, entity, raw_id = parts[4], parts[5][: -len("_delete")], parts[6]
+            if not self._auth_gateway(svc_key):
+                return
+            if entity not in state["allowed_entities"].get(svc_key, set()):
+                self._send_json(404, {"error": {"message": f"entity {entity} not bound to {svc_key}"}})
+                return
+            qs = parse_qs(parsed.query)
+            expected_ver = int((qs.get("expectedVersion") or ["0"])[0])
+            rows = state["records"].get(entity, [])
+            rec = next((r for r in rows if str(r["id"]) == str(raw_id)), None)
+            if rec is None:
+                self._send_json(404, {"error": {"message": f"{entity}:{raw_id} not found"}})
+                return
+            if expected_ver != int(rec["version"]):
+                self._send_json(409, {"error": {"message": "version mismatch on delete"}})
+                return
+            rows.remove(rec)
+            state["calls"].append(("DELETE", svc_key, entity, int(rec["id"])))
+            self._send_json(
+                200,
+                {
+                    "receipt": {
+                        "apiVersion": "magic.entity-value-write/v1",
+                        "identity": MOCK_GATEWAY_IDENTITY,
+                        "id": int(rec["id"]),
+                        "version": expected_ver,
+                    }
+                },
+            )
+            return
+        self._send_json(404, {"error": {"message": "not found"}})
+
+
+def _start_mock_server(state: dict) -> tuple[HTTPServer, str]:
+    _MockDomainGatewayHandler.state = state
+    server = HTTPServer(("127.0.0.1", 0), _MockDomainGatewayHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, f"http://127.0.0.1:{server.server_port}"
+
+
+def _write_service_config(tmp_path: Path, base: str, state: dict) -> tuple[Path, Path]:
+    sec_dir = tmp_path / "secrets"
+    sec_dir.mkdir(mode=0o700, exist_ok=True)
+    services_cfg = {}
+    for svc in simulation_tool.DOMAIN_SERVICES:
+        svc_key = svc["key"]
+        kpath = sec_dir / f"{svc_key}.key"
+        kpath.write_text(state["keys"][svc_key] + "\n", encoding="utf-8")
+        os.chmod(kpath, 0o600)
+        services_cfg[svc_key] = {
+            "serviceUrl": f"{base}/api/v1/gateway/services/{svc_key}",
+            "apiKeyFile": str(kpath),
+        }
+    tok_path = sec_dir / "operator.token"
+    tok_path.write_text(state["action_token"] + "\n", encoding="utf-8")
+    os.chmod(tok_path, 0o600)
+    smap_path = tmp_path / "service-map.json"
+    smap_path.write_text(json.dumps({"services": services_cfg}), encoding="utf-8")
+    return smap_path, tok_path
+
 
 class VendorManagedInventorySimulationToolTests(unittest.TestCase):
     def test_domain_service_partition_matches_model_entities(self):
@@ -203,6 +411,17 @@ class VendorManagedInventorySimulationToolTests(unittest.TestCase):
         second = simulation_tool.simulation_plan("2026-11-01T08:00:00+08:00", "FIXED1")
         self.assertEqual(first, second)
         self.assertEqual(len(first["domainServices"]), 4)
+        self.assertEqual(len(first["creates"]), 20)
+        self.assertEqual(len(first["actions"]), 6)
+
+        replay = simulation_tool.simulation_plan("2026-11-01T00:00:00Z", "RPL1", mode="replay")
+        self.assertEqual(replay["expectedAlertCount"], 4)
+        covered_pairs = {(a["entity"], a["action"]) for a in replay["actions"]} | {
+            (a["entity"], a["action"]) for a in replay["alertTriageSteps"]
+        }
+        self.assertEqual(len(covered_pairs), 25)
+        self.assertGreaterEqual(len(replay["updateSteps"]), 8)
+
         live_a = simulation_tool.simulation_plan(mode="live-stream")
         live_b = simulation_tool.simulation_plan(mode="live-stream")
         self.assertNotEqual(live_a["runId"], live_b["runId"])
@@ -213,7 +432,7 @@ class VendorManagedInventorySimulationToolTests(unittest.TestCase):
                 self.assertLessEqual(simulation_tool.parse_utc(occ), now_utc)
 
         seen_keys: set[str] = set()
-        for step in (*first["creates"], *first["postActionCreates"]):
+        for step in (*replay["creates"], *replay["postActionCreates"]):
             self.assertEqual(step["serviceKey"], simulation_tool.service_key_for_entity(step["entity"]))
 
             def check_refs(val):
@@ -241,34 +460,11 @@ class VendorManagedInventorySimulationToolTests(unittest.TestCase):
             "action_calls": [],
             "next_id": 100,
         }
-        _MockDomainGatewayHandler.state = state
-        server = HTTPServer(("127.0.0.1", 0), _MockDomainGatewayHandler)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        base = f"http://127.0.0.1:{server.server_port}"
-
+        server, base = _start_mock_server(state)
         try:
             with tempfile.TemporaryDirectory(prefix="inventory-sim-test-") as tmp:
                 tmp_path = Path(tmp)
-                sec_dir = tmp_path / "secrets"
-                sec_dir.mkdir(mode=0o700)
-                services_cfg = {}
-                for svc in simulation_tool.DOMAIN_SERVICES:
-                    svc_key = svc["key"]
-                    kpath = sec_dir / f"{svc_key}.key"
-                    kpath.write_text(state["keys"][svc_key] + "\n", encoding="utf-8")
-                    os.chmod(kpath, 0o600)
-                    services_cfg[svc_key] = {
-                        "serviceUrl": f"{base}/api/v1/gateway/services/{svc_key}",
-                        "apiKeyFile": str(kpath),
-                    }
-
-                tok_path = sec_dir / "operator.token"
-                tok_path.write_text(state["action_token"] + "\n", encoding="utf-8")
-                os.chmod(tok_path, 0o600)
-
-                smap_path = tmp_path / "service-map.json"
-                smap_path.write_text(json.dumps({"services": services_cfg}), encoding="utf-8")
+                smap_path, tok_path = _write_service_config(tmp_path, base, state)
                 plan_path = tmp_path / "plan.json"
                 state_dir = tmp_path / "state"
 
@@ -303,48 +499,14 @@ class VendorManagedInventorySimulationToolTests(unittest.TestCase):
                 cn_row = state["records"]["consignmentNote"][0]
                 self.assertTrue(cn_row["noteNo"].startswith("CN-"))
 
-                # Negative check: store referencing shelf in mismatched warehouse must be rejected (HTTP 409).
-                wh_main_id = state["records"]["warehouse"][0]["id"]
-                wh2 = {"id": 999, "code": "VMI-WH-OTHER", "name": "Foreign Warehouse"}
-                state["records"]["warehouse"].append(wh2)
-                state["records"]["shelf"].append({"id": 998, "code": "VMI-SH-OTHER", "warehouseId": {"id": 999}})
-                bad_store_plan = {
-                    "runId": "BADSHELF",
-                    "creates": [
-                        {
-                            "key": "store:bad",
-                            "entity": "store",
-                            "serviceKey": "store_inventory_service",
-                            "values": {"code": "ST-BAD", "name": "Mismatch", "city": "上海", "warehouseId": {"id": wh_main_id}, "shelfIds": [{"id": 998}]},
-                        }
-                    ],
-                    "actions": [],
-                    "postActionCreates": [],
-                    "expectedAlertCount": 0,
-                }
-                bad_plan_path = tmp_path / "bad-plan.json"
-                bad_plan_path.write_text(json.dumps(bad_store_plan), encoding="utf-8")
-                with self.assertRaisesRegex(simulation_tool.Failure, "HTTP 409"):
-                    simulation_tool._execute_create_batch(
-                        bad_store_plan["creates"],
-                        simulation_tool.load_service_routes(
-                            type("Args", (), {"service_map": str(smap_path), "service_url": "", "api_key_file": None})()
-                        ),
-                        simulation_tool._build_opener(None, False),
-                        "BADSHELF",
-                        {},
-                        {},
-                        [],
-                        {"identity": None},
-                        tmp_path / "bad-journal.json",
-                        set(),
-                    )
-
-                # Full verify passes all 4 domain services + isolation negative probe (HTTP 404).
+                # Full verify passes all 4 domain services + readback + negative probes + isolation check.
                 self.assertEqual(
                     simulation_tool.main([
                         "--plan", str(plan_path),
                         "--service-map", str(smap_path),
+                        "--action-url", f"{base}/api/v1/apps/entity/action/execute/",
+                        "--action-token-file", str(tok_path),
+                        "--state-dir", str(state_dir),
                         "--wait-seconds", "5",
                         "verify",
                     ]),
@@ -358,9 +520,137 @@ class VendorManagedInventorySimulationToolTests(unittest.TestCase):
                     simulation_tool.main([
                         "--plan", str(plan_path),
                         "--service-map", str(smap_path),
+                        "--state-dir", str(state_dir),
                         "--domains", "warehouse",
                         "verify",
                     ])
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_replay_full_25_actions_updates_alert_triage_and_delete(self):
+        state = {
+            "keys": {svc["key"]: f"secret-{svc['domain']}" for svc in simulation_tool.DOMAIN_SERVICES},
+            "allowed_entities": {svc["key"]: set(svc["entities"]) for svc in simulation_tool.DOMAIN_SERVICES},
+            "action_token": "tok-inventory-operator",
+            "records": {},
+            "calls": [],
+            "action_calls": [],
+            "next_id": 200,
+        }
+        server, base = _start_mock_server(state)
+        try:
+            with tempfile.TemporaryDirectory(prefix="inventory-replay-test-") as tmp:
+                tmp_path = Path(tmp)
+                smap_path, tok_path = _write_service_config(tmp_path, base, state)
+                plan_path = tmp_path / "replay-plan.json"
+                state_dir = tmp_path / "state"
+
+                self.assertEqual(
+                    simulation_tool.main([
+                        "--mode", "replay",
+                        "--anchor-utc", "2026-11-01T00:00:00Z",
+                        "--run-id", "VMI25ACT",
+                        "--output", str(plan_path),
+                        "plan",
+                    ]),
+                    0,
+                )
+                run_args = [
+                    "--mode", "replay",
+                    "--plan", str(plan_path),
+                    "--service-map", str(smap_path),
+                    "--action-url", f"{base}/api/v1/apps/entity/action/execute/",
+                    "--action-token-file", str(tok_path),
+                    "--state-dir", str(state_dir),
+                    "--alert-wait-seconds", "5",
+                    "run",
+                ]
+                self.assertEqual(simulation_tool.main(run_args), 0)
+
+                executed_pairs = {(ent.rsplit("/", 1)[-1], act) for ent, act, _ in state["action_calls"]}
+                expected_all_25 = {
+                    (ent, act["key"])
+                    for ent, doc in ENTITY_RULES.items()
+                    for act in doc.get("writeRules", {}).get("actions", [])
+                }
+                self.assertEqual(executed_pairs, expected_all_25)
+                self.assertEqual(len(executed_pairs), 25)
+
+                # Verify all 5 replenishmentOrder statuses and all 4 storeInventory statuses exist
+                order_statuses = {r["status"] for r in state["records"]["replenishmentOrder"]}
+                self.assertEqual(order_statuses, {"pending_approval", "approved", "fulfilling", "completed", "canceled"})
+                inv_statuses = {r["status"] for r in state["records"]["storeInventory"]}
+                self.assertEqual(inv_statuses, {"on_shelf", "low_stock", "out_of_stock", "off_shelf"})
+                # Verify alert triage leaves open, acknowledged, and resolved alerts
+                alert_statuses = {r["status"] for r in state["records"]["inventoryAlert"]}
+                self.assertEqual(alert_statuses, {"open", "acknowledged", "resolved"})
+
+                # Verify PUT updateSteps applied (consignmentNote completed/submitted + supplier archived + shelf/stockCount)
+                put_calls = [c for c in state["calls"] if c[0] == "PUT"]
+                self.assertEqual(len(put_calls), 8)
+                cn_statuses = sorted(r["status"] for r in state["records"]["consignmentNote"])
+                self.assertEqual(cn_statuses, ["completed", "submitted"])
+                self.assertTrue(all(r["noteNo"].startswith("CN-") for r in state["records"]["consignmentNote"]))
+
+                # Run verify (deep readback + all 6 negative probes)
+                verify_res = simulation_tool.verify_plan(
+                    type("Args", (), {
+                        "service_map": str(smap_path),
+                        "service_url": "",
+                        "api_key_file": None,
+                        "domains": None,
+                        "plan": str(plan_path),
+                        "state_dir": str(state_dir),
+                        "action_url": f"{base}/api/v1/apps/entity/action/execute/",
+                        "action_token_file": str(tok_path),
+                        "ca_file": None,
+                        "trust_leaf": False,
+                        "wait_seconds": 5,
+                        "skip_isolation_check": False,
+                    })()
+                )
+                self.assertEqual(verify_res["readback"]["updatesVerified"], 8)
+                self.assertGreaterEqual(verify_res["readback"]["actionsVerified"], 31)
+                self.assertEqual(
+                    set(verify_res["negativeProbes"].keys()),
+                    {
+                        "crossDomainIsolation",
+                        "derivedReadonlyAlertCreate",
+                        "crossWarehouseShelfAssertion",
+                        "shelfCapacityCheck",
+                        "staleVersionAction",
+                        "terminalStateAction",
+                    },
+                )
+
+                # Idempotent resume does not issue duplicate writes or actions
+                before_calls = len(state["calls"])
+                before_actions = len(state["action_calls"])
+                self.assertEqual(simulation_tool.main(run_args), 0)
+                self.assertEqual(len(state["calls"]), before_calls)
+                self.assertEqual(len(state["action_calls"]), before_actions)
+
+                # Exercise DELETE protocol support on consignmentNote:cn2
+                plan_doc = json.loads(plan_path.read_text(encoding="utf-8"))
+                plan_doc["deleteSteps"] = [{"key": "del:cn2", "targetKey": "consignmentNote:cn2", "entity": "consignmentNote"}]
+                del_plan_path = tmp_path / "delete-plan.json"
+                del_plan_path.write_text(json.dumps(plan_doc), encoding="utf-8")
+                self.assertEqual(
+                    simulation_tool.main([
+                        "--mode", "replay",
+                        "--plan", str(del_plan_path),
+                        "--service-map", str(smap_path),
+                        "--action-url", f"{base}/api/v1/apps/entity/action/execute/",
+                        "--action-token-file", str(tok_path),
+                        "--state-dir", str(state_dir),
+                        "run",
+                    ]),
+                    0,
+                )
+                delete_calls = [c for c in state["calls"] if c[0] == "DELETE"]
+                self.assertEqual(len(delete_calls), 1)
+                self.assertEqual(len(state["records"]["consignmentNote"]), 1)
         finally:
             server.shutdown()
             server.server_close()
@@ -376,32 +666,11 @@ class VendorManagedInventorySimulationToolTests(unittest.TestCase):
             "action_calls": [],
             "next_id": 100,
         }
-        _MockDomainGatewayHandler.state = state
-        server = HTTPServer(("127.0.0.1", 0), _MockDomainGatewayHandler)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        base = f"http://127.0.0.1:{server.server_port}"
-
+        server, base = _start_mock_server(state)
         try:
             with tempfile.TemporaryDirectory(prefix="inventory-sim-err-") as tmp:
                 tmp_path = Path(tmp)
-                sec_dir = tmp_path / "secrets"
-                sec_dir.mkdir(mode=0o700)
-                services_cfg = {}
-                for svc in simulation_tool.DOMAIN_SERVICES:
-                    svc_key = svc["key"]
-                    kpath = sec_dir / f"{svc_key}.key"
-                    kpath.write_text(state["keys"][svc_key] + "\n", encoding="utf-8")
-                    os.chmod(kpath, 0o600)
-                    services_cfg[svc_key] = {
-                        "serviceUrl": f"{base}/api/v1/gateway/services/{svc_key}",
-                        "apiKeyFile": str(kpath),
-                    }
-                tok_path = sec_dir / "operator.token"
-                tok_path.write_text(state["action_token"] + "\n", encoding="utf-8")
-                os.chmod(tok_path, 0o600)
-                smap_path = tmp_path / "service-map.json"
-                smap_path.write_text(json.dumps({"services": services_cfg}), encoding="utf-8")
+                smap_path, tok_path = _write_service_config(tmp_path, base, state)
                 plan_path = tmp_path / "plan.json"
                 state_dir = tmp_path / "state"
 

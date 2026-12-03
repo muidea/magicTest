@@ -120,8 +120,19 @@ def e2e_preflight(model_root: Path) -> dict[str, Any]:
         "domainServices": len(replay_plan["domainServices"]),
         "creates": len(replay_plan["creates"]),
         "actions": len(replay_plan["actions"]),
+        "updates": len(replay_plan.get("updateSteps", [])),
+        "alertTriage": len(replay_plan.get("alertTriageSteps", [])),
         "status": "offline-preflight-passed",
     }
+
+
+def _parse_json_stdout(res: dict[str, Any] | None) -> Any:
+    if not res or not res.get("stdout"):
+        return None
+    try:
+        return json.loads(str(res["stdout"]))
+    except json.JSONDecodeError:
+        return None
 
 
 def e2e_live(args: argparse.Namespace, run_subprocess) -> dict[str, Any]:
@@ -142,16 +153,27 @@ def e2e_live(args: argparse.Namespace, run_subprocess) -> dict[str, Any]:
         common_flags.extend(["--ca-file", str(args.ca_file)])
     if args.trust_leaf:
         common_flags.append("--trust-leaf")
-    plan_file = Path(args.vendor_managed_inventory_state_dir) / "plan.json"
-    Path(args.vendor_managed_inventory_state_dir).mkdir(parents=True, exist_ok=True)
-    plan_res = run_subprocess(
-        [sys.executable, "-I", str(vmi_sim), "--mode", args.vendor_managed_inventory_mode, "--output", str(plan_file), "plan"],
-        MAGIC_TEST_ROOT,
-    )
+    state_dir = Path(args.vendor_managed_inventory_state_dir)
+    plan_file = state_dir / "plan.json"
+    journal_file = state_dir / "journal.json"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    if plan_file.is_file() and journal_file.is_file():
+        plan_res = {"returncode": 0, "stdout": "", "stderr": "", "reusedPlan": str(plan_file)}
+    else:
+        plan_res = run_subprocess(
+            [sys.executable, "-I", str(vmi_sim), "--mode", args.vendor_managed_inventory_mode, "--output", str(plan_file), "plan"],
+            MAGIC_TEST_ROOT,
+        )
     run_res = run_subprocess([sys.executable, "-I", str(vmi_sim), "--plan", str(plan_file), *common_flags, "run"], MAGIC_TEST_ROOT) if plan_res["returncode"] == 0 else plan_res
     verify_res = run_subprocess([sys.executable, "-I", str(vmi_sim), "--plan", str(plan_file), "--wait-seconds", "60", *common_flags, "verify"], MAGIC_TEST_ROOT) if run_res["returncode"] == 0 else None
     passed = plan_res["returncode"] == 0 and run_res["returncode"] == 0 and (verify_res is None or verify_res["returncode"] == 0)
-    return {"run": run_res, "verify": verify_res, "passed": passed}
+    return {
+        "run": run_res,
+        "verify": verify_res,
+        "runSummary": _parse_json_stdout(run_res),
+        "verifySummary": _parse_json_stdout(verify_res),
+        "passed": passed,
+    }
 
 
 def deploy_seed_and_verify(

@@ -105,7 +105,11 @@ def run_mqtt_scenario(
     events_observed = 0
     negative_probes_passed = 0
     alerts_observed = 0
+    matched_source_alerts = 0
+    protocol_311_parity = False
     reconnects = 0
+    spike_line_no = ""
+    spike_item_code = ""
 
     with _open_client(
         mqtt_url=mqtt_url,
@@ -224,8 +228,9 @@ def run_mqtt_scenario(
 
             # High-quantity movement scan (>= 100 triggers movement-alert CreateEffect)
             if mode == "replay" or (spike_every > 0 and (idx + 1) % spike_every == 0):
+                spike_line_no = f"VMI-MQTT-MV-{run_id.upper()}-{idx:04d}H"
                 mv_spike: dict[str, Any] = {
-                    "lineNo": f"VMI-MQTT-MV-{run_id.upper()}-{idx:04d}H",
+                    "lineNo": spike_line_no,
                     "direction": "in",
                     "storeId": {"id": store_id},
                     "inventoryId": {"id": inventory_id},
@@ -261,8 +266,9 @@ def run_mqtt_scenario(
                     events_observed += 1
 
                 # High-subtotal replenishmentLine (>= 1000 triggers line-alert CreateEffect)
+                spike_item_code = f"VMI-MQTT-RL-{run_id.upper()}-{idx:04d}"
                 line_payload = {
-                    "itemCode": f"VMI-MQTT-RL-{run_id.upper()}-{idx:04d}",
+                    "itemCode": spike_item_code,
                     "orderId": {"id": open_order_id},
                     "storeId": {"id": store_id},
                     "inventoryId": {"id": inventory_id},
@@ -332,12 +338,62 @@ def run_mqtt_scenario(
                     expected_statuses=("succeeded",), timeout=timeout,
                 )
             alerts = alert_resp.get("values") or []
-            if alerts or mode != "replay":
+            if mode == "replay":
+                mv_matched = [
+                    a for a in alerts
+                    if spike_line_no and spike_line_no in str(a.get("alertCode") or "")
+                ]
+                rl_matched = [
+                    a for a in alerts
+                    if spike_item_code and spike_item_code in str(a.get("alertCode") or "")
+                ]
+                if mv_matched and rl_matched:
+                    for alert_row in (*mv_matched, *rl_matched):
+                        require_cond(str(alert_row.get("severity") or "") in ("info", "warning", "critical"), f"invalid VMI alert severity: {alert_row}")
+                        require_cond(str(alert_row.get("status") or "") == "open", f"expected newly derived VMI alert status=open: {alert_row}")
+                        if alert_row.get("storeId") is not None:
+                            require_cond(extract_id(alert_row.get("storeId")) == store_id, f"mismatched storeId on VMI alert: {alert_row}")
+                        if alert_row.get("inventoryId") is not None:
+                            require_cond(extract_id(alert_row.get("inventoryId")) == inventory_id, f"mismatched inventoryId on VMI alert: {alert_row}")
+                    alerts_observed = len(alerts)
+                    matched_source_alerts = len(mv_matched) + len(rl_matched)
+                    break
+            elif alerts:
                 alerts_observed = len(alerts)
                 break
+            elif mode != "replay":
+                break
             if time.monotonic() >= deadline:
-                raise ScenarioAssertionError("expected derived inventoryAlert rows in vendor-managed-inventory after MQTT spikes")
+                raise ScenarioAssertionError("expected dual-source derived inventoryAlert rows (movement + replenishmentLine) in vendor-managed-inventory after MQTT spikes")
             time.sleep(0.5)
+
+        p311_id = f"vmi-p311-{run_id}"
+        with _open_client(
+            mqtt_url=mqtt_url,
+            namespace=namespace,
+            client_id=p311_id,
+            api_key=inv_key,
+            auth_username=inv_user,
+            protocol="3.1.1",
+            ca_file=ca_file,
+            trust_leaf=trust_leaf,
+            target_address=target_address,
+            timeout=timeout,
+            subscriptions=[f"replies/{p311_id}"],
+        ) as cli_311:
+            _call_and_record(
+                cli_311, ledger, app="vendor-managed-inventory", role="parity-311-storeInventory-query",
+                topic=f"{base}/storeInventory/query", payload={"pageSize": 10},
+                expected_statuses=("succeeded",), timeout=timeout,
+            )
+            _call_and_record(
+                cli_311, ledger, app="vendor-managed-inventory", role="parity-311-neg-alert-create",
+                topic=f"{base}/inventoryAlert/create",
+                payload={"alertCode": f"ALT-311-{run_id}", "storeId": {"id": store_id}, "severity": "warning", "status": "open"},
+                expected_statuses=("rejected",), timeout=timeout,
+            )
+            negative_probes_passed += 1
+            protocol_311_parity = True
 
     return {
         "status": "passed",
@@ -349,5 +405,7 @@ def run_mqtt_scenario(
         "outboundEventsObserved": events_observed,
         "negativeProbesPassed": negative_probes_passed,
         "derivedAlertsObserved": alerts_observed,
+        "matchedSourceAlerts": matched_source_alerts,
+        "protocol311Parity": protocol_311_parity,
         "reconnects": reconnects,
     }
