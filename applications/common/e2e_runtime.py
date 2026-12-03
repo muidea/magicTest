@@ -145,6 +145,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ml-state-dir", type=Path, help="member-loyalty simulator state directory")
     parser.add_argument("--ml-api-key-file", type=Path, help="member-loyalty Gateway API key file (0600)")
     parser.add_argument("--ml-action-token-file", type=Path, help="member-loyalty Apps Bearer token file (0600)")
+    parser.add_argument("--ml-vmi-store-codes", default=None, help="optional comma-separated VMI store codes injected into member-loyalty plan")
     parser.add_argument("--ca-file", type=Path, help="TLS CA / leaf certificate file")
     parser.add_argument("--trust-leaf", action="store_true")
     args = parser.parse_args(argv)

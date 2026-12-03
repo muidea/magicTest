@@ -8,8 +8,8 @@
 ## 1. 应用资产与能力概览
 
 - **标识与前缀**：`name="member-loyalty"`、`showName="渠道会员积分中心"`、`pkgPrefix="memberLoyalty"`（UUID `b411754ba4b45c26bf09d85f4351e43f`）
-- **模型规模**：7 实体（83 字段）、`member` `codeGenerator`+`masking`+`operationlog`、`creditLedger` `totalizator`+`operationlog`、`order-reward` Go `CreateEffect` 奖励派生、9 具名动作、4 类 CAS 模板、16 页 / 20 数据源
-- **接入服务**：Gateway 单服务 `member_loyalty_service`；MQTT 接入实体为 `loyaltyOrderSync`
+- **模型规模**：7 实体（83 字段）、`member` `codeGenerator`+`masking`+`operationlog`、`creditLedger` `totalizator`+`operationlog`、`order-reward` Go `CreateEffect` 奖励派生、9 具名动作、4 类 CAS 模板、15 页 / 19 数据源
+- **接入服务**：Gateway 单服务 `member_loyalty_service`（`replay` 覆盖 9/9 动作、会员 `editableTransitions` 与标量 `PUT` 更新、派生奖励 `issue`/`void`、全量脱敏/回读与 6 项负向探针）；MQTT 5.0/3.1.1 接入实体 `loyaltyOrderSync` 并核对 `standard`/`bonus` 双档位派生
 
 ## 2. 应用定义与打包
 

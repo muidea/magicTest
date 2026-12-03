@@ -27,6 +27,14 @@ MOCK_GATEWAY_IDENTITY = {
 MOCK_ACTION_IDENTITY = {**MOCK_GATEWAY_IDENTITY, "installationId": "1042779181799681"}
 
 
+def _load_entity_rules() -> dict[str, dict]:
+    entities_dir = simulation_tool.MODEL_ROOT / "definition/application/entities"
+    return {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in entities_dir.glob("*.json")}
+
+
+ENTITY_RULES = _load_entity_rules()
+
+
 class _MockLoyaltyGatewayHandler(BaseHTTPRequestHandler):
     state: dict = {}
 
@@ -45,14 +53,20 @@ class _MockLoyaltyGatewayHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def _auth_gateway(self, svc_key: str) -> bool:
+        state = self.__class__.state
+        if svc_key != "member_loyalty_service" or self.headers.get("Authorization") != f"ApiKey {state['api_key']}":
+            self._send_json(401, {"error": {"message": "invalid api key"}})
+            return False
+        return True
+
     def do_GET(self):  # noqa: N802
         parsed = urlsplit(self.path)
         parts = [p for p in parsed.path.split("/") if p]
+        state = self.__class__.state
         if len(parts) == 6 and parts[:4] == ["api", "v1", "gateway", "services"] and parts[5].endswith("_query"):
             svc_key, entity = parts[4], parts[5][: -len("_query")]
-            state = self.__class__.state
-            if svc_key != "member_loyalty_service" or self.headers.get("Authorization") != f"ApiKey {state['api_key']}":
-                self._send_json(401, {"error": {"message": "invalid api key"}})
+            if not self._auth_gateway(svc_key):
                 return
             state["calls"].append(("GET", entity))
             rows = state["records"].get(entity, [])
@@ -60,6 +74,19 @@ class _MockLoyaltyGatewayHandler(BaseHTTPRequestHandler):
                 rows = [{**r, "phone": "***已脱敏***"} for r in rows]
             self._send_json(200, {"values": rows, "pagination": {"total": len(rows)}})
             return
+
+        if len(parts) == 7 and parts[:4] == ["api", "v1", "gateway", "services"] and parts[5].endswith("_get"):
+            svc_key, entity, raw_id = parts[4], parts[5][: -len("_get")], parts[6]
+            if not self._auth_gateway(svc_key):
+                return
+            rec = next((r for r in state["records"].get(entity, []) if str(r["id"]) == str(raw_id)), None)
+            if rec is None:
+                self._send_json(404, {"error": {"message": f"{entity}:{raw_id} not found"}})
+                return
+            state["calls"].append(("GET_ONE", entity, int(rec["id"])))
+            self._send_json(200, {"value": rec})
+            return
+
         self._send_json(404, {"error": {"message": "not found"}})
 
     def do_POST(self):  # noqa: N802
@@ -70,29 +97,57 @@ class _MockLoyaltyGatewayHandler(BaseHTTPRequestHandler):
 
         if len(parts) == 6 and parts[:4] == ["api", "v1", "gateway", "services"] and parts[5].endswith("_create"):
             svc_key, entity = parts[4], parts[5][: -len("_create")]
-            if svc_key != "member_loyalty_service" or self.headers.get("Authorization") != f"ApiKey {state['api_key']}":
-                self._send_json(401, {"error": {"message": "invalid api key"}})
+            if not self._auth_gateway(svc_key):
+                return
+            model = ENTITY_RULES.get(entity, {})
+            caps = {c["key"]: c["enabled"] for c in model.get("serviceExpose", {}).get("capabilities", [])}
+            if not caps.get("create", False):
+                self._send_json(403, {"error": {"message": f"{entity}_create disabled"}})
                 return
             for forbidden in ("createdAt", "updatedAt", "updatedBy"):
                 assert forbidden not in body, f"{entity}_create must not carry manual audit field {forbidden}"
             if entity == "member":
                 assert not body.get("memberNo"), "member create must omit codeGenerator memberNo"
+            if entity == "creditReport":
+                mid = int((body.get("memberId") or {}).get("id") or 0)
+                pkey = str(body.get("periodKey") or "")
+                for existing in state["records"].get("creditReport", []):
+                    ex_mid = int((existing.get("memberId") or {}).get("id") or 0)
+                    if ex_mid == mid and str(existing.get("periodKey") or "") == pkey:
+                        self._send_json(409, {"error": {"message": "uq_ml_report_member_period violated"}})
+                        return
+
             state["calls"].append(("POST", entity))
             new_id = state["next_id"]
             state["next_id"] += 1
             record = {"id": new_id, "version": 1, **body}
+            wr_state = model.get("writeRules", {}).get("state")
+            if wr_state and not record.get(wr_state["field"]):
+                record[wr_state["field"]] = wr_state["initial"]
             if entity == "member":
-                record["memberNo"] = f"ML-20261202-{new_id:04d}"
-                record["status"] = "active"
-            elif entity == "partner":
-                record["status"] = "active"
-            elif entity == "rewardPolicy":
-                record["status"] = "active"
-            elif entity == "creditReport":
-                record["status"] = "open"
+                if state.get("omit_member_no"):
+                    record["memberNo"] = ""
+                else:
+                    record["memberNo"] = f"ML-20261202-{new_id:04d}"
             state["records"].setdefault(entity, []).append(record)
             if entity == "loyaltyOrderSync" and float(body.get("orderAmount") or 0) >= 100.0:
-                state["records"].setdefault("creditReward", []).append({"id": 900 + new_id, "version": 1, "status": "pending"})
+                amt = float(body.get("orderAmount") or 0)
+                tier = "bonus" if amt >= 1000.0 else "standard"
+                mult = 0.10 if amt >= 1000.0 else 0.05
+                pts = max(1.0, round(amt * mult, 2))
+                state["records"].setdefault("creditReward", []).append({
+                    "id": 9000 + new_id,
+                    "version": 1,
+                    "rewardCode": f"ML-RW-mockdep-{body['syncNo']}",
+                    "memberId": body["memberId"],
+                    "policyId": body["policyId"],
+                    "externalStoreCode": body["externalStoreCode"],
+                    "externalOrderNo": body["externalOrderNo"],
+                    "rewardTier": tier,
+                    "rewardPoints": pts,
+                    "status": "pending",
+                    "message": f"门店 {body['externalStoreCode']} 订单 {body['externalOrderNo']} 消费 {amt:.2f} 达成 {tier} 奖励 {pts:.2f} 积分",
+                })
             self._send_json(
                 200,
                 {
@@ -121,16 +176,48 @@ class _MockLoyaltyGatewayHandler(BaseHTTPRequestHandler):
             if state.get("force_action_error"):
                 self._send_json(200, {"error": {"code": 4, "message": "simulated HTTP 200 action failure"}})
                 return
+
             ent_name = str(body.get("entity") or "").rsplit("/", 1)[-1]
             act_name = body.get("action")
             rec_id = int(body.get("id") or 0)
-            new_status = {"suspend": "suspended", "resume": "active", "deactivate": "inactive", "activate": "active", "settle": "settled"}[act_name]
-            for rec in state["records"].get(ent_name, []):
-                if rec["id"] == rec_id:
-                    rec["version"] += 1
-                    rec["status"] = new_status
+            expected = int(body.get("expectedVersion") or 0)
+
+            model = ENTITY_RULES.get(ent_name, {})
+            act_rule = next((a for a in model.get("writeRules", {}).get("actions", []) if a["key"] == act_name), None)
+            if act_rule is None:
+                self._send_json(400, {"error": {"message": f"unknown action {ent_name}.{act_name}"}})
+                return
+            req_field_map = {f["name"]: f["value"] for f in (body.get("fields") or [])}
+            declared_inputs = list(act_rule.get("inputFields") or [])
+            if set(req_field_map) != set(declared_inputs):
+                self._send_json(400, {"error": {"message": f"inputFields mismatch on {ent_name}.{act_name}"}})
+                return
+            for req_nb in (act_rule.get("nonBlankInputs") or []):
+                if not str(req_nb and req_field_map.get(req_nb) or "").strip():
+                    self._send_json(400, {"error": {"message": f"nonBlankInput {req_nb} missing"}})
+                    return
+
+            rec = next((r for r in state["records"].get(ent_name, []) if r["id"] == rec_id), None)
+            if rec is None:
+                self._send_json(404, {"error": {"message": f"{ent_name}:{rec_id} not found"}})
+                return
+            if int(rec["version"]) != expected:
+                self._send_json(409, {"error": {"message": f"version conflict on {ent_name}:{rec_id}"}})
+                return
+            allowed_from = act_rule.get("fromStates") or ([act_rule["from"]] if act_rule.get("from") else [])
+            if str(rec.get("status") or "") not in allowed_from:
+                self._send_json(400, {"error": {"message": f"illegal state {rec.get('status')} for {ent_name}.{act_name}"}})
+                return
+
+            new_status = act_rule["to"]
+            rec["version"] += 1
+            rec["status"] = new_status
+            rec[act_rule["timeField"]] = "2026-11-01T00:05:00Z"
+            rec[act_rule["subjectField"]] = "account:ml-sim-operator"
+            for k, v in req_field_map.items():
+                rec[k] = v
+
             state["action_calls"].append((ent_name, act_name, rec_id))
-            expected = int(body.get("expectedVersion") or 1)
             self._send_json(
                 200,
                 {
@@ -150,6 +237,77 @@ class _MockLoyaltyGatewayHandler(BaseHTTPRequestHandler):
 
         self._send_json(404, {"error": {"message": "not found"}})
 
+    def do_PUT(self):  # noqa: N802
+        parsed = urlsplit(self.path)
+        parts = [p for p in parsed.path.split("/") if p]
+        state = self.__class__.state
+        body = self._read_json()
+        if len(parts) == 7 and parts[:4] == ["api", "v1", "gateway", "services"] and parts[5].endswith("_update"):
+            svc_key, entity, raw_id = parts[4], parts[5][: -len("_update")], parts[6]
+            if not self._auth_gateway(svc_key):
+                return
+            model = ENTITY_RULES.get(entity, {})
+            wr = model.get("writeRules", {})
+            if wr.get("appendOnly"):
+                self._send_json(403, {"error": {"message": f"appendOnly entity {entity} cannot be updated"}})
+                return
+            for imm in (wr.get("immutable") or []):
+                if imm in body:
+                    self._send_json(400, {"error": {"message": f"immutable field {imm} passed on update"}})
+                    return
+            rec = next((r for r in state["records"].get(entity, []) if str(r["id"]) == str(raw_id)), None)
+            if rec is None:
+                self._send_json(404, {"error": {"message": f"{entity}:{raw_id} not found"}})
+                return
+            if int(body.get("version") or 0) != int(rec["version"]):
+                self._send_json(409, {"error": {"message": "version mismatch on update"}})
+                return
+            if "status" in body:
+                ed_trans = (wr.get("state") or {}).get("editableTransitions") or []
+                cur = rec.get("status")
+                if not any(t["from"] == cur and t["to"] == body["status"] for t in ed_trans):
+                    self._send_json(400, {"error": {"message": f"illegal editable transition {cur} -> {body['status']}"}})
+                    return
+            for k, v in body.items():
+                if k != "version":
+                    rec[k] = v
+            rec["version"] += 1
+            state["calls"].append(("PUT", entity, int(rec["id"])))
+            self._send_json(
+                200,
+                {
+                    "value": rec,
+                    "receipt": {
+                        "apiVersion": "magic.entity-value-write/v1",
+                        "identity": MOCK_GATEWAY_IDENTITY,
+                        "id": rec["id"],
+                        "version": rec["version"],
+                    },
+                },
+            )
+            return
+        self._send_json(404, {"error": {"message": "not found"}})
+
+
+def _start_mock_server(state: dict) -> tuple[HTTPServer, str]:
+    _MockLoyaltyGatewayHandler.state = state
+    server = HTTPServer(("127.0.0.1", 0), _MockLoyaltyGatewayHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, f"http://127.0.0.1:{server.server_port}"
+
+
+def _write_secrets(tmp_path: Path, state: dict) -> tuple[Path, Path]:
+    sec_dir = tmp_path / "secrets"
+    sec_dir.mkdir(mode=0o700, exist_ok=True)
+    kpath = sec_dir / "ml.key"
+    kpath.write_text(state["api_key"] + "\n", encoding="utf-8")
+    os.chmod(kpath, 0o600)
+    tpath = sec_dir / "operator.token"
+    tpath.write_text(state["action_token"] + "\n", encoding="utf-8")
+    os.chmod(tpath, 0o600)
+    return kpath, tpath
+
 
 class MemberLoyaltySimulationToolTests(unittest.TestCase):
     def test_service_entities_match_model(self):
@@ -161,6 +319,17 @@ class MemberLoyaltySimulationToolTests(unittest.TestCase):
         second = simulation_tool.simulation_plan("2026-11-01T08:00:00+08:00", "MLFIXED", vmi_store_codes="ST-A,ST-B")
         self.assertEqual(first, second)
         self.assertEqual(first["externalStoreCodes"], ["ST-A", "ST-B"])
+        self.assertEqual(len(first["creates"]), 9)
+        self.assertEqual(len(first["actions"]), 5)
+
+        replay = simulation_tool.simulation_plan("2026-11-01T00:00:00Z", "MLRPL1", mode="replay", vmi_store_codes="ST-A,ST-B")
+        covered = {(a["entity"], a["action"]) for a in replay["actions"]} | {
+            (a["entity"], a["action"]) for a in replay["rewardTriageSteps"]
+        }
+        self.assertEqual(len(covered), 9)
+        self.assertEqual(replay["expectedRewardCount"], 3)
+        self.assertGreaterEqual(len(replay["updateSteps"]), 6)
+
         live_a = simulation_tool.simulation_plan(mode="live-stream")
         live_b = simulation_tool.simulation_plan(mode="live-stream")
         self.assertNotEqual(live_a["runId"], live_b["runId"])
@@ -179,23 +348,11 @@ class MemberLoyaltySimulationToolTests(unittest.TestCase):
             "action_calls": [],
             "next_id": 200,
         }
-        _MockLoyaltyGatewayHandler.state = state
-        server = HTTPServer(("127.0.0.1", 0), _MockLoyaltyGatewayHandler)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        base = f"http://127.0.0.1:{server.server_port}"
-
+        server, base = _start_mock_server(state)
         try:
             with tempfile.TemporaryDirectory(prefix="ml-sim-test-") as tmp:
                 tmp_path = Path(tmp)
-                sec_dir = tmp_path / "secrets"
-                sec_dir.mkdir(mode=0o700)
-                kpath = sec_dir / "ml.key"
-                kpath.write_text(state["api_key"] + "\n", encoding="utf-8")
-                os.chmod(kpath, 0o600)
-                tpath = sec_dir / "operator.token"
-                tpath.write_text(state["action_token"] + "\n", encoding="utf-8")
-                os.chmod(tpath, 0o600)
+                kpath, tpath = _write_secrets(tmp_path, state)
                 plan_path = tmp_path / "plan.json"
                 state_dir = tmp_path / "state"
                 svc_url = f"{base}/api/v1/gateway/services/member_loyalty_service"
@@ -228,11 +385,144 @@ class MemberLoyaltySimulationToolTests(unittest.TestCase):
                         "--plan", str(plan_path),
                         "--service-url", svc_url,
                         "--api-key-file", str(kpath),
+                        "--action-url", f"{base}/api/v1/apps/entity/action/execute/",
+                        "--action-token-file", str(tpath),
+                        "--state-dir", str(state_dir),
                         "--wait-seconds", "5",
                         "verify",
                     ]),
                     0,
                 )
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_replay_full_9_actions_updates_masking_reward_triage_and_probes(self):
+        state = {
+            "api_key": "secret-loyalty-key",
+            "action_token": "tok-loyalty-operator",
+            "records": {},
+            "calls": [],
+            "action_calls": [],
+            "next_id": 300,
+        }
+        server, base = _start_mock_server(state)
+        try:
+            with tempfile.TemporaryDirectory(prefix="ml-replay-test-") as tmp:
+                tmp_path = Path(tmp)
+                kpath, tpath = _write_secrets(tmp_path, state)
+                plan_path = tmp_path / "replay-plan.json"
+                state_dir = tmp_path / "state"
+                svc_url = f"{base}/api/v1/gateway/services/member_loyalty_service"
+
+                self.assertEqual(
+                    simulation_tool.main([
+                        "--mode", "replay",
+                        "--anchor-utc", "2026-11-01T00:00:00Z",
+                        "--run-id", "ML9ACT",
+                        "--vmi-store-codes", "VMI-S1,VMI-S2",
+                        "--output", str(plan_path),
+                        "plan",
+                    ]),
+                    0,
+                )
+                run_args = [
+                    "--mode", "replay",
+                    "--plan", str(plan_path),
+                    "--service-url", svc_url,
+                    "--api-key-file", str(kpath),
+                    "--action-url", f"{base}/api/v1/apps/entity/action/execute/",
+                    "--action-token-file", str(tpath),
+                    "--state-dir", str(state_dir),
+                    "--reward-wait-seconds", "5",
+                    "run",
+                ]
+                self.assertEqual(simulation_tool.main(run_args), 0)
+
+                executed_pairs = {(ent, act) for ent, act, _ in state["action_calls"]}
+                expected_9 = {
+                    (ent, act["key"])
+                    for ent, doc in ENTITY_RULES.items()
+                    for act in doc.get("writeRules", {}).get("actions", [])
+                }
+                self.assertEqual(executed_pairs, expected_9)
+                self.assertEqual(len(executed_pairs), 9)
+
+                # All 3 reward statuses (pending/issued/voided) and both tiers (standard/bonus)
+                reward_statuses = {r["status"] for r in state["records"]["creditReward"]}
+                self.assertEqual(reward_statuses, {"pending", "issued", "voided"})
+                reward_tiers = {r["rewardTier"] for r in state["records"]["creditReward"]}
+                self.assertEqual(reward_tiers, {"standard", "bonus"})
+                # PUT updates exercised
+                self.assertEqual(len([c for c in state["calls"] if c[0] == "PUT"]), 6)
+
+                verify_res = simulation_tool.verify_plan(
+                    type("Args", (), {
+                        "plan": str(plan_path),
+                        "service_map": None,
+                        "service_url": svc_url,
+                        "api_key_file": str(kpath),
+                        "state_dir": str(state_dir),
+                        "action_url": f"{base}/api/v1/apps/entity/action/execute/",
+                        "action_token_file": str(tpath),
+                        "ca_file": None,
+                        "trust_leaf": False,
+                        "wait_seconds": 5,
+                    })()
+                )
+                self.assertTrue(all(p == "***已脱敏***" for p in verify_res["maskedPhones"]))
+                self.assertEqual(verify_res["readback"]["updatesVerified"], 6)
+                self.assertEqual(verify_res["readback"]["actionsVerified"], 13)
+                self.assertEqual(
+                    set(verify_res["negativeProbes"].keys()),
+                    {
+                        "derivedReadonlyRewardCreate",
+                        "duplicateReportMemberPeriod",
+                        "appendOnlyOrderSyncUpdate",
+                        "immutableMemberNoUpdate",
+                        "staleVersionAction",
+                        "terminalStateAction",
+                    },
+                )
+
+                # Idempotent resume issues zero extra writes
+                before_calls = len(state["calls"])
+                before_actions = len(state["action_calls"])
+                self.assertEqual(simulation_tool.main(run_args), 0)
+                self.assertEqual(len(state["calls"]), before_calls)
+                self.assertEqual(len(state["action_calls"]), before_actions)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_missing_code_generator_member_no_fails(self):
+        state = {
+            "api_key": "secret-loyalty-key",
+            "action_token": "tok-loyalty-operator",
+            "omit_member_no": True,
+            "records": {},
+            "calls": [],
+            "action_calls": [],
+            "next_id": 200,
+        }
+        server, base = _start_mock_server(state)
+        try:
+            with tempfile.TemporaryDirectory(prefix="ml-nomno-") as tmp:
+                tmp_path = Path(tmp)
+                kpath, tpath = _write_secrets(tmp_path, state)
+                plan_path = tmp_path / "plan.json"
+                state_dir = tmp_path / "state"
+                simulation_tool.main(["--anchor-utc", "2026-11-01T00:00:00Z", "--run-id", "NOMNO", "--output", str(plan_path), "plan"])
+                with self.assertRaisesRegex(simulation_tool.Failure, "missing codeGenerator ML- memberNo"):
+                    simulation_tool.main([
+                        "--plan", str(plan_path),
+                        "--service-url", f"{base}/api/v1/gateway/services/member_loyalty_service",
+                        "--api-key-file", str(kpath),
+                        "--action-url", f"{base}/api/v1/apps/entity/action/execute/",
+                        "--action-token-file", str(tpath),
+                        "--state-dir", str(state_dir),
+                        "run",
+                    ])
         finally:
             server.shutdown()
             server.server_close()
@@ -247,23 +537,11 @@ class MemberLoyaltySimulationToolTests(unittest.TestCase):
             "action_calls": [],
             "next_id": 200,
         }
-        _MockLoyaltyGatewayHandler.state = state
-        server = HTTPServer(("127.0.0.1", 0), _MockLoyaltyGatewayHandler)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        base = f"http://127.0.0.1:{server.server_port}"
-
+        server, base = _start_mock_server(state)
         try:
             with tempfile.TemporaryDirectory(prefix="ml-sim-err-") as tmp:
                 tmp_path = Path(tmp)
-                sec_dir = tmp_path / "secrets"
-                sec_dir.mkdir(mode=0o700)
-                kpath = sec_dir / "ml.key"
-                kpath.write_text(state["api_key"] + "\n", encoding="utf-8")
-                os.chmod(kpath, 0o600)
-                tpath = sec_dir / "operator.token"
-                tpath.write_text(state["action_token"] + "\n", encoding="utf-8")
-                os.chmod(tpath, 0o600)
+                kpath, tpath = _write_secrets(tmp_path, state)
                 plan_path = tmp_path / "plan.json"
                 state_dir = tmp_path / "state"
                 simulation_tool.main(["--anchor-utc", "2026-11-01T00:00:00Z", "--run-id", "MLERR", "--output", str(plan_path), "plan"])

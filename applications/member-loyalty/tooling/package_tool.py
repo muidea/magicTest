@@ -135,10 +135,77 @@ def validate_source(root: Path = MODEL_ROOT):
                 raise ValueError(f"endpoint template {template.get('key')} cannot include human-only roles: {bad_roles}")
 
     readiness = read_json(root / "definition/readiness.json")
-    if enabled != readiness["enabledCapabilities"] or readiness["liveReady"] or readiness["businessReady"]:
+    total_fields = sum(len(e.get("fields", [])) for e in entities)
+    if (
+        enabled != readiness["enabledCapabilities"]
+        or readiness.get("entityCount") != 7
+        or readiness.get("fieldCount") != total_fields
+        or total_fields != 83
+        or readiness.get("pageCount") != len(pages.get("pages", []))
+        or readiness.get("entityActionCount") != len(declared_action_pairs)
+        or len(declared_action_pairs) != 9
+        or len(templates) != 4
+        or readiness["liveReady"]
+        or readiness["businessReady"]
+    ):
         raise ValueError("capability readiness mismatch")
-    if pages.get("navigationMode") != "tree" or len(pages.get("navigation", [])) != 4 or len(pages.get("pages", [])) != 15:
-        raise ValueError("pages must declare navigationMode=tree with 4 groups and 15 pages")
+    if (
+        pages.get("navigationMode") != "tree"
+        or len(pages.get("navigation", [])) != 4
+        or len(pages.get("pages", [])) != 15
+        or len(pages.get("dataSources", [])) != 19
+    ):
+        raise ValueError("pages must declare navigationMode=tree with 4 groups, 15 pages, and 19 dataSources")
+
+    entities_by_name = {e["name"]: e for e in entities}
+    order_sync_wr = entities_by_name["loyaltyOrderSync"].get("writeRules", {})
+    if order_sync_wr.get("notFuture") != ["occurredAt"] or set(order_sync_wr.get("nonBlank") or []) != {"syncNo", "externalStoreCode", "externalOrderNo"}:
+        raise ValueError("loyaltyOrderSync must enforce notFuture=['occurredAt'] and required nonBlank fields")
+    ledger_wr = entities_by_name["creditLedger"].get("writeRules", {})
+    if ledger_wr.get("notFuture") != ["occurredAt"] or set(ledger_wr.get("nonBlank") or []) != {"entryNo", "reason"}:
+        raise ValueError("creditLedger must enforce notFuture=['occurredAt'] and required nonBlank fields")
+    reward_wr = entities_by_name["creditReward"].get("writeRules", {})
+    if set(reward_wr.get("nonBlank") or []) != {"rewardCode", "externalStoreCode", "externalOrderNo", "message"}:
+        raise ValueError("creditReward must declare nonBlank text fields")
+
+    pages_by_key = {pg["key"]: pg for pg in pages.get("pages", [])}
+    for form_page, expected_ro in (
+        ("member-edit", {"memberNo", "version"}),
+        ("partner-form", {"status", "version"}),
+        ("policy-form", {"status", "version"}),
+        ("report-form", {"status", "version"}),
+    ):
+        ro = set(pages_by_key[form_page]["components"][0]["properties"].get("readonlyFields") or [])
+        if not expected_ro.issubset(ro):
+            raise ValueError(f"{form_page} missing readonlyFields {sorted(expected_ro)}: got {sorted(ro)}")
+
+    entity_views = pages.get("entityViews", {})
+    action_managed = {"partner", "rewardPolicy", "creditReward", "creditReport"}
+    for ename, entity_doc in entities_by_name.items():
+        ep = f"/{app['pkgPrefix']}/{ename}"
+        view_fields = {f["name"]: f for f in entity_views.get(ep, {}).get("fields", [])}
+        wr = entity_doc.get("writeRules", {})
+        if ename == "creditReward":
+            for fname, vf in view_fields.items():
+                if not (vf.get("readonly") and vf.get("hiddenInCreate") and vf.get("hiddenInUpdate")):
+                    raise ValueError(f"creditReward entityView field {fname} must be readonly and hidden in forms")
+        elif ename in action_managed:
+            reserved = {"status"}
+            for act in wr.get("actions", []):
+                if act.get("timeField"):
+                    reserved.add(act["timeField"])
+                if act.get("subjectField"):
+                    reserved.add(act["subjectField"])
+                reserved.update(act.get("inputFields") or [])
+            for fname in sorted(reserved):
+                vf = view_fields.get(fname, {})
+                if not (vf.get("readonly") and vf.get("hiddenInCreate") and vf.get("hiddenInUpdate")):
+                    raise ValueError(f"{ename}.{fname} must be readonly and hidden in create/update entityViews")
+        elif wr.get("appendOnly"):
+            for fname, vf in view_fields.items():
+                if fname not in ("id", "version") and not vf.get("hiddenInUpdate"):
+                    raise ValueError(f"appendOnly {ename}.{fname} must have hiddenInUpdate=true")
+
     return profile
 
 

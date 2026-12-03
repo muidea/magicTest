@@ -58,7 +58,11 @@ def run_mqtt_scenario(
     events_observed = 0
     negative_probes_passed = 0
     rewards_observed = 0
+    matched_source_rewards = 0
+    protocol_311_parity = False
     reconnects = 0
+    std_sync_no = ""
+    bonus_sync_no = ""
 
     with _open_client(
         mqtt_url=mqtt_url,
@@ -138,8 +142,34 @@ def run_mqtt_scenario(
                     events_observed += 1
 
             if mode == "replay" or (spike_every > 0 and (idx + 1) % spike_every == 0):
+                if mode == "replay":
+                    std_sync_no = f"ML-MQTT-SY-{run_id.upper()}-{idx:04d}S"
+                    std_payload = {
+                        "syncNo": std_sync_no,
+                        "externalStoreCode": "VMI-ST-MQTT-01",
+                        "externalOrderNo": f"VMI-MQTT-RO-{run_id.upper()}-{idx:04d}S",
+                        "memberId": {"id": member_id},
+                        "policyId": {"id": policy_id},
+                        "orderAmount": 400.0,
+                        "occurredAt": stamp,
+                    }
+                    r_std = _call_and_record(
+                        pos_cli, ledger, app="member-loyalty", role="sync-standard-trigger",
+                        topic=f"{base}/loyaltyOrderSync/create", payload=std_payload,
+                        expected_statuses=("accepted",), timeout=timeout,
+                    )
+                    require_cond(int(r_std.get("effectCount") or 0) >= 1, f"expected standard loyaltyOrderSync effectCount >= 1, got {r_std}")
+                    syncs_created += 1
+                    ev_std = observer.wait_event(
+                        lambda m, rid=str(r_std.get("id")): m.topic == f"{base}/loyaltyOrderSync/created" and str(m.json().get("id")) == rid,
+                        timeout=min(timeout, 8.0),
+                    )
+                    require_cond(ev_std is not None, "did not observe outbound standard loyaltyOrderSync/created event")
+                    events_observed += 1
+
+                bonus_sync_no = f"ML-MQTT-SY-{run_id.upper()}-{idx:04d}H"
                 high_payload = {
-                    "syncNo": f"ML-MQTT-SY-{run_id.upper()}-{idx:04d}H",
+                    "syncNo": bonus_sync_no,
                     "externalStoreCode": "VMI-ST-MQTT-01",
                     "externalOrderNo": f"VMI-MQTT-RO-{run_id.upper()}-{idx:04d}H",
                     "memberId": {"id": member_id},
@@ -184,15 +214,60 @@ def run_mqtt_scenario(
             )
             negative_probes_passed += 1
 
-        rewards_res = _call_and_record(
-            pos_cli, ledger, app="member-loyalty", role="readback-creditReward",
-            topic=f"{base}/creditReward/query", payload={"pageSize": 100},
-            expected_statuses=("succeeded",), timeout=timeout,
-        )
-        rewards = rewards_res.get("values") or []
-        if mode == "replay":
-            require_cond(len(rewards) >= 1, "expected derived creditReward rows after loyaltyOrderSync")
-        rewards_observed = len(rewards)
+        deadline = time.monotonic() + min(timeout, 12.0)
+        while True:
+            rewards_res = _call_and_record(
+                pos_cli, ledger, app="member-loyalty", role="readback-creditReward",
+                topic=f"{base}/creditReward/query", payload={"pageSize": 100},
+                expected_statuses=("succeeded",), timeout=timeout,
+            )
+            rewards = rewards_res.get("values") or []
+            if mode != "replay":
+                rewards_observed = len(rewards)
+                break
+            std_matches = [r for r in rewards if std_sync_no and std_sync_no in str(r.get("rewardCode") or "")]
+            bonus_matches = [r for r in rewards if bonus_sync_no and bonus_sync_no in str(r.get("rewardCode") or "")]
+            if std_matches and bonus_matches:
+                for row, expected_tier in ((std_matches[0], "standard"), (bonus_matches[0], "bonus")):
+                    require_cond(str(row.get("rewardTier") or "") == expected_tier, f"unexpected rewardTier {row}")
+                    require_cond(float(row.get("rewardPoints") or 0) >= 1.0, f"invalid rewardPoints {row}")
+                    require_cond(str(row.get("status") or "") == "pending", f"expected newly derived reward status=pending: {row}")
+                    if row.get("memberId") is not None:
+                        require_cond(extract_id(row.get("memberId")) == member_id, f"mismatched memberId on reward: {row}")
+                rewards_observed = len(rewards)
+                matched_source_rewards = len(std_matches) + len(bonus_matches)
+                break
+            if time.monotonic() >= deadline:
+                raise ScenarioAssertionError("expected derived standard+bonus creditReward rows after loyaltyOrderSync")
+            time.sleep(0.5)
+
+        p311_id = f"ml-p311-{run_id}"
+        with _open_client(
+            mqtt_url=mqtt_url,
+            namespace=namespace,
+            client_id=p311_id,
+            api_key=api_key,
+            auth_username=auth_user,
+            protocol="3.1.1",
+            ca_file=ca_file,
+            trust_leaf=trust_leaf,
+            target_address=target_address,
+            timeout=timeout,
+            subscriptions=[f"replies/{p311_id}"],
+        ) as cli_311:
+            _call_and_record(
+                cli_311, ledger, app="member-loyalty", role="parity-311-member-query",
+                topic=f"{base}/member/query", payload={"pageSize": 10},
+                expected_statuses=("succeeded",), timeout=timeout,
+            )
+            _call_and_record(
+                cli_311, ledger, app="member-loyalty", role="parity-311-neg-reward-create",
+                topic=f"{base}/creditReward/create",
+                payload={"rewardCode": f"RW-311-{run_id}", "memberId": {"id": member_id}, "policyId": {"id": policy_id}, "rewardPoints": 100.0},
+                expected_statuses=("rejected",), timeout=timeout,
+            )
+            negative_probes_passed += 1
+            protocol_311_parity = True
 
     return {
         "status": "passed",
@@ -202,5 +277,7 @@ def run_mqtt_scenario(
         "outboundEventsObserved": events_observed,
         "negativeProbesPassed": negative_probes_passed,
         "derivedRewardsObserved": rewards_observed,
+        "matchedSourceRewards": matched_source_rewards,
+        "protocol311Parity": protocol_311_parity,
         "reconnects": reconnects,
     }

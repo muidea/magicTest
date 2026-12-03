@@ -354,10 +354,24 @@ class _MockBroker:
             receipt = {"status": "succeeded", "operation": "query", "entity": "/memberLoyalty/rewardPolicy", "values": [{"id": 411, "status": "active"}]}
         elif topic.endswith("/loyaltyOrderSync/create"):
             rid = self._next_entity_id()
-            effects = 1 if float(payload.get("orderAmount") or 0) >= 100.0 else 0
+            amt = float(payload.get("orderAmount") or 0)
+            effects = 1 if amt >= 100.0 else 0
             if effects:
+                tier = "bonus" if amt >= 1000.0 else "standard"
+                mult = 0.10 if amt >= 1000.0 else 0.05
+                pts = max(1.0, round(amt * mult, 2))
                 with self._lock:
-                    self._rewards.append({"id": self._next_entity_id(), "rewardTier": "bonus", "status": "pending"})
+                    self._rewards.append({
+                        "id": self._next_entity_id(),
+                        "rewardCode": f"ML-RW-mockdep-{payload['syncNo']}",
+                        "memberId": payload["memberId"],
+                        "policyId": payload["policyId"],
+                        "externalStoreCode": payload["externalStoreCode"],
+                        "externalOrderNo": payload["externalOrderNo"],
+                        "rewardTier": tier,
+                        "rewardPoints": pts,
+                        "status": "pending",
+                    })
             receipt = {"status": "accepted" if effects else "succeeded", "operation": "create", "entity": "/memberLoyalty/loyaltyOrderSync", "id": str(rid), "version": "1", "effectCount": effects}
             self._broadcast_event("member-loyalty/memberLoyalty/loyaltyOrderSync/created", {"id": rid, **payload})
         elif topic.endswith("/creditReward/query"):
@@ -549,7 +563,10 @@ class MQTTSimTests(unittest.TestCase):
                     self.assertTrue(summary["apps"]["chess-room-booking"]["protocol311Verified"])
                     crb_intakes = [p for _, t, p in broker.recorded_publishes if t.endswith("/bookingIntake/create")]
                     self.assertTrue(crb_intakes and crb_intakes[0]["intakeKey"] == "FIXTURE-INTAKE-MQTTUNIT01-C1")
-                    self.assertEqual(summary["apps"]["member-loyalty"]["derivedRewardsObserved"], 1)
+                    self.assertEqual(summary["apps"]["member-loyalty"]["derivedRewardsObserved"], 2)
+                    self.assertEqual(summary["apps"]["member-loyalty"]["matchedSourceRewards"], 2)
+                    self.assertEqual(summary["apps"]["member-loyalty"]["negativeProbesPassed"], 2)
+                    self.assertTrue(summary["apps"]["member-loyalty"]["protocol311Parity"])
                     self.assertTrue((out_dir / "summary.json").is_file())
                     self.assertTrue((out_dir / "ledger.jsonl").is_file())
 
