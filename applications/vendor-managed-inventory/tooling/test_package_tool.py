@@ -55,7 +55,7 @@ class VendorManagedInventoryPackageToolTests(unittest.TestCase):
         self.assertEqual(report["entityCount"], 12)
         self.assertEqual(report["functionBlockCount"], 3)
         self.assertEqual(report["entityActionCount"], 25)
-        self.assertEqual(report["templateCount"], 5)
+        self.assertEqual(report["templateCount"], 6)
         self.assertEqual(report["pageCount"], 24)
         self.assertEqual(report["dataSourceCount"], 38)
         self.assertTrue(report["pageRuntimeInspection"]["ready"])

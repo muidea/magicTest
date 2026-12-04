@@ -121,11 +121,19 @@ def validate_source(root=MODEL_ROOT):
     auth = meta.get('authorization', {})
     if auth.get('apiVersion') != 'magic.application-authorization/v1' or auth.get('builtinContractDigest') != EXPECTED_BUILTIN_DIGEST:
         raise ValueError('authorization builtinContractDigest mismatch')
+    expected_obs_perms = {
+        ('builtin-operation-logs.read', 4),
+        ('builtin-counters.read', 4),
+        ('builtin-todos.read', 4),
+    }
+    declared_perms = {(item.get('key'), item.get('permission')) for item in auth.get('permissions', [])}
+    if declared_perms != expected_obs_perms:
+        raise ValueError('authorization permissions must declare canonical observation read permissions')
     declared_actions = {(item['entity'].rsplit('/', 1)[-1], item['action']) for item in auth.get('entityActions', [])}
     if declared_actions != EXPECTED_ACTIONS or len(auth.get('entityActions', [])) != 24:
         raise ValueError('authorization entityActions must declare all 24 state actions')
     templates = {item['key']: item for item in auth.get('templates', [])}
-    if set(templates) != {'analyst', 'frontdesk', 'store-manager', 'platform-ops', 'channel-ingestor'}:
+    if set(templates) != {'analyst', 'frontdesk', 'store-manager', 'platform-ops', 'observation-ops', 'channel-ingestor'}:
         raise ValueError('authorization template keys mismatch')
     for acct_key in ('analyst', 'frontdesk', 'store-manager', 'platform-ops'):
         tpl = templates[acct_key]
@@ -136,6 +144,18 @@ def validate_source(root=MODEL_ROOT):
     all_action_roles = {action_role_key(e, a) for e, a in EXPECTED_ACTIONS}
     if not all_action_roles <= set(templates['platform-ops']['roleKeys']):
         raise ValueError('platform-ops template must include all 24 entity action roles')
+    obs_tpl = templates['observation-ops']
+    expected_obs_roles = {
+        'application-operation-logs-reader',
+        'application-counters-reader',
+        'application-todos-reader',
+    }
+    if (
+        obs_tpl.get('scene') != 'operations'
+        or obs_tpl.get('subjectType') != 'account'
+        or set(obs_tpl.get('roleKeys', [])) != expected_obs_roles
+    ):
+        raise ValueError('observation-ops operations account template mismatch')
     ingestor = templates['channel-ingestor']
     if ingestor.get('subjectType') != 'endpoint' or set(ingestor.get('roleKeys', [])) != {'application-data-read', 'application-data-write'}:
         raise ValueError('channel-ingestor endpoint template mismatch')

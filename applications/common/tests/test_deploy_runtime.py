@@ -1046,6 +1046,78 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
         ep_puts = [p for m, path, p in calls if m == "PUT" and path.endswith("/endpoints/42/role-templates")]
         self.assertEqual(ep_puts, [{"roleTemplateKeys": [new_ep_tpl]}])
 
+    def test_ensure_endpoint_role_binding_attaches_observation_ops_without_app_scope(self):
+        dep_id = "72e1936ee13b90f374fbfae5379656a4"
+        app_module = f"/applications/{dep_id}"
+        new_acc_tpl = f"app-{dep_id}-operator"
+        new_obs_tpl = f"app-{dep_id}-observation-ops"
+        new_ep_tpl = f"app-{dep_id}-collector"
+        calls: list[tuple[str, str, dict | None]] = []
+
+        class _FakeSession:
+            def proxy_json(self, method: str, path: str, payload=None):
+                calls.append((method, path, payload))
+                if method == "GET" and path.endswith("/endpoints/42"):
+                    return {"value": {"id": 42, "account": {"id": 7}}}
+                if method == "GET" and path.endswith("/accounts/7"):
+                    return {
+                        "value": {
+                            "id": 7,
+                            "effectiveRoles": [],
+                            "templateRefs": [],
+                        }
+                    }
+                if method == "GET" and "/subject-role-bindings/" in path:
+                    return {"values": [], "pagination": {"total": 0}}
+                return {"value": {}}
+
+        templates = [
+            {
+                "key": new_acc_tpl,
+                "status": 2,
+                "scene": "usage",
+                "subjectType": "account",
+                "applicationAccess": [{"applicationUuid": dep_id, "accessLevel": "manager"}],
+                "roleRefs": [{"module": app_module, "key": "application-data-write"}],
+            },
+            {
+                "key": new_obs_tpl,
+                "status": 2,
+                "scene": "operations",
+                "subjectType": "account",
+                "roleRefs": [
+                    {"module": app_module, "key": "application-operation-logs-reader"},
+                    {"module": app_module, "key": "application-counters-reader"},
+                    {"module": app_module, "key": "application-todos-reader"},
+                ],
+            },
+            {
+                "key": new_ep_tpl,
+                "status": 2,
+                "subjectType": "endpoint",
+                "roleRefs": [
+                    {"module": app_module, "key": "application-data-read"},
+                    {"module": app_module, "key": "application-data-write"},
+                ],
+            },
+        ]
+
+        selected_ep_tpl = bsa._ensure_endpoint_role_binding(
+            _FakeSession(),  # type: ignore[arg-type]
+            namespace="ns1",
+            deployment_id=dep_id,
+            endpoint_id=42,
+            templates=templates,
+        )
+        self.assertEqual(selected_ep_tpl, new_ep_tpl)
+        acc_puts = [p for m, path, p in calls if m == "PUT" and path.endswith("/accounts/7/role-templates")]
+        self.assertEqual(len(acc_puts), 1)
+        self.assertEqual(acc_puts[0]["roleTemplateKeys"], [new_acc_tpl, new_obs_tpl])
+        self.assertEqual(
+            acc_puts[0]["applicationScopes"],
+            [{"templateKey": new_acc_tpl, "applicationAccess": [{"applicationUuid": dep_id, "accessLevel": "manager"}]}],
+        )
+
     def test_ensure_definitions_imports_validates_preview_and_enforces_reuse_guard(self):
         self.state["definitions"] = []
         sess = _PlainHttpSession(self.http_url)

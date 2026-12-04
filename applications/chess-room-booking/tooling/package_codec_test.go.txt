@@ -186,8 +186,8 @@ func TestChessRoomDefinitionTool(t *testing.T) {
 	if len(parsed.Artifact.Application.Authorization.EntityActions) != 24 {
 		t.Fatalf("expected 24 entityActions, got %d", len(parsed.Artifact.Application.Authorization.EntityActions))
 	}
-	if len(parsed.Artifact.Application.Authorization.Templates) != 5 {
-		t.Fatalf("expected 5 CAS templates, got %d", len(parsed.Artifact.Application.Authorization.Templates))
+	if len(parsed.Artifact.Application.Authorization.Templates) != 6 {
+		t.Fatalf("expected 6 CAS templates, got %d", len(parsed.Artifact.Application.Authorization.Templates))
 	}
 	p := provider.NewRemoteProvider("chess-definition-offline", nil)
 	tableModels := []models.Model{}

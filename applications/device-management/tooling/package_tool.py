@@ -19,7 +19,7 @@ MODEL_ROOT = resolve_app_model_root("device-management")
 WORKSPACE = resolve_workspace_root()
 
 ACTION_KEY_RE = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
-EXPECTED_TEMPLATES = {"observer", "operator", "master-data", "collector"}
+EXPECTED_TEMPLATES = {"observer", "operator", "master-data", "observation-ops", "collector"}
 
 
 def read_json(path: Path):
@@ -125,6 +125,14 @@ def validate_source(root: Path = MODEL_ROOT):
         raise ValueError(f"expected 8 active entity block bindings, got {active_blocks}")
 
     auth = app.get("authorization", {})
+    expected_obs_perms = {
+        ("builtin-operation-logs.read", 4),
+        ("builtin-counters.read", 4),
+        ("builtin-todos.read", 4),
+    }
+    declared_perms = {(item.get("key"), item.get("permission")) for item in auth.get("permissions", [])}
+    if declared_perms != expected_obs_perms:
+        raise ValueError("metadata authorization.permissions must declare canonical observation read permissions")
     expected_sorted_actions = [
         {"entity": ent, "action": act}
         for ent, act in sorted(declared_action_pairs, key=lambda pair: f"/apps/entity-actions{pair[0]}/{pair[1]}")
@@ -133,11 +141,19 @@ def validate_source(root: Path = MODEL_ROOT):
         raise ValueError("metadata authorization.entityActions does not match sorted entity actions")
     templates = auth.get("templates", [])
     if {t["key"] for t in templates} != EXPECTED_TEMPLATES:
-        raise ValueError("metadata authorization.templates must match 4 device-management templates")
+        raise ValueError("metadata authorization.templates must match 5 device-management templates")
+    expected_obs_roles = {
+        "application-operation-logs-reader",
+        "application-counters-reader",
+        "application-todos-reader",
+    }
     for template in templates:
         roles = set(template.get("roleKeys", []))
         if template.get("subjectType") == "account":
-            if "application-viewer" not in roles or "application-data-read" in roles:
+            if template.get("scene") == "operations":
+                if template.get("key") != "observation-ops" or roles != expected_obs_roles:
+                    raise ValueError(f"operations account template {template.get('key')} violates observation-ops rule")
+            elif "application-viewer" not in roles or "application-data-read" in roles:
                 raise ValueError(f"account template {template.get('key')} violates application-viewer rule")
         elif template.get("subjectType") == "endpoint":
             bad_roles = sorted(r for r in roles if r.startswith("entity-action-") or r == "application-viewer")

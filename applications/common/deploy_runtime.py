@@ -1017,19 +1017,24 @@ def _ensure_endpoint_role_binding(
         for r in (ep_tpl.get("roleRefs") or [])
         if r.get("module") == app_module
     }
-    if not needed_roles.issubset(effective_roles):
-        acc_tpl = _select_preferred_template(
-            templates,
-            subject_type="account",
-            deployment_id=deployment_id,
-            preferred_keys=("operator", "master-data", "platform-ops", "store-manager", "supply-manager", "loyalty-manager"),
-            required_role_keys=("application-data-write",),
-        )
-        if acc_tpl is None:
-            raise BootstrapError(
-                f"no enabled CAS account role template covering application-data-write found for deployment {deployment_id}"
-            )
-        acc_tpl_key = str(acc_tpl["key"])
+    obs_tpl = next(
+        (
+            t for t in templates
+            if t.get("subjectType") == "account"
+            and int(t.get("status") or 0) == 2
+            and (t.get("scene") == "operations" or "observation-ops" in str(t.get("key") or ""))
+            and any(r.get("module") == app_module for r in (t.get("roleRefs") or []))
+        ),
+        None,
+    )
+    obs_needed_roles = {
+        (r.get("module"), r.get("key"))
+        for r in ((obs_tpl or {}).get("roleRefs") or [])
+        if r.get("module") == app_module
+    }
+    need_usage_binding = not needed_roles.issubset(effective_roles)
+    need_obs_binding = obs_tpl is not None and not obs_needed_roles.issubset(effective_roles)
+    if need_usage_binding or need_obs_binding:
         tpl_by_key = {str(t.get("key") or ""): t for t in templates}
         existing_keys = [
             str(ref["key"])
@@ -1040,8 +1045,25 @@ def _ensure_endpoint_role_binding(
                 or int(tpl_by_key[str(ref["key"])].get("status") or 0) == 2
             )
         ]
-        if acc_tpl_key not in existing_keys:
-            existing_keys.append(acc_tpl_key)
+        if need_usage_binding:
+            acc_tpl = _select_preferred_template(
+                templates,
+                subject_type="account",
+                deployment_id=deployment_id,
+                preferred_keys=("operator", "master-data", "platform-ops", "store-manager", "supply-manager", "loyalty-manager"),
+                required_role_keys=("application-data-write",),
+            )
+            if acc_tpl is None:
+                raise BootstrapError(
+                    f"no enabled CAS account role template covering application-data-write found for deployment {deployment_id}"
+                )
+            acc_tpl_key = str(acc_tpl["key"])
+            if acc_tpl_key not in existing_keys:
+                existing_keys.append(acc_tpl_key)
+        if need_obs_binding and obs_tpl is not None:
+            obs_tpl_key = str(obs_tpl["key"])
+            if obs_tpl_key not in existing_keys:
+                existing_keys.append(obs_tpl_key)
         bindings = _list_all_pages(
             session,
             f"/api/v1/web/proxy/cas/namespaces/{namespace}/subject-role-bindings/?"

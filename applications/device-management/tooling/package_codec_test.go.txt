@@ -175,8 +175,8 @@ func TestDMDefinitionTool(t *testing.T) {
 	if err := pc.FreezeApplicationAuthorization(parsed.Artifact.Application, parsed.Artifact.Entities); err != nil {
 		t.Fatalf("pc.FreezeApplicationAuthorization: %v", err)
 	}
-	if len(parsed.Artifact.Application.Authorization.Templates) != 4 {
-		t.Fatalf("expected 4 CAS templates, got %d", len(parsed.Artifact.Application.Authorization.Templates))
+	if len(parsed.Artifact.Application.Authorization.Templates) != 5 {
+		t.Fatalf("expected 5 CAS templates, got %d", len(parsed.Artifact.Application.Authorization.Templates))
 	}
 
 	p := provider.NewRemoteProvider("dm-definition-offline", nil)
