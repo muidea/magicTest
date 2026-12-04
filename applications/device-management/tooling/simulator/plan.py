@@ -66,7 +66,15 @@ def _build_replay_v3(config):
             'idempotentSourceKey': 'telemetry:normal',
             'idempotentSample': normal_fields,
             'conflictSample': conflict_fields,
-            'expectedDerivedAlarms': {'total': 9, 'major': 3, 'critical': 2, 'minor': 4},
+            'expectedDerivedAlarms': {
+                'total': 3,
+                'major': 1,
+                'critical': 1,
+                'minor': 1,
+                'open': 2,
+                'resolved': 1,
+                'hitCounts': {'temperature': 3, 'vibration': 2, 'loadPercent': 4},
+            },
         },
         'expected': {'location': 3, 'category': 1, 'device': 1, 'telemetry': 10, 'alarm': 0, 'maintenance': 0},
         'limits': {
@@ -177,7 +185,7 @@ def _build_live_stream_v1(config):
             sampled_at = utc(start + timedelta(hours=hour))
             temperature = None if (n, hour) == (5, 7) else round(28 + 1.4 * n + (hour % 6) * 1.1, 2)
             vibration = round(1.1 + 0.12 * (n % 5) + (hour % 3) * 0.08, 2)
-            load_percent = 0 if (n, hour) == (2, 0) else round(35 + (n * 5 + hour * 2) % 45, 2)
+            load_percent = 0 if (n, hour) == (2, 23) else round(35 + (n * 5 + hour * 2) % 45, 2)
             backfill.append({
                 'key': f'telemetry:DEV-{n:03}:{hour:02d}',
                 'entity': 'telemetry',
@@ -306,13 +314,6 @@ def cycle(config, index, sampled_at):
                     'vibration': vib,
                     'loadPercent': load,
                 },
-            })
-            result.append({
-                'key': f'collect:{index}:heartbeat:{number}',
-                'entity': 'device',
-                'operation': 'update',
-                'target': ref,
-                'fields': {'connectionStatus': 'online', 'lastSeenAt': sampled_at},
             })
         return result
 

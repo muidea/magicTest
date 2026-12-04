@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	bc "github.com/muidea/magicBase/pkg/common"
+	"github.com/muidea/magicBase/pkg/script"
+	"github.com/muidea/magicBase/pkg/scriptcontract"
 	"github.com/muidea/magicBase/pkg/scripteffect"
 	"github.com/muidea/magicOrm/models"
 	"github.com/muidea/magicOrm/orm"
@@ -217,11 +219,23 @@ func TestMemberLoyaltyDefinitionTool(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if e.WriteRules != nil {
+			projectedWR, projErr := pc.ProjectEntityActionScriptEffectsWithRefs(blocks, e, nil)
+			if projErr != nil {
+				t.Fatal(projErr)
+			}
+			if projectedWR != nil {
+				runtimeEntity.WriteRules = projectedWR
+			}
+		}
 		projected = append(projected, &runtimeEntity)
 		byName[e.Name] = &runtimeEntity
 	}
 	if err := scripteffect.ValidateRuntimeModels(projected); err != nil {
 		t.Fatalf("ValidateRuntimeModels: %v", err)
+	}
+	if err := bc.ValidateEntityActionEffectGraph(projected); err != nil {
+		t.Fatalf("ValidateEntityActionEffectGraph: %v", err)
 	}
 	if byName["partner"] == nil || byName["partner"].WriteRules == nil || byName["partner"].WriteRules.TreeParent != "refererId" {
 		t.Fatal("partner missing treeParent=refererId rule")
@@ -232,11 +246,32 @@ func TestMemberLoyaltyDefinitionTool(t *testing.T) {
 	if len(byName["creditLedger"].BlockInfo) != 2 {
 		t.Fatalf("creditLedger expected 2 builtin blocks, got %d", len(byName["creditLedger"].BlockInfo))
 	}
+	if len(byName["creditReward"].BlockInfo) != 0 {
+		t.Fatalf("creditReward CreateEffect target must have 0 blocks, got %d", len(byName["creditReward"].BlockInfo))
+	}
+	if len(byName["creditReport"].BlockInfo) != 2 {
+		t.Fatalf("creditReport expected 2 builtin blocks, got %d", len(byName["creditReport"].BlockInfo))
+	}
 
 	positiveCases, negativeCases := 0, 0
 	rewardPlan, err := scripteffect.Freeze(byName["loyaltyOrderSync"], byName["creditReward"], byName["loyaltyOrderSync"].BlockInfo[0])
 	if err != nil {
 		t.Fatal(err)
+	}
+	helpers := script.ReadOnlyHelpers{
+		FilterEntity:      func(context.Context, map[string]any) ([]map[string]any, int64, error) { return nil, 0, nil },
+		QueryEntity:       func(context.Context, map[string]any) (map[string]any, error) { return nil, nil },
+		FilterEntityValue: func(context.Context, map[string]any) ([]map[string]any, int64, error) { return nil, 0, nil },
+		QueryEntityValue: func(_ context.Context, _ map[string]any, output map[string]any) error {
+			output["id"] = int64(9007199254742003)
+			output["rate"] = 10.0
+			output["minOrderAmount"] = 100.0
+			return nil
+		},
+	}
+	exec := func(execCtx context.Context, program scriptcontract.Program, input map[string]any) (map[string]any, error) {
+		out, _, execErr := script.DebugFilesReadOnly(execCtx, program, input, helpers)
+		return out, execErr
 	}
 	for _, tc := range []struct {
 		amount   float64
@@ -253,7 +288,7 @@ func TestMemberLoyaltyDefinitionTool(t *testing.T) {
 			"orderAmount": tc.amount, "occurredAt": "2026-11-01T00:00:00Z", "version": 1,
 		}
 		raw, _ := json.Marshal(rec)
-		res, err := rewardPlan.Calculate(context.Background(), "0123456789abcdef0123456789abcdef", raw)
+		res, err := rewardPlan.CalculateWithExecutor(context.Background(), "0123456789abcdef0123456789abcdef", raw, exec)
 		if err != nil || len(res) != tc.expected {
 			t.Fatalf("orderAmount %v failed: %v %v", tc.amount, res, err)
 		}
@@ -270,7 +305,7 @@ func TestMemberLoyaltyDefinitionTool(t *testing.T) {
 		"memberId": "9007199254742002", "policyId": "9007199254742003",
 		"orderAmount": 500.0, "occurredAt": "2026-11-01T00:00:00Z", "version": 1,
 	})
-	if _, err := rewardPlan.Calculate(context.Background(), "0123456789abcdef0123456789abcdef", badSync); err == nil {
+	if _, err := rewardPlan.CalculateWithExecutor(context.Background(), "0123456789abcdef0123456789abcdef", badSync, exec); err == nil {
 		t.Fatal("empty externalStoreCode accepted")
 	}
 	negativeCases++

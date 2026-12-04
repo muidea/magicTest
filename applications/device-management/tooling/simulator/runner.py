@@ -199,20 +199,54 @@ class Runner:
     def _verify_replay_v3_alarm_oracle(self, owned_alarms):
         cases = json.loads((ROOT / 'fixtures/threshold-v3/cases.json').read_text(encoding='utf-8'))
         rule_keys = {rule['metric']: rule['key'] for rule in cases['rules']}
-        expected_tuples = []
+        rule_meta = {rule['metric']: rule for rule in cases['rules']}
+        # Convergence (P-06/P-09) deduplicates by (device, metric, ruleKey), increments hitCount on repeated breaches,
+        # and auto-resolves active alarms when a subsequent non-null sample falls within thresholds.
+        converged = {}
         for sample in cases['liveSequence']:
             occ = utc(instant(sample['record']['sampledAt']))
-            for item in sample['expected']:
-                metric = item['metric']
-                expected_tuples.append((
-                    occ,
-                    metric,
-                    item['severity'],
-                    rule_keys[metric],
-                    float(sample['record'][metric]),
-                ))
+            breached = {item['metric']: item for item in sample['expected']}
+            for metric, rule in rule_meta.items():
+                val = sample['record'].get(metric)
+                if val is None:
+                    continue
+                if metric in breached:
+                    entry = converged.get(metric)
+                    if entry is None or entry['status'] == 'resolved':
+                        converged[metric] = {
+                            'occurredAt': occ,
+                            'lastSampledAt': occ,
+                            'metric': metric,
+                            'severity': breached[metric]['severity'],
+                            'ruleKey': rule['key'],
+                            'observedValue': float(val),
+                            'status': 'open',
+                            'hitCount': 1,
+                        }
+                    else:
+                        entry['lastSampledAt'] = occ
+                        entry['observedValue'] = float(val)
+                        entry['hitCount'] += 1
+                else:
+                    entry = converged.get(metric)
+                    if entry is not None and entry['status'] in ('open', 'acknowledged'):
+                        entry['lastSampledAt'] = occ
+                        entry['observedValue'] = float(val)
+                        entry['status'] = 'resolved'
+        expected_tuples = [
+            (
+                item['occurredAt'],
+                item['lastSampledAt'],
+                item['metric'],
+                item['severity'],
+                item['ruleKey'],
+                item['observedValue'],
+                item['hitCount'],
+            )
+            for item in converged.values()
+        ]
         require(len(owned_alarms) == len(expected_tuples),
-                f'replay-v3 alarm count {len(owned_alarms)} != {len(expected_tuples)}')
+                f'replay-v3 converged alarm count {len(owned_alarms)} != {len(expected_tuples)}')
         actual_tuples = []
         for row in owned_alarms:
             code = str(row.get('code') or '')
@@ -220,15 +254,18 @@ class Runner:
             require(isinstance(row.get('title'), str) and bool(row['title'].strip()), 'derived alarm title blank')
             require(row.get('metric') in rule_keys, f'derived alarm metric mismatch: {row.get("metric")!r}')
             require(row.get('observedValue') is not None, 'derived alarm missing observedValue')
+            require(bool(str(row.get('convergenceKey') or '').startswith('CONV-')), f'missing CONV- convergenceKey: {row!r}')
             actual_tuples.append((
                 utc(instant(row['occurredAt'])),
+                utc(instant(row['lastSampledAt'])),
                 row['metric'],
                 row['severity'],
                 row['ruleKey'],
                 float(row['observedValue']),
+                int(row.get('hitCount') or 0),
             ))
         require(sorted(actual_tuples) == sorted(expected_tuples),
-                'replay-v3 derived alarm fields disagree with cases.json oracle')
+                f'replay-v3 converged alarm fields disagree with oracle: {actual_tuples!r} vs {expected_tuples!r}')
 
     def replay_checks(self):
         checks = self.plan.get('replayChecks')
@@ -395,7 +432,7 @@ class Runner:
         # Wait deterministically for derived alarms & select target for full closure loop
         alarms = self._wait_for_derived_alarms(
             owned_device_ids,
-            exact_count=9 if scenario == 'replay-v3' else None,
+            exact_count=3 if scenario == 'replay-v3' else None,
             min_count=1,
         )
         closure_alarm_id = self.journal.meta('closureAlarmId')
@@ -473,61 +510,64 @@ class Runner:
         maint_code = str(linked_row.get('code') or '')
         require(_MNT_CODE_RE.fullmatch(maint_code) is not None, f'unexpected maintenance code: {maint_code!r}')
 
-        self.execute({
-            'key': f'{linked_key}:in_progress',
-            'entity': 'maintenance',
-            'operation': 'update',
-            'target': linked_key,
-            'fields': {'status': 'in_progress', 'notes': '已拆检并更换冷却风扇组件'},
-        })
-        # Negative probe: verified without completedAt must be rejected
-        if linked_row.get('status') in ('open', 'in_progress'):
-            cur_mnt = self.gateway.get('maintenance', linked_id)
+        _run_action(f'{linked_key}:start', 'maintenance', 'start', linked_id,
+                    audit_non_empty=('startedBy', 'startedAt'))
+        # Negative probe: verified action without completedAt must be rejected
+        cur_mnt = self.gateway.get('maintenance', linked_id)
+        if cur_mnt.get('status') in ('open', 'in_progress'):
             _expect_rejected(
                 'maintenance-verified-missing-completed-at',
-                lambda: self.gateway.call('maintenance', 'update',
-                                          fields={'status': 'verified', 'version': int(identity(cur_mnt['version']))},
-                                          value_id=linked_id),
+                lambda: self.action_client.execute(
+                    scope, 'maintenance', 'verify', linked_id,
+                    int(identity(cur_mnt['version'])), _op_id('neg-mnt-verify-no-completed-at'),
+                    fields={},
+                ),
             )
-        self.execute({
-            'key': f'{linked_key}:verified',
-            'entity': 'maintenance',
-            'operation': 'update',
-            'target': linked_key,
-            'fields': {
-                'status': 'verified',
-                'completedAt': closure_times['completedAt'],
-                'summary': '已完成现场参数复核且温振载指标回落正常',
-            },
-        })
-        self.execute({
-            'key': f'{linked_key}:closed',
-            'entity': 'maintenance',
-            'operation': 'update',
-            'target': linked_key,
-            'fields': {'status': 'closed'},
-        })
+        _run_action(f'{linked_key}:verify', 'maintenance', 'verify', linked_id,
+                    {'completedAt': closure_times['completedAt']},
+                    audit_non_empty=('verifiedBy', 'verifiedAt'))
+        _run_action(f'{linked_key}:close', 'maintenance', 'close', linked_id,
+                    audit_non_empty=('closedBy', 'closedAt'))
 
         # Cancel one seeded open maintenance work order when present (live-stream-v1)
         if 'maintenance:MNT-001' in mapping:
-            self.execute({
-                'key': 'maintenance:MNT-001:canceled',
-                'entity': 'maintenance',
-                'operation': 'update',
-                'target': 'maintenance:MNT-001',
-                'fields': {'status': 'canceled', 'notes': '例行巡检合并至联动工单处理'},
-            })
+            mnt1_id = mapping['maintenance:MNT-001']
+            cur_m1 = self.gateway.get('maintenance', mnt1_id)
+            if cur_m1.get('status') in ('open', 'in_progress'):
+                _run_action('maintenance:MNT-001:cancel', 'maintenance', 'cancel', mnt1_id,
+                            audit_non_empty=('canceledBy', 'canceledAt'))
 
-        # 3. Reactivate device back to running & resolve linked alarm with work-order reference
+        # 3. Verify maintenance.onClose ScriptActionEffect atomically activated device and resolved linked alarm
         cur_dev = self.gateway.get('device', closure_device_id)
-        if cur_dev.get('lifecycleStatus') == 'maintenance':
-            _run_action(f'reactivate:closure:{closure_device_id}', 'device', 'activate', closure_device_id)
-
+        require(cur_dev.get('lifecycleStatus') == 'running',
+                f'maintenance.close onClose failed to activate device {closure_device_id}: {cur_dev}')
         refreshed_alarm = self.gateway.get('alarm', closure_alarm_id)
-        if refreshed_alarm.get('status') == 'acknowledged':
-            _run_action(f'resolve:{closure_alarm_id}', 'alarm', 'resolve', closure_alarm_id,
-                        {'resolution': f'已关联维保工单 {maint_code} 完成排查与阈值复归'},
-                        audit_non_empty=('resolvedBy', 'resolvedAt'))
+        require(refreshed_alarm.get('status') == 'resolved',
+                f'maintenance.close onClose failed to resolve linked alarm {closure_alarm_id}: {refreshed_alarm}')
+        require(bool(str(refreshed_alarm.get('resolution') or '').strip()),
+                f'maintenance.close resolved alarm missing resolution: {refreshed_alarm}')
+
+        # Negative probes: P-03 forged audit field & P-10 forged codeGenerator code
+        _expect_rejected(
+            'forged-audit-location-created-at',
+            lambda: self.gateway.call('location', 'create', fields={
+                'code': f'DM-NEG-AUD-{self.config["run"]["runId"]}',
+                'name': 'Audit Forgery Probe',
+                'kind': 'site',
+                'createdAt': '2020-01-01T00:00:00Z',
+            }),
+        )
+        _expect_rejected(
+            'forged-codegen-maintenance-code',
+            lambda: self.gateway.call('maintenance', 'create', fields={
+                'code': 'MNT-FORGED-9999',
+                'device': {'id': identity(closure_device_id)},
+                'kind': 'inspection',
+                'performedAt': closure_times['performedAt'],
+                'technician': '陈志强',
+                'summary': 'CodeGenerator 伪造编号负例探针',
+            }),
+        )
 
         # Negative probe: stale version update on owned device must be rejected
         cur_probe_dev = self.gateway.get('device', closure_device_id)
@@ -547,14 +587,12 @@ class Runner:
             'device': {'name', 'description', 'category', 'location', 'manufacturer',
                        'model', 'serialNumber', 'commissionedOn', 'connectionStatus', 'lastSeenAt',
                        'assetNo', 'ipAddress', 'firmwareVersion', 'ratedPowerKw', 'warrantyExpiresOn', 'ownerDepartment'},
-            'maintenance': {'status', 'completedAt', 'technician', 'summary', 'cost', 'notes'},
+            'maintenance': {'completedAt', 'technician', 'summary', 'cost', 'notes'},
         }
         require(entity in allowed and isinstance(fields, dict) and fields and set(fields) <= allowed[entity], 'update includes forbidden fields')
         require(isinstance(expected, dict) and set(expected) == set(fields), 'explicit update needs matching expectedFields for every changed field')
         if 'connectionStatus' in fields:
             require(fields['connectionStatus'] in ('online', 'offline', 'unknown'), 'invalid connectionStatus')
-        if entity == 'maintenance' and 'status' in fields:
-            require(fields['status'] in ('open', 'in_progress', 'verified', 'closed', 'canceled'), 'invalid maintenance status')
         for name in RELATIONS.get(entity, {}):
             if name in fields and fields[name] is not None:
                 require(isinstance(fields[name], dict) and set(fields[name]) == {'$ref'}, 'updates use owned logical references')
@@ -584,8 +622,18 @@ class Runner:
             ('device', 'retire'): ('lifecycleStatus', 'retired'),
             ('alarm', 'acknowledge'): ('status', 'acknowledged'),
             ('alarm', 'resolve'): ('status', 'resolved'),
+            ('maintenance', 'start'): ('status', 'in_progress'),
+            ('maintenance', 'verify'): ('status', 'verified'),
+            ('maintenance', 'close'): ('status', 'closed'),
+            ('maintenance', 'cancel'): ('status', 'canceled'),
         }
         executed_actions = self.journal.meta('executedActions', {}) or {}
+        closed_linked_device = any(
+            act['entity'] == 'maintenance' and act['action'] == 'close'
+            for act in executed_actions.values()
+        )
+        closure_device_id = self.journal.meta('closureDeviceId')
+        closure_alarm_id = self.journal.meta('closureAlarmId')
         for act in sorted(executed_actions.values(), key=lambda item: int(identity(item['version']))):
             entity, value_id = act['entity'], identity(act['id'])
             target = expected.setdefault((entity, value_id), {})
@@ -599,9 +647,40 @@ class Runner:
             act_ver = int(identity(act['version']))
             prev_ver = int(identity(target['version'])) if 'version' in target else 0
             target['version'] = str(max(prev_ver, act_ver))
+        if closed_linked_device and closure_device_id and ('device', closure_device_id) in expected:
+            expected[('device', closure_device_id)]['lifecycleStatus'] = 'running'
+        if closed_linked_device and closure_alarm_id and ('alarm', closure_alarm_id) in expected:
+            expected[('alarm', closure_alarm_id)]['status'] = 'resolved'
+
+        max_tel_ts = {}
+        for trow in second['telemetry']:
+            did = identity(trow.get('device', {}).get('id'))
+            ts = instant(trow['sampledAt'])
+            if did not in max_tel_ts or ts > max_tel_ts[did]:
+                max_tel_ts[did] = ts
+
         for (entity, value_id), fields in expected.items():
             matches = [row for row in second[entity] if identity(row['id']) == value_id]
-            require(len(matches) == 1 and same_fields(stored_row(matches[0]), fields), 'complete service readback differs from journal expectations')
+            require(len(matches) == 1, 'complete service readback missing or duplicate owned record')
+            actual_row = stored_row(matches[0])
+            cascade_alarm = entity == 'alarm' and closed_linked_device and value_id == closure_alarm_id
+            if (entity == 'device' and (value_id in max_tel_ts or (closed_linked_device and value_id == closure_device_id))) or cascade_alarm:
+                if 'version' in fields:
+                    require(int(identity(actual_row.get('version'))) >= int(identity(fields['version'])),
+                            'complete service readback version regressed below journal expectations')
+                compare_fields = {k: v for k, v in fields.items() if k not in ('version', 'lastSeenAt')}
+                if entity == 'device' and value_id in max_tel_ts and 'connectionStatus' in compare_fields:
+                    compare_fields.pop('connectionStatus', None)
+                require(same_fields(actual_row, compare_fields), 'complete service readback differs from journal expectations')
+                if entity == 'device':
+                    if 'lastSeenAt' in fields and fields['lastSeenAt'] is not None:
+                        require(actual_row.get('lastSeenAt') is not None and instant(actual_row['lastSeenAt']) >= instant(fields['lastSeenAt']),
+                                'device lastSeenAt regressed behind journal expectation')
+                    if value_id in max_tel_ts and actual_row.get('connectionStatus') == 'online':
+                        require(actual_row.get('lastSeenAt') is not None and instant(actual_row['lastSeenAt']) >= max_tel_ts[value_id],
+                                f'telemetry-heartbeat failed to advance device.lastSeenAt for {value_id}')
+            else:
+                require(same_fields(actual_row, fields), 'complete service readback differs from journal expectations')
             for audit_field in audit_requirements.get((entity, value_id), ()):
                 val = matches[0].get(audit_field)
                 require(val is not None and bool(str(val).strip()), f'missing expected action audit field {audit_field} on {entity}:{value_id}')
@@ -612,6 +691,13 @@ class Runner:
             prefix = 'DM-' + self.config['run']['runId'] + '-'
             require(all(identity(row['id']) in owned for row in second[entity] if str(row.get('code', '')).startswith(prefix)),
                     'untracked records use this run prefix')
+            for row in second[entity]:
+                if identity(row['id']) in owned or (entity == 'alarm' and identity(row.get('device', {}).get('id')) in {v for k, v in mapping.items() if k.startswith('device:')}):
+                    require(bool(str(row.get('createdAt') or '').strip()), f'missing P-03 createdAt on {entity}:{row["id"]}')
+                    require(bool(str(row.get('createdBy') or '').strip()), f'missing P-03 createdBy on {entity}:{row["id"]}')
+                    if entity != 'telemetry':
+                        require(bool(str(row.get('updatedAt') or '').strip()), f'missing P-03 updatedAt on {entity}:{row["id"]}')
+                        require(bool(str(row.get('updatedBy') or '').strip()), f'missing P-03 updatedBy on {entity}:{row["id"]}')
         for key, value_id in mapping.items():
             if self.journal.intent(key)['entity'] == 'maintenance':
                 mrow = next(row for row in second['maintenance'] if identity(row['id']) == value_id)

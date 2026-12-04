@@ -51,6 +51,21 @@ class FakeGateway:
             if entity == 'openingException':
                 if fields.get('effect') == 'replace' and not str(fields.get('localWindows') or '').strip():
                     raise sim.Failure('Gateway HTTP 400; body withheld')
+            if entity == 'bookingOrder':
+                if 'durationMinutes' in fields:
+                    raise sim.Failure('Gateway HTTP 400; body withheld')
+                start_dt = sim.instant(fields['startAt'])
+                end_dt = sim.instant(fields['endAt'])
+                if end_dt <= start_dt:
+                    raise sim.Failure('Gateway HTTP 400; body withheld')
+                for existing in self.records['bookingOrder']:
+                    if (
+                        existing.get('status') in ('pending_confirmation', 'confirmed', 'in_use')
+                        and str(existing['roomId']['id']) == str(fields['roomId']['id'])
+                        and start_dt < sim.instant(existing['endAt'])
+                        and end_dt > sim.instant(existing['startAt'])
+                    ):
+                        raise sim.Failure('Gateway HTTP 409; body withheld')
             rules = self.models[entity].get('writeRules', {})
             state_rule = rules.get('state')
             if state_rule:
@@ -61,10 +76,18 @@ class FakeGateway:
             self.last_fields = fields
             vid = 9007199254740993 + self.writes
             stored = {'id': vid, 'version': 1, **copy.deepcopy(fields)}
+            if entity == 'bookingOrder':
+                stored['durationMinutes'] = int((sim.instant(stored['endAt']) - sim.instant(stored['startAt'])).total_seconds() // 60)
             if entity == 'bookingRule' and not stored.get('ruleCode'):
                 stored['ruleCode'] = f'BRL-20261101000000-{1000 + self.writes}'
             if state_rule and state_rule['field'] not in stored:
                 stored[state_rule['field']] = state_rule['initial']
+            if rules.get('audit'):
+                stored.setdefault('createdAt', '2026-11-01T00:00:00Z')
+                stored.setdefault('createdBy', 'gateway:test')
+                if rules['audit'].get('updatedAtField'):
+                    stored.setdefault('updatedAt', '2026-11-01T00:00:00Z')
+                    stored.setdefault('updatedBy', 'gateway:test')
             self.records[entity].append(stored)
             receipt = {
                 'apiVersion': 'magic.entity-source-write/v1' if entity == 'bookingIntake' else 'magic.entity-value-write/v1',
@@ -145,6 +168,8 @@ class FakeActionClient:
         allowed_from = rule.get('fromStates') or [rule['from']]
         if record[state_field] not in allowed_from:
             raise sim.Failure('Apps action HTTP 400; body withheld')
+        prev_state = record[state_field]
+        prev_ver = int(record['version'])
         record[state_field] = rule['to']
         if fields:
             record.update(copy.deepcopy(fields))
@@ -153,6 +178,32 @@ class FakeActionClient:
         if rule.get('subjectField'):
             record[rule['subjectField']] = 'apps:operator'
         record['version'] += 1
+        if entity == 'bookingOrder':
+            evt_specs = {
+                'confirm': 'order_confirmed',
+                'reject': 'order_rejected',
+                'expire': 'order_expired',
+                'check-in': 'checked_in',
+                'complete': 'order_completed',
+                'mark-no-show': 'marked_no_show',
+                'cancel-by-customer': 'canceled_by_customer',
+                'cancel-by-merchant': 'canceled_by_merchant',
+            }
+            self.gateway.records['orderEvent'].append({
+                'id': 9007199254800000 + self.calls,
+                'orderId': {'id': record['id']},
+                'eventSequence': 100 + prev_ver,
+                'eventType': evt_specs[action],
+                'fromStatus': prev_state,
+                'toStatus': rule['to'],
+                'actorSubject': 'apps:operator',
+                'occurredAt': record['startAt'],
+                'operationId': f"ACT-{record['orderNo']}-{action}-{prev_ver}",
+                'intakeKey': f"ACT-{record['orderNo']}-{prev_ver}",
+                'version': 1,
+                'createdAt': '2026-11-01T00:00:00Z',
+                'createdBy': 'apps:operator',
+            })
         return {
             'value': {
                 'apiVersion': 'magic.entity-action/v1',
@@ -202,17 +253,18 @@ class SimulationTests(unittest.TestCase):
         self.assertEqual(res['deletesConfirmed'], 0)
         self.assertEqual(res['intakesConfirmed'], 9)
         self.assertEqual(len(res['coveredActions']), 24)
-        self.assertEqual(res['negativeProbesPassed'], 7)
+        self.assertEqual(res['negativeProbesPassed'], 9)
         self.assertEqual(self.gateway.writes, 55)
         self.assertEqual(self.actions.calls, 37)
 
         self.add_effects()
         verified = sim.verify(self.plan, self.models, self.gateway, self.journal)
-        self.assertEqual(verified['totalRecords'], 70)
+        self.assertEqual(verified['totalRecords'], 82)
         self.assertEqual(verified['actionsConfirmed'], 35)
         self.assertEqual(verified['updatesConfirmed'], 3)
         self.assertEqual(verified['derivedReadbackConfirmed'], 18)
-        self.assertEqual(verified['negativeProbesPassed'], 7)
+        self.assertEqual(verified['actionDerivedEventsConfirmed'], 12)
+        self.assertEqual(verified['negativeProbesPassed'], 9)
         self.assertFalse(verified['taskReceiptsVerified'])
         self.assertFalse(verified['liveAccepted'])
 
@@ -263,7 +315,7 @@ class SimulationTests(unittest.TestCase):
                         self.add_effects(p, gw, jn, base_id=9007199254745000)
                         v = sim.verify(p, self.models, gw, jn)
                         self.assertEqual(v['derivedReadbackConfirmed'], 6)
-                        self.assertEqual(v['totalRecords'], 34)
+                        self.assertEqual(v['totalRecords'], 37)
                 finally:
                     jn.close()
 
@@ -513,7 +565,7 @@ class SimulationTests(unittest.TestCase):
         writes_before = self.gateway.writes
         pop_res = sim.inspect_instance(self.models, self.gateway)
         self.assertFalse(pop_res['empty'])
-        self.assertEqual(pop_res['totalRecords'], 70)
+        self.assertEqual(pop_res['totalRecords'], 82)
         self.assertTrue(pop_res['readOnly'])
         self.assertFalse(pop_res['liveAccepted'])
         self.assertEqual(pop_res['counts']['bookingOrder'], 9)
@@ -597,15 +649,16 @@ class SimulationTests(unittest.TestCase):
         )
 
     def test_accept_create_distinguishes_block_pipeline_and_source_receipt_entities(self):
+        plain_model = {'name': 'plain', 'writeRules': None, 'blockInfo': []}
         accepted = sim.accept_create(
-            {'value': {'id': 1001, 'version': 1, 'ruleCode': 'BRL-1'}},
+            {'value': {'id': 1001, 'version': 1}},
             '',
-            {'entity': 'bookingRule'},
+            {'entity': 'plain'},
             self.journal,
-            model=self.models['bookingRule'],
+            model=plain_model,
         )
         self.assertEqual(accepted, {'id': '1001', 'operationId': '', 'status': 'received'})
-        for strict_entity in ('merchant', 'bookingIntake'):
+        for strict_entity in ('merchant', 'bookingRule', 'bookingIntake'):
             with self.subTest(entity=strict_entity), self.assertRaisesRegex(sim.Failure, 'missing reliable receipt'):
                 sim.accept_create(
                     {'value': {'id': 1002, 'version': 1}},
@@ -645,7 +698,7 @@ class SimulationTests(unittest.TestCase):
         self.gateway.records['merchant'][0]['approvedBy'] = orig_subj
 
         verified = sim.verify(self.plan, self.models, self.gateway, self.journal)
-        self.assertEqual(verified['totalRecords'], 70)
+        self.assertEqual(verified['totalRecords'], 82)
 
     def test_gateway_put_update_and_delete_protocol_and_negative_probe_guard(self):
         seen = []

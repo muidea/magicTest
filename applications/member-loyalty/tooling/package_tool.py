@@ -66,8 +66,12 @@ def validate_source(root: Path = MODEL_ROOT):
     expected_members = {"metadata.json", "pages/definition.json", "blocks/index.json"}
     expected_members.update(f"entities/{name}.json" for name in expected)
     refs = {item["key"]: item["definition"] for item in blocks["definitions"]}
-    if refs != {"loyalty.calculateReward": "order-reward/definition.json"}:
-        raise ValueError("expected single loyalty.calculateReward CreateEffect block")
+    expected_blocks = {
+        "loyalty.calculateReward": "order-reward/definition.json",
+        "loyalty.applyRewardAction": "reward-action/definition.json",
+    }
+    if refs != expected_blocks:
+        raise ValueError(f"expected member-loyalty blocks {sorted(expected_blocks)}, got {sorted(refs)}")
     for key, name in refs.items():
         block = read_json(base / "blocks" / name)
         directory = name.split("/")[0]
@@ -104,6 +108,10 @@ def validate_source(root: Path = MODEL_ROOT):
             raise ValueError(f"member missing expected builtin blocks: {sorted(blk_keys)}")
         if e["name"] == "creditLedger" and blk_keys != {"totalizator", "operationlog"}:
             raise ValueError(f"creditLedger missing expected builtin blocks: {sorted(blk_keys)}")
+        if e["name"] in ("partner", "rewardPolicy") and "operationlog" not in blk_keys:
+            raise ValueError(f"{e['name']} missing expected operationlog block: {sorted(blk_keys)}")
+        if e["name"] == "creditReport" and not {"operationlog", "todo"}.issubset(blk_keys):
+            raise ValueError(f"{e['name']} missing expected operationlog/todo blocks: {sorted(blk_keys)}")
         for act in e.get("writeRules", {}).get("actions", []):
             k = act["key"]
             if not ACTION_KEY_RE.fullmatch(k):
@@ -140,7 +148,7 @@ def validate_source(root: Path = MODEL_ROOT):
         enabled != readiness["enabledCapabilities"]
         or readiness.get("entityCount") != 7
         or readiness.get("fieldCount") != total_fields
-        or total_fields != 83
+        or total_fields != 107
         or readiness.get("pageCount") != len(pages.get("pages", []))
         or readiness.get("entityActionCount") != len(declared_action_pairs)
         or len(declared_action_pairs) != 9
@@ -153,9 +161,9 @@ def validate_source(root: Path = MODEL_ROOT):
         pages.get("navigationMode") != "tree"
         or len(pages.get("navigation", [])) != 4
         or len(pages.get("pages", [])) != 15
-        or len(pages.get("dataSources", [])) != 19
+        or len(pages.get("dataSources", [])) != 20
     ):
-        raise ValueError("pages must declare navigationMode=tree with 4 groups, 15 pages, and 19 dataSources")
+        raise ValueError("pages must declare navigationMode=tree with 4 groups, 15 pages, and 20 dataSources")
 
     entities_by_name = {e["name"]: e for e in entities}
     order_sync_wr = entities_by_name["loyaltyOrderSync"].get("writeRules", {})
@@ -191,6 +199,13 @@ def validate_source(root: Path = MODEL_ROOT):
                     raise ValueError(f"creditReward entityView field {fname} must be readonly and hidden in forms")
         elif ename in action_managed:
             reserved = {"status"}
+            for comp_field in (wr.get("computed") or []):
+                if comp_field.get("targetField"):
+                    reserved.add(comp_field["targetField"])
+            audit_cfg = wr.get("audit") or {}
+            for ak in ("createdAtField", "createdByField", "updatedAtField", "updatedByField"):
+                if audit_cfg.get(ak):
+                    reserved.add(audit_cfg[ak])
             for act in wr.get("actions", []):
                 if act.get("timeField"):
                     reserved.add(act["timeField"])

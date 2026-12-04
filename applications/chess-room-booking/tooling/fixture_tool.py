@@ -745,6 +745,7 @@ def simulation_plan(anchor, run_id, mode='replay', cycles=4):
         for row in records['bookingOrder']:
             values = dict(row['values'])
             values.pop('version')
+            values.pop('durationMinutes', None)  # Server-computed from startAt/endAt via writeRules.computed.
             target_status = values['status']
             values['status'] = 'pending_confirmation'
             for ts_field in ('confirmedAt', 'checkInAt', 'completedAt'):
@@ -991,7 +992,6 @@ def simulation_plan(anchor, run_id, mode='replay', cycles=4):
                 'startAt': start_s,
                 'endAt': end_s,
                 'guestCount': 4,
-                'durationMinutes': 60,
                 'estimatedAmount': rate,
                 'status': 'pending_confirmation',
                 'resourceSnapshot': json.dumps({'storeCode': store_key, 'roomCode': room_key, 'hourlyRate': rate}, ensure_ascii=False),

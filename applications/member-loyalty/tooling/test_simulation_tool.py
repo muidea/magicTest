@@ -104,11 +104,23 @@ class _MockLoyaltyGatewayHandler(BaseHTTPRequestHandler):
             if not caps.get("create", False):
                 self._send_json(403, {"error": {"message": f"{entity}_create disabled"}})
                 return
-            for forbidden in ("createdAt", "updatedAt", "updatedBy"):
-                assert forbidden not in body, f"{entity}_create must not carry manual audit field {forbidden}"
-            if entity == "member":
-                assert not body.get("memberNo"), "member create must omit codeGenerator memberNo"
+            for forbidden in ("createdAt", "createdBy", "updatedAt", "updatedBy"):
+                if forbidden in body:
+                    self._send_json(400, {"error": {"message": f"audit field {forbidden} rejected on create"}})
+                    return
+            for comp in (model.get("writeRules", {}).get("computed") or []):
+                if comp.get("targetField") in body:
+                    self._send_json(400, {"error": {"message": f"computed field {comp['targetField']} rejected on create"}})
+                    return
+            if entity == "member" and body.get("memberNo"):
+                self._send_json(400, {"error": {"message": "codeGenerator memberNo rejected on create"}})
+                return
             if entity == "creditReport":
+                earned = float(body.get("totalEarned") or 0.0)
+                spent = float(body.get("totalSpent") or 0.0)
+                if spent > earned:
+                    self._send_json(400, {"error": {"message": "totalSpent must not exceed totalEarned"}})
+                    return
                 mid = int((body.get("memberId") or {}).get("id") or 0)
                 pkey = str(body.get("periodKey") or "")
                 for existing in state["records"].get("creditReport", []):
@@ -120,7 +132,18 @@ class _MockLoyaltyGatewayHandler(BaseHTTPRequestHandler):
             state["calls"].append(("POST", entity))
             new_id = state["next_id"]
             state["next_id"] += 1
-            record = {"id": new_id, "version": 1, **body}
+            record = {
+                "id": new_id,
+                "version": 1,
+                **body,
+                "createdAt": "2026-11-01T00:00:00Z",
+                "createdBy": "apikey:ml-sim",
+            }
+            if not model.get("writeRules", {}).get("appendOnly"):
+                record["updatedAt"] = "2026-11-01T00:00:00Z"
+                record["updatedBy"] = "apikey:ml-sim"
+            if entity == "creditReport":
+                record["currentBalance"] = round(float(record.get("totalEarned") or 0.0) - float(record.get("totalSpent") or 0.0), 2)
             wr_state = model.get("writeRules", {}).get("state")
             if wr_state and not record.get(wr_state["field"]):
                 record[wr_state["field"]] = wr_state["initial"]
@@ -147,6 +170,10 @@ class _MockLoyaltyGatewayHandler(BaseHTTPRequestHandler):
                     "rewardPoints": pts,
                     "status": "pending",
                     "message": f"门店 {body['externalStoreCode']} 订单 {body['externalOrderNo']} 消费 {amt:.2f} 达成 {tier} 奖励 {pts:.2f} 积分",
+                    "createdAt": "2026-11-01T00:01:00Z",
+                    "createdBy": "scripteffect:loyalty.calculateReward",
+                    "updatedAt": "2026-11-01T00:01:00Z",
+                    "updatedBy": "scripteffect:loyalty.calculateReward",
                 })
             self._send_json(
                 200,
@@ -214,8 +241,22 @@ class _MockLoyaltyGatewayHandler(BaseHTTPRequestHandler):
             rec["status"] = new_status
             rec[act_rule["timeField"]] = "2026-11-01T00:05:00Z"
             rec[act_rule["subjectField"]] = "account:ml-sim-operator"
+            rec["updatedAt"] = "2026-11-01T00:05:00Z"
+            rec["updatedBy"] = "account:ml-sim-operator"
             for k, v in req_field_map.items():
                 rec[k] = v
+            if ent_name == "creditReward" and act_name in ("issue", "void"):
+                mid_val = rec.get("memberId")
+                mid = int(mid_val.get("id") if isinstance(mid_val, dict) else (mid_val or 0))
+                mrec = next((r for r in state["records"].get("member", []) if int(r["id"]) == mid), None)
+                if mrec is not None:
+                    delta = float(rec.get("rewardPoints") or 0.0)
+                    if act_name == "void":
+                        delta = -delta
+                    mrec["pointsBalance"] = max(0.0, round(float(mrec.get("pointsBalance") or 0.0) + delta, 2))
+                    mrec["version"] = int(mrec.get("version") or 1) + 1
+                    mrec["updatedAt"] = "2026-11-01T00:05:00Z"
+                    mrec["updatedBy"] = "scriptaction:loyalty.applyRewardAction"
 
             state["action_calls"].append((ent_name, act_name, rec_id))
             self._send_json(
@@ -271,6 +312,10 @@ class _MockLoyaltyGatewayHandler(BaseHTTPRequestHandler):
             for k, v in body.items():
                 if k != "version":
                     rec[k] = v
+            if entity == "creditReport":
+                rec["currentBalance"] = round(float(rec.get("totalEarned") or 0.0) - float(rec.get("totalSpent") or 0.0), 2)
+            rec["updatedAt"] = "2026-11-01T00:03:00Z"
+            rec["updatedBy"] = "apikey:ml-sim"
             rec["version"] += 1
             state["calls"].append(("PUT", entity, int(rec["id"])))
             self._send_json(
@@ -478,6 +523,10 @@ class MemberLoyaltySimulationToolTests(unittest.TestCase):
                     {
                         "derivedReadonlyRewardCreate",
                         "duplicateReportMemberPeriod",
+                        "forgedComputedCurrentBalance",
+                        "creditReportNegativeBalance",
+                        "forgedAuditCreatedAt",
+                        "forgedCodeGeneratorMemberNo",
                         "appendOnlyOrderSyncUpdate",
                         "immutableMemberNoUpdate",
                         "staleVersionAction",

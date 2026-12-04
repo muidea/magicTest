@@ -279,12 +279,17 @@ func TestVendorManagedInventoryDefinitionTool(t *testing.T) {
 		}
 		raw, _ := json.Marshal(rec)
 		res, err := movementPlan.Calculate(context.Background(), "0123456789abcdef0123456789abcdef", raw)
-		if err != nil || len(res) != tc.expected {
+		if err != nil || len(res) != 1 {
 			t.Fatalf("movement %s qty %d failed: %v %v", tc.direction, tc.qty, res, err)
 		}
-		if tc.expected == 1 {
-			if !strings.HasPrefix(res[0].Identity, "VMI-MV-") {
-				t.Fatalf("unexpected alert identity prefix: %s", res[0].Identity)
+		if tc.expected == 0 {
+			if res[0].Operation != "resolve" {
+				t.Fatalf("expected resolve convergence candidate on normal movement, got %s", res[0].Operation)
+			}
+			positiveCases++
+		} else {
+			if res[0].Operation != "insert" || !strings.HasPrefix(res[0].Identity, "VMI-MV-") {
+				t.Fatalf("unexpected alert op/identity prefix: %s %s", res[0].Operation, res[0].Identity)
 			}
 			positiveCases++
 		}

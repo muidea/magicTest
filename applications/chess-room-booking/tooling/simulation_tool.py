@@ -3,6 +3,7 @@
 import argparse
 import base64
 import copy
+from datetime import timedelta
 import fcntl
 import hashlib
 import http.client
@@ -404,7 +405,6 @@ def _entity_requires_source_receipt(model):
     if not isinstance(model, dict):
         return True
     blocks = model.get('blockInfo') or []
-    derived = False
     for block in blocks:
         if not isinstance(block, dict):
             continue
@@ -412,10 +412,8 @@ def _entity_requires_source_receipt(model):
         func_values = funcs.values() if isinstance(funcs, dict) else (funcs if isinstance(funcs, list) else ())
         for fn in func_values:
             if isinstance(fn, dict) and fn.get('createEffect') is not None:
-                derived = True
-    if derived:
-        return True
-    return bool(model.get('writeRules')) and len(blocks) == 0
+                return True
+    return bool(model.get('writeRules'))
 
 
 def accept_create(result, operation, row, journal, model=None):
@@ -584,6 +582,21 @@ def _run_negative_probes(plan, gateway, journal, action_client=None):
             'bookingIntake_lowercase_key_rejected',
             lambda payload=bad_intake: gateway.call('bookingIntake', 'create', fields=payload),
         ))
+    overlap_order = copy.deepcopy(o02_vals)
+    overlap_order['orderNo'] = f"NEG-OVLP-{plan['runId'][:16]}"
+    probes.append((
+        'bookingOrder_overlapping_slot_rejected',
+        lambda payload=overlap_order: gateway.call('bookingOrder', 'create', fields=payload),
+    ))
+    computed_order = copy.deepcopy(o02_vals)
+    computed_order['orderNo'] = f"NEG-COMP-{plan['runId'][:16]}"
+    computed_order['startAt'] = (instant(o02_vals['startAt']) + timedelta(days=10)).isoformat().replace('+00:00', 'Z')
+    computed_order['endAt'] = (instant(o02_vals['endAt']) + timedelta(days=10)).isoformat().replace('+00:00', 'Z')
+    computed_order['durationMinutes'] = 60
+    probes.append((
+        'bookingOrder_computed_durationMinutes_rejected',
+        lambda payload=computed_order: gateway.call('bookingOrder', 'create', fields=payload),
+    ))
     if action_client is not None:
         probes.append((
             'bookingOrder_stale_version_action_rejected',
@@ -669,6 +682,11 @@ def run(plan, models, gateway, journal, action_client=None, allow_existing=False
             compare(actual, fields, models[entity])
             if entity == 'bookingRule':
                 require(str(actual.get('ruleCode', '')).startswith('BRL-'), 'codeGenerator did not populate bookingRule.ruleCode')
+            if entity == 'bookingOrder':
+                require(actual.get('durationMinutes') == 60, 'computed bookingOrder.durationMinutes mismatch')
+            if models[entity].get('writeRules', {}).get('audit'):
+                require(isinstance(actual.get('createdAt'), str) and bool(str(actual.get('createdAt')).strip()),
+                        f'missing audit createdAt on {key}')
             require(identity(actual.get('version')) == '1', 'initial create version mismatch')
             rows[key]['status'] = 'confirmed'
             journal.save()
@@ -864,7 +882,12 @@ def verify(plan, models, gateway, journal, wait_seconds=0, allow_existing=False)
         for ustep in plan.get('updateSteps', []):
             if ustep['targetKey'] == row['key']:
                 expected_values.update(resolve(ustep.get('fields', {}), rows))
+        if entity == 'bookingOrder':
+            expected_values['durationMinutes'] = 60
         compare(actual, expected_values, models[entity])
+        if rules.get('audit'):
+            require(isinstance(actual.get('createdAt'), str) and bool(str(actual.get('createdAt')).strip()),
+                    f'missing audit createdAt on {row["key"]}')
         for tf in sorted(triggered_time_fields):
             tval = actual.get(tf)
             require(isinstance(tval, str) and bool(tval.strip()), f'missing action timeField {row["key"]}.{tf}')
@@ -899,6 +922,19 @@ def verify(plan, models, gateway, journal, wait_seconds=0, allow_existing=False)
         if r['entity'] == 'customerProfile' and r['key'] in rows and not rows[r['key']].get('reused') and r['values'].get('contactRef')
     }
 
+    order_action_specs = {
+        'confirm': ('order_confirmed', 'confirmed'),
+        'reject': ('order_rejected', 'merchant_rejected'),
+        'expire': ('order_expired', 'pending_expired'),
+        'check-in': ('checked_in', 'in_use'),
+        'complete': ('order_completed', 'completed'),
+        'mark-no-show': ('marked_no_show', 'no_show'),
+        'cancel-by-customer': ('canceled_by_customer', 'customer_canceled'),
+        'cancel-by-merchant': ('canceled_by_merchant', 'merchant_canceled'),
+    }
+    direct_by_key = {r['key']: r for r in plan.get('directCreates', [])}
+    order_action_steps = [s for s in plan.get('actionSteps', []) if s['entity'] == 'bookingOrder']
+
     deadline = time.monotonic() + wait_seconds
     intakes = {r['key']: r for r in plan.get('intakeCreates', [])}
     derived_plan = plan.get('derivedExpectations', [])
@@ -928,6 +964,29 @@ def verify(plan, models, gateway, journal, wait_seconds=0, allow_existing=False)
             target_ids[entity].add(row_id)
             actual = gateway.get(entity, row_id)
             compare(actual, resolve(expected['expectedValues'], rows) | {'intakeKey': key}, models[entity])
+        action_derived_confirmed = 0
+        for step in order_action_steps:
+            order_no = direct_by_key[step['targetKey']]['values']['orderNo']
+            act_intake_key = f"ACT-{order_no}-{step['expectedVersion']}"
+            candidates = [r for r in inventories['orderEvent'] if r.get('intakeKey') == act_intake_key]
+            require(len(candidates) <= 1, 'duplicate action-derived orderEvent intakeKey')
+            if not candidates:
+                missing = True
+                continue
+            evt = gateway.get('orderEvent', candidates[0].get('id'))
+            exp_evt_type, exp_to_status = order_action_specs[step['action']]
+            compare(
+                evt,
+                {
+                    'orderId': {'id': int(identity(rows[step['targetKey']]['id']))},
+                    'eventSequence': 100 + step['expectedVersion'],
+                    'eventType': exp_evt_type,
+                    'toStatus': exp_to_status,
+                },
+                models['orderEvent'],
+            )
+            target_ids['orderEvent'].add(identity(evt.get('id')))
+            action_derived_confirmed += 1
         for name in models:
             actual_ids = {identity(r.get('id')) for r in inventories[name]}
             if name in target_ids:
@@ -950,6 +1009,7 @@ def verify(plan, models, gateway, journal, wait_seconds=0, allow_existing=False)
                 'deletesConfirmed': len(deletes),
                 'intakesConfirmed': len(intakes_journal),
                 'derivedReadbackConfirmed': len(derived_plan),
+                'actionDerivedEventsConfirmed': action_derived_confirmed,
                 'coveredActions': plan.get('coveredActions', []),
                 'negativeProbesPassed': len(journal.data.get('negativeProbes') or []),
                 'totalRecords': total,

@@ -184,7 +184,6 @@ def run_mqtt_scenario(
                 "startAt": slot_start,
                 "endAt": slot_end,
                 "guestCount": int(tpl.get("guestCount") or 4),
-                "durationMinutes": 45,
                 "estimatedAmount": int(tpl.get("estimatedAmount") or 180),
                 "status": "pending_confirmation",
                 "resourceSnapshot": tpl.get("resourceSnapshot") or json.dumps({"fixture": True}),

@@ -32,11 +32,11 @@ class ThresholdDraftBoundaryTests(unittest.TestCase):
     def test_valid_decomposed_model_passes(self):
         facts = validate(self.root, self.root)
         self.assertEqual(facts['entities'], 6)
-        self.assertEqual(facts['fields'], 75)
+        self.assertEqual(facts['fields'], 108)
         self.assertEqual(facts['pages'], 12)
-        self.assertEqual(facts['dataSources'], 14)
+        self.assertEqual(facts['dataSources'], 15)
         self.assertEqual(facts['standardExposedOperations'], 24)
-        self.assertEqual(facts['activeBlocks'], 6)
+        self.assertEqual(facts['activeBlocks'], 8)
 
     def test_rejects_missing_maintenance_assertion_or_check(self):
         self.edit('definition/application/entities/maintenance.json',

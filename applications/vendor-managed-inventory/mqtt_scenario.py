@@ -274,7 +274,6 @@ def run_mqtt_scenario(
                     "inventoryId": {"id": inventory_id},
                     "quantity": 20,
                     "unitPrice": 79.0,
-                    "subtotal": 1580.0,
                     "occurredAt": stamp,
                 }
                 if mode == "live-stream":

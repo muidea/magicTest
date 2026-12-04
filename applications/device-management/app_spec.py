@@ -75,11 +75,11 @@ def e2e_preflight(model_root: Path) -> dict[str, Any]:
     facts = dm_validator.validate(model_root, APP_DIR)
     expected_facts = {
         "entities": 6,
-        "fields": 75,
+        "fields": 108,
         "pages": 12,
-        "dataSources": 14,
+        "dataSources": 15,
         "standardExposedOperations": 24,
-        "activeBlocks": 6,
+        "activeBlocks": 8,
     }
     for key, val in expected_facts.items():
         if facts.get(key) != val:

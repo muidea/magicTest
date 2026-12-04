@@ -19,7 +19,7 @@ class MemberLoyaltyPackageToolTests(unittest.TestCase):
         readiness = package_tool.read_json(package_tool.MODEL_ROOT / "definition/readiness.json")
         self.assertEqual(readiness["pageCount"], 15)
         self.assertEqual(readiness["entityCount"], 7)
-        self.assertEqual(readiness["fieldCount"], 83)
+        self.assertEqual(readiness["fieldCount"], 107)
         self.assertEqual(readiness["entityActionCount"], 9)
 
     def test_validate_source_rejects_page_count_or_entity_view_regression(self):
@@ -53,11 +53,11 @@ class MemberLoyaltyPackageToolTests(unittest.TestCase):
         self.assertTrue(report["schemaCreatePreflight"])
         self.assertTrue(report["runtimeEffectValidation"])
         self.assertEqual(report["entityCount"], 7)
-        self.assertEqual(report["functionBlockCount"], 1)
+        self.assertEqual(report["functionBlockCount"], 2)
         self.assertEqual(report["entityActionCount"], 9)
         self.assertEqual(report["templateCount"], 4)
         self.assertEqual(report["pageCount"], 15)
-        self.assertEqual(report["dataSourceCount"], 19)
+        self.assertEqual(report["dataSourceCount"], 20)
         self.assertTrue(report["pageRuntimeInspection"]["ready"])
         self.assertIn("package.zip", files)
 

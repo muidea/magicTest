@@ -31,8 +31,8 @@ def validate(definition_root, fixture_root=None):
     }
     telemetry = entities['telemetry']
     telemetry_blocks = telemetry.get('blockInfo') or []
-    if len(telemetry_blocks) != 1 or telemetry_blocks[0].get('scriptKey') != 'telemetry.evaluateThresholds':
-        raise ValueError('telemetry must contain the reviewed telemetry.evaluateThresholds binding')
+    if len(telemetry_blocks) != 2 or telemetry_blocks[0].get('scriptKey') != 'telemetry.evaluateThresholds' or telemetry_blocks[1].get('scriptKey') != 'telemetry.heartbeat':
+        raise ValueError('telemetry must contain telemetry.evaluateThresholds and telemetry.heartbeat bindings')
     insert_fn = telemetry_blocks[0]['stageInfo']['functions']['insert']
     if insert_fn['input'].get('rules') != fixture['rules']:
         raise ValueError('telemetry binding rules and threshold fixture rules disagree')
@@ -77,8 +77,8 @@ def validate(definition_root, fixture_root=None):
     if not {'completed-after-performed', 'completed-required-on-finish', 'completed-absent-when-open'} <= {c.get('key') for c in maint_rules.get('checks') or []}:
         raise ValueError('maintenance must enforce completedAt checks')
     pages = read('definition/application/pages/definition.json')
-    if len(pages.get('pages') or []) != 12 or len(pages.get('dataSources') or []) != 14:
-        raise ValueError('expected 12 pages and 14 dataSources')
+    if len(pages.get('pages') or []) != 12 or len(pages.get('dataSources') or []) != 15:
+        raise ValueError('expected 12 pages and 15 dataSources')
     return {
         'entities': len(entities),
         'fields': sum(len(e['fields']) for e in entities.values()),

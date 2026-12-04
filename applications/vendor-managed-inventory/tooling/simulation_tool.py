@@ -226,8 +226,8 @@ def simulation_plan(anchor_utc: str | None = None, run_id: str | None = None, mo
         # Below-threshold stockMovement -> 0 alerts; above-threshold stockMovement -> 1 warning alert
         {"key": "stockMovement:low", "entity": "stockMovement", "values": {"lineNo": f"VMI-MV-{rid}-01", "direction": "out", "consignmentNoteId": {"$ref": "consignmentNote:cn1"}, "storeId": {"$ref": "store:s1"}, "inventoryId": {"$ref": "storeInventory:inv1"}, "productSpecId": {"$ref": "productSpec:sku1"}, "quantity": 20, "unitPrice": 68.5, "occurredAt": t0}},
         {"key": "stockMovement:high", "entity": "stockMovement", "values": {"lineNo": f"VMI-MV-{rid}-02", "direction": "in", "consignmentNoteId": {"$ref": "consignmentNote:cn1"}, "storeId": {"$ref": "store:s1"}, "inventoryId": {"$ref": "storeInventory:inv1"}, "productSpecId": {"$ref": "productSpec:sku1"}, "quantity": 150, "unitPrice": 68.5, "occurredAt": t1}},
-        # High-value replenishmentLine -> 1 warning alert
-        {"key": "replenishmentLine:high", "entity": "replenishmentLine", "values": {"itemCode": f"VMI-RL-{rid}-01", "orderId": {"$ref": "replenishmentOrder:o1"}, "storeId": {"$ref": "store:s1"}, "inventoryId": {"$ref": "storeInventory:inv1"}, "quantity": 20, "unitPrice": 79.0, "subtotal": 1580.0, "occurredAt": t1}},
+        # High-value replenishmentLine -> 1 warning alert; subtotal computed server-side
+        {"key": "replenishmentLine:high", "entity": "replenishmentLine", "values": {"itemCode": f"VMI-RL-{rid}-01", "orderId": {"$ref": "replenishmentOrder:o1"}, "storeId": {"$ref": "store:s1"}, "inventoryId": {"$ref": "storeInventory:inv1"}, "quantity": 20, "unitPrice": 79.0, "occurredAt": t1}},
     ]
     post_action_creates: list[dict[str, Any]] = []
     update_steps: list[dict[str, Any]] = []
@@ -260,8 +260,8 @@ def simulation_plan(anchor_utc: str | None = None, run_id: str | None = None, mo
             {"key": "replenishmentOrder:o4", "entity": "replenishmentOrder", "values": {"orderNo": f"VMI-RO-{rid}-04", "storeId": {"$ref": "store:s2"}, "warehouseId": {"$ref": "warehouse:main"}, "totalCost": 660.0, "totalItems": 10}},
             {"key": "replenishmentOrder:o5", "entity": "replenishmentOrder", "values": {"orderNo": f"VMI-RO-{rid}-05", "storeId": {"$ref": "store:s2"}, "warehouseId": {"$ref": "warehouse:main"}, "totalCost": 6600.0, "totalItems": 100}},
             {"key": "stockMovement:critical", "entity": "stockMovement", "values": {"lineNo": f"VMI-MV-{rid}-03", "direction": "in", "consignmentNoteId": {"$ref": "consignmentNote:cn2"}, "storeId": {"$ref": "store:s2"}, "inventoryId": {"$ref": "storeInventory:inv2"}, "productSpecId": {"$ref": "productSpec:sku2"}, "quantity": 520, "unitPrice": 66.0, "occurredAt": t1}},
-            {"key": "replenishmentLine:low", "entity": "replenishmentLine", "values": {"itemCode": f"VMI-RL-{rid}-02", "orderId": {"$ref": "replenishmentOrder:o4"}, "storeId": {"$ref": "store:s2"}, "inventoryId": {"$ref": "storeInventory:inv2"}, "quantity": 5, "unitPrice": 66.0, "subtotal": 330.0, "occurredAt": t0}},
-            {"key": "replenishmentLine:critical", "entity": "replenishmentLine", "values": {"itemCode": f"VMI-RL-{rid}-03", "orderId": {"$ref": "replenishmentOrder:o5"}, "storeId": {"$ref": "store:s2"}, "inventoryId": {"$ref": "storeInventory:inv2"}, "quantity": 100, "unitPrice": 66.0, "subtotal": 6600.0, "occurredAt": t1}},
+            {"key": "replenishmentLine:low", "entity": "replenishmentLine", "values": {"itemCode": f"VMI-RL-{rid}-02", "orderId": {"$ref": "replenishmentOrder:o4"}, "storeId": {"$ref": "store:s2"}, "inventoryId": {"$ref": "storeInventory:inv2"}, "quantity": 5, "unitPrice": 66.0, "occurredAt": t0}},
+            {"key": "replenishmentLine:critical", "entity": "replenishmentLine", "values": {"itemCode": f"VMI-RL-{rid}-03", "orderId": {"$ref": "replenishmentOrder:o5"}, "storeId": {"$ref": "store:s2"}, "inventoryId": {"$ref": "storeInventory:inv2"}, "quantity": 100, "unitPrice": 66.0, "occurredAt": t1}},
         ])
         actions.extend([
             _action_step("warehouse:lifecycle", "warehouse", "suspend", {"actionReason": "中转仓年度消防例行检修"}, expected_status="suspended", time_field="suspendedAt", subject_field="suspendedBy"),
@@ -1072,10 +1072,23 @@ def _verify_journal_readback(
         records_by_key[key] = rec
         expected_min_ver = int(version_map.get(key) or 1)
         require(int(rec.get("version") or 0) >= expected_min_ver, f"version mismatch on {key}: expected>={expected_min_ver}, got {rec}")
+        require(bool(str(rec.get("createdAt") or "").strip()), f"missing P-03 audit createdAt on {key}: {rec}")
+        require(bool(str(rec.get("createdBy") or "").strip()), f"missing P-03 audit createdBy on {key}: {rec}")
+        if ent not in ("stockMovement", "replenishmentLine"):
+            require(bool(str(rec.get("updatedAt") or "").strip()), f"missing P-03 audit updatedAt on {key}: {rec}")
+            require(bool(str(rec.get("updatedBy") or "").strip()), f"missing P-03 audit updatedBy on {key}: {rec}")
         if ent == "consignmentNote":
             note_no = str(rec.get("noteNo") or "")
             require(note_no.startswith("CN-"), f"consignmentNote {key} missing codeGenerator CN- noteNo: {rec}")
             consignment_codes[key] = note_no
+        if ent == "replenishmentLine":
+            exp_sub = round(float(rec.get("quantity") or 0) * float(rec.get("unitPrice") or 0.0), 2)
+            got_sub = float(rec.get("subtotal") or 0.0)
+            require(abs(got_sub - exp_sub) < 1e-6, f"P-13 computed subtotal mismatch on {key}: got {got_sub}, expected {exp_sub}")
+
+    if "storeInventory:inv1" in records_by_key and any(a["targetKey"] == "replenishmentOrder:o1" and a["action"] == "complete" for a in (plan.get("actions") or [])):
+        inv1_stock = int(records_by_key["storeInventory:inv1"].get("stockCount") or 0)
+        require(inv1_stock == 28, f"P-01 replenishmentOrder.complete failed to adjust storeInventory:inv1.stockCount to 28, got {inv1_stock}")
 
     # Verify multi-reference shelfIds integrity on created stores/inventories when present
     if "store:s1" in records_by_key and "shelf:a1" in id_map and "shelf:a2" in id_map:
@@ -1191,6 +1204,63 @@ def _run_negative_probes(
         )
         require(sc_cap in (400, 422), f"shelf usedCapacity > capacity check did not reject: HTTP {sc_cap}")
         probes["shelfCapacityCheck"] = {"status": sc_cap, "blocked": True}
+
+        sc_aud, _ = _http_status(
+            opener,
+            "POST",
+            f"{wh_route['serviceUrl']}/warehouse_create",
+            _gateway_headers(wh_route["apiKey"], with_body=True),
+            {
+                "code": f"VMI-NEG-AUD-{secrets.token_hex(4)}",
+                "name": "Audit Forgery Probe",
+                "region": "华东",
+                "address": "上海市浦东新区探针路1号",
+                "createdAt": "2020-01-01T00:00:00Z",
+            },
+        )
+        require(sc_aud in (400, 422), f"forged audit warehouse.createdAt was not rejected: HTTP {sc_aud}")
+        probes["forgedAuditCreatedAt"] = {"status": sc_aud, "blocked": True}
+
+    if "replenishment_order_service" in selected:
+        rep_route = routes["replenishment_order_service"]
+        if "replenishmentOrder:o1" in id_map and "store:s1" in id_map and "storeInventory:inv1" in id_map:
+            sc_sub, _ = _http_status(
+                opener,
+                "POST",
+                f"{rep_route['serviceUrl']}/replenishmentLine_create",
+                _gateway_headers(rep_route["apiKey"], with_body=True),
+                {
+                    "itemCode": f"VMI-NEG-SUB-{secrets.token_hex(4)}",
+                    "orderId": {"id": int(id_map["replenishmentOrder:o1"])},
+                    "storeId": {"id": int(id_map["store:s1"])},
+                    "inventoryId": {"id": int(id_map["storeInventory:inv1"])},
+                    "quantity": 10,
+                    "unitPrice": 50.0,
+                    "subtotal": 999.0,
+                    "occurredAt": "2026-11-01T00:15:00Z",
+                },
+            )
+            require(sc_sub in (400, 422), f"forged computed replenishmentLine.subtotal was not rejected: HTTP {sc_sub}")
+            probes["forgedComputedSubtotal"] = {"status": sc_sub, "blocked": True}
+
+        if "supplier:branch" in id_map and "warehouse:main" in id_map and "store:s1" in id_map:
+            sc_cn, _ = _http_status(
+                opener,
+                "POST",
+                f"{rep_route['serviceUrl']}/consignmentNote_create",
+                _gateway_headers(rep_route["apiKey"], with_body=True),
+                {
+                    "noteNo": "CN-FORGED-9999",
+                    "direction": "in",
+                    "supplierId": {"id": int(id_map["supplier:branch"])},
+                    "warehouseId": {"id": int(id_map["warehouse:main"])},
+                    "storeId": {"id": int(id_map["store:s1"])},
+                    "plannedQuantity": 10,
+                    "status": "draft",
+                },
+            )
+            require(sc_cn in (400, 422), f"forged codeGenerator noteNo create was not rejected: HTTP {sc_cn}")
+            probes["forgedCodeGeneratorNoteNo"] = {"status": sc_cn, "blocked": True}
 
     if action_token and action_url and journal and isinstance(journal.get("identity"), dict) and journal["identity"].get("deploymentId"):
         norm_scope = _normalize_action_identity(journal["identity"])

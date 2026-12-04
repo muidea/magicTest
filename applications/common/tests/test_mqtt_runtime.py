@@ -282,20 +282,24 @@ class _MockBroker:
             self._broadcast_event("vendor-managed-inventory/inventory/stockMovement/created", {"id": rid, **payload})
         elif topic.endswith("/replenishmentLine/create"):
             rid = self._next_entity_id()
-            effects = 1 if float(payload.get("subtotal") or 0) >= 1000 else 0
-            if effects:
-                with self._lock:
-                    self._alerts.append({
-                        "id": self._next_entity_id(),
-                        "alertCode": f"VMI-RL-mockdep-{payload['itemCode']}",
-                        "storeId": payload["storeId"],
-                        "inventoryId": payload["inventoryId"],
-                        "severity": "warning",
-                        "status": "open",
-                        "message": f"补货明细 {payload['itemCode']} 触发预警",
-                    })
-            receipt = {"status": "accepted" if effects else "succeeded", "operation": "create", "entity": "/inventory/replenishmentLine", "id": str(rid), "version": "1", "effectCount": effects}
-            self._broadcast_event("vendor-managed-inventory/inventory/replenishmentLine/created", {"id": rid, **payload})
+            if "subtotal" in payload:
+                receipt = {"status": "rejected", "operation": "create", "entity": "/inventory/replenishmentLine", "errorCode": 400, "error": "computed field cannot be supplied"}
+            else:
+                subtotal = float(payload.get("quantity") or 0) * float(payload.get("unitPrice") or 0)
+                effects = 1 if subtotal >= 1000 else 0
+                if effects:
+                    with self._lock:
+                        self._alerts.append({
+                            "id": self._next_entity_id(),
+                            "alertCode": f"VMI-RL-mockdep-{payload['itemCode']}",
+                            "storeId": payload["storeId"],
+                            "inventoryId": payload["inventoryId"],
+                            "severity": "warning",
+                            "status": "open",
+                            "message": f"补货明细 {payload['itemCode']} 触发预警",
+                        })
+                receipt = {"status": "accepted" if effects else "succeeded", "operation": "create", "entity": "/inventory/replenishmentLine", "id": str(rid), "version": "1", "effectCount": effects}
+                self._broadcast_event("vendor-managed-inventory/inventory/replenishmentLine/created", {"id": rid, **payload})
         elif topic.endswith("/inventoryAlert/query"):
             with self._lock:
                 vals = list(self._alerts)

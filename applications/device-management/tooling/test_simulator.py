@@ -43,7 +43,19 @@ class MemoryGateway:
 
     def _derive_threshold_alarms(self, telemetry_row):
         dev = telemetry_row['device']
+        dev_id = identity(dev['id'])
         sampled_at = telemetry_row['sampledAt']
+        # Simulate P-09 telemetry-heartbeat (updateOnly)
+        dev_row = next((d for d in self.rows['device'] if identity(d['id']) == dev_id), None)
+        if dev_row is not None:
+            prev_seen = dev_row.get('lastSeenAt')
+            if prev_seen is None or instant(sampled_at) >= instant(prev_seen):
+                dev_row['connectionStatus'] = 'online'
+                dev_row['lastSeenAt'] = sampled_at
+                dev_row['updatedAt'] = sampled_at
+                dev_row['updatedBy'] = 'scripteffect:telemetry.heartbeat'
+                dev_row['version'] = int(dev_row.get('version') or 1) + 1
+
         rules = [
             ('temperature-range', 'temperature', 10, 75, 'major'),
             ('vibration-upper', 'vibration', None, 4.5, 'critical'),
@@ -58,21 +70,49 @@ class MemoryGateway:
                 direction = 'below'
             elif high is not None and val > high:
                 direction = 'above'
+            conv_key = f'CONV-{dev_id}-{metric}-{rule_key}'
+            existing = next(
+                (a for a in self.rows['alarm']
+                 if a.get('convergenceKey') == conv_key and a.get('status') in ('open', 'acknowledged')),
+                None,
+            )
             if direction:
-                self.next_id += 1
-                self.rows['alarm'].append({
-                    'id': self.next_id,
-                    'code': f'DTA-{self.next_id}',
-                    'device': copy.deepcopy(dev),
-                    'title': f'{metric}: {direction}',
-                    'severity': sev,
-                    'status': 'open',
-                    'metric': metric,
-                    'observedValue': float(val),
-                    'ruleKey': rule_key,
-                    'occurredAt': sampled_at,
-                    'version': 1,
-                })
+                if existing is not None:
+                    existing['observedValue'] = float(val)
+                    existing['lastSampledAt'] = sampled_at
+                    existing['hitCount'] = int(existing.get('hitCount') or 1) + 1
+                    existing['updatedAt'] = sampled_at
+                    existing['updatedBy'] = 'scripteffect:telemetry.evaluateThresholds'
+                    existing['version'] = int(existing.get('version') or 1) + 1
+                else:
+                    self.next_id += 1
+                    self.rows['alarm'].append({
+                        'id': self.next_id,
+                        'code': f'DTA-{self.next_id}',
+                        'device': copy.deepcopy(dev),
+                        'title': f'{metric}: {direction}',
+                        'severity': sev,
+                        'status': 'open',
+                        'metric': metric,
+                        'observedValue': float(val),
+                        'ruleKey': rule_key,
+                        'convergenceKey': conv_key,
+                        'occurredAt': sampled_at,
+                        'lastSampledAt': sampled_at,
+                        'hitCount': 1,
+                        'createdAt': sampled_at,
+                        'createdBy': 'scripteffect:telemetry.evaluateThresholds',
+                        'updatedAt': sampled_at,
+                        'updatedBy': 'scripteffect:telemetry.evaluateThresholds',
+                        'version': 1,
+                    })
+            elif existing is not None:
+                existing['observedValue'] = float(val)
+                existing['lastSampledAt'] = sampled_at
+                existing['status'] = 'resolved'
+                existing['updatedAt'] = sampled_at
+                existing['updatedBy'] = 'scripteffect:telemetry.evaluateThresholds'
+                existing['version'] = int(existing.get('version') or 1) + 1
 
     def call(self, entity, operation, fields=None, value_id=None, query=None):
         self.writes.append((entity, operation, copy.deepcopy(fields)))
@@ -93,8 +133,17 @@ class MemoryGateway:
                                 and existing.get('loadPercent') == fields.get('loadPercent')):
                             return {'value': copy.deepcopy(existing)}
                         raise RemoteFailure(409)
+            for forbidden in ('createdAt', 'createdBy', 'updatedAt', 'updatedBy'):
+                if forbidden in fields:
+                    raise RemoteFailure(400)
+            if entity == 'maintenance' and fields.get('code'):
+                raise RemoteFailure(400)
             self.next_id += 1
-            row = dict(fields, id=self.next_id)
+            now_audit = '2026-10-23T00:00:00Z'
+            row = dict(fields, id=self.next_id, createdAt=now_audit, createdBy='apikey:dm-sim')
+            if entity != 'telemetry':
+                row['updatedAt'] = now_audit
+                row['updatedBy'] = 'apikey:dm-sim'
             if entity in ('location', 'category', 'device', 'alarm', 'maintenance'):
                 row['version'] = 1
             if entity == 'device':
@@ -130,26 +179,14 @@ class MemoryGateway:
             if int(row['version']) != int(fields['version']):
                 raise RemoteFailure(200, 21)
             if entity == 'maintenance':
+                if 'status' in fields:
+                    raise RemoteFailure(400)
                 candidate = dict(row, **fields)
-                new_status = candidate.get('status')
-                old_status = row.get('status')
-                if new_status != old_status:
-                    allowed_edges = {
-                        ('open', 'in_progress'),
-                        ('open', 'canceled'),
-                        ('in_progress', 'verified'),
-                        ('in_progress', 'canceled'),
-                        ('verified', 'closed'),
-                    }
-                    if (old_status, new_status) not in allowed_edges:
-                        raise RemoteFailure(400)
-                if new_status in ('verified', 'closed') and candidate.get('completedAt') is None:
-                    raise RemoteFailure(400)
-                if new_status == 'open' and candidate.get('completedAt') is not None:
-                    raise RemoteFailure(400)
                 if candidate.get('completedAt') is not None and instant(candidate['completedAt']) < instant(candidate['performedAt']):
                     raise RemoteFailure(400)
             row.update(fields)
+            row['updatedAt'] = '2026-10-23T00:10:00Z'
+            row['updatedBy'] = 'apikey:dm-sim'
             row['version'] = int(fields['version']) + 1
             response = {'value': copy.deepcopy(row)}
         if self.fail_after_commit:
@@ -344,6 +381,42 @@ class RecoveryTests(unittest.TestCase):
                     elif action == 'resolve':
                         row['resolvedBy'] = 'dm-sim-operator'
                         row['resolvedAt'] = now_str
+                elif entity == 'maintenance':
+                    trans = {
+                        'start': ('open', 'in_progress', 'startedBy', 'startedAt'),
+                        'verify': ('in_progress', 'verified', 'verifiedBy', 'verifiedAt'),
+                        'close': ('verified', 'closed', 'closedBy', 'closedAt'),
+                        'cancel': (('open', 'in_progress'), 'canceled', 'canceledBy', 'canceledAt'),
+                    }[action]
+                    allowed_prev = trans[0] if isinstance(trans[0], tuple) else (trans[0],)
+                    if row['status'] not in allowed_prev:
+                        raise RemoteFailure(400)
+                    if action == 'verify' and not (fields or {}).get('completedAt'):
+                        raise RemoteFailure(400)
+                    row['status'] = trans[1]
+                    row[trans[2]] = 'dm-sim-operator'
+                    row[trans[3]] = now_str
+                    if fields:
+                        row.update(fields)
+                    if action == 'close':
+                        dev_row = next(d for d in gw.rows['device'] if identity(d['id']) == identity(row['device']['id']))
+                        if dev_row['lifecycleStatus'] == 'maintenance':
+                            dev_row['lifecycleStatus'] = 'running'
+                            dev_row['updatedAt'] = now_str
+                            dev_row['updatedBy'] = 'scriptaction:maintenance.onClose'
+                            dev_row['version'] += 1
+                        if row.get('alarm') is not None:
+                            alm_row = next(a for a in gw.rows['alarm'] if identity(a['id']) == identity(row['alarm']['id']))
+                            if alm_row['status'] in ('open', 'acknowledged'):
+                                alm_row['status'] = 'resolved'
+                                alm_row['resolution'] = f'维保工单 {row.get("code", "")} 闭环自动恢复'
+                                alm_row['resolvedBy'] = 'scriptaction:maintenance.onClose'
+                                alm_row['resolvedAt'] = now_str
+                                alm_row['updatedAt'] = now_str
+                                alm_row['updatedBy'] = 'scriptaction:maintenance.onClose'
+                                alm_row['version'] += 1
+                row['updatedAt'] = now_str
+                row['updatedBy'] = 'dm-sim-operator'
                 row['version'] += 1
                 self.calls.append((entity, action, fields))
                 return {'value': copy.deepcopy(row)}
@@ -360,9 +433,11 @@ class RecoveryTests(unittest.TestCase):
             self.assertIn('maintenance-verified-missing-completed-at', res['negativeProbes'])
             self.assertIn('retired-device-activate-action', res['negativeProbes'])
             self.assertIn('stale-version-device-update', res['negativeProbes'])
+            self.assertIn('forged-audit-location-created-at', res['negativeProbes'])
+            self.assertIn('forged-codegen-maintenance-code', res['negativeProbes'])
             self.assertTrue(any(c == ('device', 'standby', None) for c in ac.calls))
             self.assertTrue(any(c == ('device', 'retire', {'actionReason': '设备达到报废年限退出运行'}) for c in ac.calls))
-            self.assertTrue(any(c[0] == 'alarm' and c[1] == 'resolve' and 'MNT-' in (c[2] or {}).get('resolution', '') for c in ac.calls))
+            self.assertTrue(any(c[0] == 'maintenance' and c[1] == 'close' for c in ac.calls))
             self.assertEqual(sum(d['lifecycleStatus'] == 'running' for d in gw.rows['device']), 8)
             self.assertEqual(sum(d['lifecycleStatus'] == 'maintenance' for d in gw.rows['device']), 1)
             self.assertEqual(sum(d['lifecycleStatus'] == 'retired' for d in gw.rows['device']), 1)
@@ -375,7 +450,7 @@ class RecoveryTests(unittest.TestCase):
                      {'firmwareVersion': 'v2.4.1', 'ownerDepartment': '动力保障班'})
             verification = r.verify()
             self.assertEqual(verification['status'], 'pass')
-            self.assertEqual(len(verification['negativeProbes']), 6)
+            self.assertEqual(len(verification['negativeProbes']), 8)
             r.collect(1)
             verification_after_cycle = r.verify()
             self.assertEqual(verification_after_cycle['status'], 'pass')
@@ -411,6 +486,42 @@ class RecoveryTests(unittest.TestCase):
                     elif action == 'resolve':
                         row['resolvedBy'] = 'dm-sim-operator'
                         row['resolvedAt'] = now_str
+                elif entity == 'maintenance':
+                    trans = {
+                        'start': ('open', 'in_progress', 'startedBy', 'startedAt'),
+                        'verify': ('in_progress', 'verified', 'verifiedBy', 'verifiedAt'),
+                        'close': ('verified', 'closed', 'closedBy', 'closedAt'),
+                        'cancel': (('open', 'in_progress'), 'canceled', 'canceledBy', 'canceledAt'),
+                    }[action]
+                    allowed_prev = trans[0] if isinstance(trans[0], tuple) else (trans[0],)
+                    if row['status'] not in allowed_prev:
+                        raise RemoteFailure(400)
+                    if action == 'verify' and not (fields or {}).get('completedAt'):
+                        raise RemoteFailure(400)
+                    row['status'] = trans[1]
+                    row[trans[2]] = 'dm-sim-operator'
+                    row[trans[3]] = now_str
+                    if fields:
+                        row.update(fields)
+                    if action == 'close':
+                        dev_row = next(d for d in gw.rows['device'] if identity(d['id']) == identity(row['device']['id']))
+                        if dev_row['lifecycleStatus'] == 'maintenance':
+                            dev_row['lifecycleStatus'] = 'running'
+                            dev_row['updatedAt'] = now_str
+                            dev_row['updatedBy'] = 'scriptaction:maintenance.onClose'
+                            dev_row['version'] += 1
+                        if row.get('alarm') is not None:
+                            alm_row = next(a for a in gw.rows['alarm'] if identity(a['id']) == identity(row['alarm']['id']))
+                            if alm_row['status'] in ('open', 'acknowledged'):
+                                alm_row['status'] = 'resolved'
+                                alm_row['resolution'] = f'维保工单 {row.get("code", "")} 闭环自动恢复'
+                                alm_row['resolvedBy'] = 'scriptaction:maintenance.onClose'
+                                alm_row['resolvedAt'] = now_str
+                                alm_row['updatedAt'] = now_str
+                                alm_row['updatedBy'] = 'scriptaction:maintenance.onClose'
+                                alm_row['version'] += 1
+                row['updatedAt'] = now_str
+                row['updatedBy'] = 'dm-sim-operator'
                 row['version'] += 1
                 return {'value': copy.deepcopy(row)}
 
@@ -419,8 +530,8 @@ class RecoveryTests(unittest.TestCase):
             r.preflight()
             outcome = r.replay_checks()
             self.assertEqual(outcome['status'], 'pass')
-            self.assertEqual(outcome['derivedAlarms']['total'], 9)
-            self.assertEqual(outcome['derivedAlarms']['bySeverity'], {'major': 3, 'critical': 2, 'minor': 4})
+            self.assertEqual(outcome['derivedAlarms']['total'], 3)
+            self.assertEqual(outcome['derivedAlarms']['bySeverity'], {'major': 1, 'critical': 1, 'minor': 1})
             self.assertEqual(len(gw.rows['telemetry']), 10)
             act_res = r.execute_actions()
             self.assertEqual(act_res['status'], 'passed')

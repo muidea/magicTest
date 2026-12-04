@@ -162,7 +162,7 @@ def simulation_plan(
         {"key": "loyaltyOrderSync:low", "entity": "loyaltyOrderSync", "values": {"syncNo": f"ML-SY-{rid}-01", "externalStoreCode": store_code_2, "externalOrderNo": f"VMI-RO-{rid}-02", "memberId": {"$ref": "member:m2"}, "policyId": {"$ref": "rewardPolicy:rp1"}, "orderAmount": 85.0, "occurredAt": t0}},
         {"key": "loyaltyOrderSync:high", "entity": "loyaltyOrderSync", "values": {"syncNo": f"ML-SY-{rid}-02", "externalStoreCode": store_code_1, "externalOrderNo": f"VMI-RO-{rid}-01", "memberId": {"$ref": "member:m1"}, "policyId": {"$ref": "rewardPolicy:rp1"}, "orderAmount": 1580.0, "occurredAt": t1}},
         {"key": "creditLedger:cr1", "entity": "creditLedger", "values": {"entryNo": f"ML-CL-{rid}-01", "memberId": {"$ref": "member:m1"}, "externalOrderNo": f"VMI-RO-{rid}-01", "deltaPoints": 158.0, "balanceAfter": 278.0, "reason": "VMI 门店消费回传积分入账", "occurredAt": t1}},
-        {"key": "creditReport:rep1", "entity": "creditReport", "values": {"reportCode": f"ML-REP-{rid}-01", "memberId": {"$ref": "member:m1"}, "periodKey": anchor.strftime("%Y-%m"), "totalEarned": 298.0, "totalSpent": 20.0, "currentBalance": 278.0}},
+        {"key": "creditReport:rep1", "entity": "creditReport", "values": {"reportCode": f"ML-REP-{rid}-01", "memberId": {"$ref": "member:m1"}, "periodKey": anchor.strftime("%Y-%m"), "totalEarned": 298.0, "totalSpent": 20.0}},
     ]
 
     actions = [
@@ -184,7 +184,7 @@ def simulation_plan(
             {"key": "loyaltyOrderSync:standard", "entity": "loyaltyOrderSync", "values": {"syncNo": f"ML-SY-{rid}-03", "externalStoreCode": store_code_2, "externalOrderNo": f"VMI-RO-{rid}-03", "memberId": {"$ref": "member:m2"}, "policyId": {"$ref": "rewardPolicy:rp1"}, "orderAmount": 420.0, "occurredAt": t1}},
             {"key": "loyaltyOrderSync:bonus2", "entity": "loyaltyOrderSync", "values": {"syncNo": f"ML-SY-{rid}-04", "externalStoreCode": store_code_1, "externalOrderNo": f"VMI-RO-{rid}-04", "memberId": {"$ref": "member:m1"}, "policyId": {"$ref": "rewardPolicy:rp1"}, "orderAmount": 1200.0, "occurredAt": t1}},
             {"key": "creditLedger:cr2", "entity": "creditLedger", "values": {"entryNo": f"ML-CL-{rid}-02", "memberId": {"$ref": "member:m2"}, "externalOrderNo": f"VMI-RO-{rid}-03", "deltaPoints": 21.0, "balanceAfter": 81.0, "reason": "标准消费奖励积分记账", "occurredAt": t1}},
-            {"key": "creditReport:rep2", "entity": "creditReport", "values": {"reportCode": f"ML-REP-{rid}-02", "memberId": {"$ref": "member:m2"}, "periodKey": anchor.strftime("%Y-%m"), "totalEarned": 81.0, "totalSpent": 0.0, "currentBalance": 81.0}},
+            {"key": "creditReport:rep2", "entity": "creditReport", "values": {"reportCode": f"ML-REP-{rid}-02", "memberId": {"$ref": "member:m2"}, "periodKey": anchor.strftime("%Y-%m"), "totalEarned": 81.0, "totalSpent": 0.0}},
         ])
         actions.extend([
             _action_step("partner:lifecycle", "partner", "suspend", {"actionReason": "区域代理年度协议复审暂停"}, expected_status="suspended", time_field="suspendedAt", subject_field="suspendedBy"),
@@ -199,7 +199,7 @@ def simulation_plan(
             _update_step("upd:member:m3:3", "member:m3", "member", {"status": "closed"}),
             _update_step("upd:member:m2:1", "member:m2", "member", {"tier": "vip", "pointsBalance": 160.0}),
             _update_step("upd:rewardPolicy:rp1:1", "rewardPolicy:rp1", "rewardPolicy", {"name": "大额消费阶梯积分奖励（升级版）"}),
-            _update_step("upd:creditReport:rep2:1", "creditReport:rep2", "creditReport", {"totalEarned": 120.0, "currentBalance": 120.0}),
+            _update_step("upd:creditReport:rep2:1", "creditReport:rep2", "creditReport", {"totalEarned": 120.0}),
         ])
         reward_triage_steps.extend([
             {
@@ -746,10 +746,40 @@ def _verify_journal_readback(
         records_by_key[key] = rec
         expected_min_ver = int(version_map.get(key) or 1)
         require(int(rec.get("version") or 0) >= expected_min_ver, f"version mismatch on {key}: expected>={expected_min_ver}, got {rec}")
+        require(bool(str(rec.get("createdAt") or "").strip()), f"missing audit createdAt on {key}: {rec}")
+        require(bool(str(rec.get("createdBy") or "").strip()), f"missing audit createdBy on {key}: {rec}")
+        if ent not in ("loyaltyOrderSync", "creditLedger"):
+            require(bool(str(rec.get("updatedAt") or "").strip()), f"missing audit updatedAt on {key}: {rec}")
+            require(bool(str(rec.get("updatedBy") or "").strip()), f"missing audit updatedBy on {key}: {rec}")
         if ent == "member":
             mno = str(rec.get("memberNo") or "")
             require(mno.startswith("ML-"), f"member {key} missing codeGenerator ML- memberNo: {rec}")
             member_nos[key] = mno
+
+    if "creditReport:rep1" in records_by_key:
+        cb1 = float(records_by_key["creditReport:rep1"].get("currentBalance") or 0.0)
+        require(abs(cb1 - 278.0) < 1e-6, f"computed creditReport:rep1.currentBalance expected 278.0, got {cb1!r}")
+    if "creditReport:rep2" in records_by_key:
+        cb2 = float(records_by_key["creditReport:rep2"].get("currentBalance") or 0.0)
+        require(abs(cb2 - 120.0) < 1e-6, f"computed creditReport:rep2.currentBalance expected 120.0, got {cb2!r}")
+
+    if plan.get("rewardTriageSteps") and "member:m1" in records_by_key and "member:m2" in records_by_key:
+        expected_bal: dict[int, float] = {
+            int(id_map["member:m1"]): 120.0,
+            int(id_map["member:m2"]): 160.0,
+        }
+        for rkey in sorted(id_map):
+            if rkey.startswith("creditReward:") and rkey in records_by_key:
+                rw = records_by_key[rkey]
+                if rw.get("status") == "issued":
+                    mid_val = rw.get("memberId")
+                    mid = int(mid_val.get("id") if isinstance(mid_val, dict) else (mid_val or 0))
+                    if mid in expected_bal:
+                        expected_bal[mid] += float(rw.get("rewardPoints") or 0.0)
+        for mkey in ("member:m1", "member:m2"):
+            got_bal = float(records_by_key[mkey].get("pointsBalance") or 0.0)
+            exp_bal = expected_bal[int(id_map[mkey])]
+            require(abs(got_bal - exp_bal) < 1e-6, f"ScriptActionEffect {mkey}.pointsBalance expected {exp_bal}, got {got_bal}")
 
     expected_final_fields: dict[str, dict[str, Any]] = {}
     expected_audit: dict[str, list[tuple[str, str]]] = {}
@@ -840,11 +870,76 @@ def _run_negative_probes(
                 "periodKey": period_key,
                 "totalEarned": 10.0,
                 "totalSpent": 0.0,
-                "currentBalance": 10.0,
             },
         )
         require(sc_dup in (400, 409, 422), f"duplicate creditReport (memberId, periodKey) was not rejected: HTTP {sc_dup}")
         probes["duplicateReportMemberPeriod"] = {"status": sc_dup, "blocked": True}
+
+        sc_comp, _ = _http_status(
+            opener,
+            "POST",
+            f"{route['serviceUrl']}/creditReport_create",
+            gw_headers,
+            {
+                "reportCode": f"ML-NEG-COMP-{secrets.token_hex(4)}",
+                "memberId": {"id": int(id_map["member:m1"])},
+                "periodKey": "2024-11",
+                "totalEarned": 100.0,
+                "totalSpent": 10.0,
+                "currentBalance": 999.0,
+            },
+        )
+        require(sc_comp in (400, 422), f"forged computed creditReport.currentBalance was not rejected: HTTP {sc_comp}")
+        probes["forgedComputedCurrentBalance"] = {"status": sc_comp, "blocked": True}
+
+        sc_chk, _ = _http_status(
+            opener,
+            "POST",
+            f"{route['serviceUrl']}/creditReport_create",
+            gw_headers,
+            {
+                "reportCode": f"ML-NEG-CHK-{secrets.token_hex(4)}",
+                "memberId": {"id": int(id_map["member:m1"])},
+                "periodKey": "2024-12",
+                "totalEarned": 50.0,
+                "totalSpent": 100.0,
+            },
+        )
+        require(sc_chk in (400, 422), f"creditReport totalSpent > totalEarned check was not rejected: HTTP {sc_chk}")
+        probes["creditReportNegativeBalance"] = {"status": sc_chk, "blocked": True}
+
+    sc_aud, _ = _http_status(
+        opener,
+        "POST",
+        f"{route['serviceUrl']}/partner_create",
+        gw_headers,
+        {
+            "code": f"ML-NEG-AUD-{secrets.token_hex(4)}",
+            "name": "Audit Forgery Probe",
+            "level": "branch",
+            "createdAt": "2020-01-01T00:00:00Z",
+        },
+    )
+    require(sc_aud in (400, 422), f"forged audit partner.createdAt was not rejected: HTTP {sc_aud}")
+    probes["forgedAuditCreatedAt"] = {"status": sc_aud, "blocked": True}
+
+    if "partner:sub" in id_map:
+        sc_cg, _ = _http_status(
+            opener,
+            "POST",
+            f"{route['serviceUrl']}/member_create",
+            gw_headers,
+            {
+                "memberNo": "ML-FORGED-9999",
+                "name": "Forged CodeGen Probe",
+                "partnerId": {"id": int(id_map["partner:sub"])},
+                "phone": "13800009999",
+                "tier": "standard",
+                "pointsBalance": 0.0,
+            },
+        )
+        require(sc_cg in (400, 422), f"forged codeGenerator memberNo create was not rejected: HTTP {sc_cg}")
+        probes["forgedCodeGeneratorMemberNo"] = {"status": sc_cg, "blocked": True}
 
     if "loyaltyOrderSync:low" in id_map:
         sc_append, _ = _http_status(

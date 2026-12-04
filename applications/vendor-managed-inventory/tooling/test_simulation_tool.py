@@ -120,10 +120,17 @@ class _MockDomainGatewayHandler(BaseHTTPRequestHandler):
             if not caps.get("create", False):
                 self._send_json(403, {"error": {"message": f"{entity}_create disabled"}})
                 return
-            for forbidden_audit in ("createdAt", "updatedAt", "updatedBy"):
-                assert forbidden_audit not in body, f"{entity}_create should not pass manual audit field {forbidden_audit}"
-            if entity == "consignmentNote":
-                assert not body.get("noteNo"), "consignmentNote create must omit codeGenerator noteNo"
+            for forbidden_audit in ("createdAt", "createdBy", "updatedAt", "updatedBy"):
+                if forbidden_audit in body:
+                    self._send_json(400, {"error": {"message": f"manual audit field {forbidden_audit} rejected on {entity}_create"}})
+                    return
+            for comp in (model.get("writeRules", {}).get("computed") or []):
+                if comp.get("targetField") in body:
+                    self._send_json(400, {"error": {"message": f"computed field {comp['targetField']} rejected on create"}})
+                    return
+            if entity == "consignmentNote" and body.get("noteNo"):
+                self._send_json(400, {"error": {"message": "codeGenerator noteNo rejected on create"}})
+                return
             if entity == "shelf" and int(body.get("usedCapacity", 0)) > int(body.get("capacity", 0)):
                 self._send_json(400, {"error": {"message": "usedCapacity must be <= capacity"}})
                 return
@@ -144,7 +151,18 @@ class _MockDomainGatewayHandler(BaseHTTPRequestHandler):
             state["calls"].append(("POST", svc_key, entity))
             new_id = state["next_id"]
             state["next_id"] += 1
-            record = {"id": new_id, "version": 1, **body}
+            record = {
+                "id": new_id,
+                "version": 1,
+                **body,
+                "createdAt": "2026-11-01T00:00:00Z",
+                "createdBy": f"apikey:{svc_key}",
+            }
+            if not model.get("writeRules", {}).get("appendOnly"):
+                record["updatedAt"] = "2026-11-01T00:00:00Z"
+                record["updatedBy"] = f"apikey:{svc_key}"
+            if entity == "replenishmentLine":
+                record["subtotal"] = round(int(record.get("quantity") or 0) * float(record.get("unitPrice") or 0.0), 2)
             wr_state = model.get("writeRules", {}).get("state")
             if wr_state and not record.get(wr_state["field"]):
                 record[wr_state["field"]] = wr_state["initial"]
@@ -168,11 +186,16 @@ class _MockDomainGatewayHandler(BaseHTTPRequestHandler):
                     "inventoryId": body["inventoryId"],
                     "severity": sev,
                     "status": "open",
+                    "hitCount": 1,
                     "message": f"流水 {body['lineNo']} 触发告警",
                     "source": "stockMovement",
+                    "createdAt": "2026-11-01T00:01:00Z",
+                    "createdBy": "scripteffect:stockMovement.alert",
+                    "updatedAt": "2026-11-01T00:01:00Z",
+                    "updatedBy": "scripteffect:stockMovement.alert",
                 })
-            if entity == "replenishmentLine" and float(body.get("subtotal") or 0) >= 1000:
-                sub = float(body.get("subtotal") or 0)
+            if entity == "replenishmentLine" and float(record.get("subtotal") or 0) >= 1000:
+                sub = float(record.get("subtotal") or 0)
                 sev = "critical" if sub >= 5000 else "warning"
                 aid = 9000 + new_id
                 state["records"].setdefault("inventoryAlert", []).append({
@@ -185,6 +208,10 @@ class _MockDomainGatewayHandler(BaseHTTPRequestHandler):
                     "status": "open",
                     "message": f"补货明细 {body['itemCode']} 触发预警",
                     "source": "replenishmentLine",
+                    "createdAt": "2026-11-01T00:01:00Z",
+                    "createdBy": "scripteffect:replenishmentLine.alert",
+                    "updatedAt": "2026-11-01T00:01:00Z",
+                    "updatedBy": "scripteffect:replenishmentLine.alert",
                 })
             self._send_json(
                 200,
@@ -253,8 +280,21 @@ class _MockDomainGatewayHandler(BaseHTTPRequestHandler):
             rec["status"] = new_status
             rec[act_rule["timeField"]] = "2026-11-01T00:05:00Z"
             rec[act_rule["subjectField"]] = "account:vendor-managed-inventory-sim-operator"
+            rec["updatedAt"] = "2026-11-01T00:05:00Z"
+            rec["updatedBy"] = "account:vendor-managed-inventory-sim-operator"
             for in_name, in_val in req_field_map.items():
                 rec[in_name] = in_val
+            if ent_name == "replenishmentOrder" and act_name == "complete":
+                for line in state["records"].get("replenishmentLine", []):
+                    oid = (line.get("orderId") or {}).get("id") if isinstance(line.get("orderId"), dict) else line.get("orderId")
+                    if int(oid or 0) == rec_id:
+                        iid = (line.get("inventoryId") or {}).get("id") if isinstance(line.get("inventoryId"), dict) else line.get("inventoryId")
+                        inv_rec = next((r for r in state["records"].get("storeInventory", []) if int(r["id"]) == int(iid or 0)), None)
+                        if inv_rec is not None:
+                            inv_rec["stockCount"] = int(inv_rec.get("stockCount") or 0) + int(line.get("quantity") or 0)
+                            inv_rec["version"] = int(inv_rec.get("version") or 1) + 1
+                            inv_rec["updatedAt"] = "2026-11-01T00:05:00Z"
+                            inv_rec["updatedBy"] = "scriptaction:replenishmentOrder.complete"
 
             state["action_calls"].append((body.get("entity"), act_name, body.get("id")))
             self._send_json(
@@ -315,6 +355,8 @@ class _MockDomainGatewayHandler(BaseHTTPRequestHandler):
             for k, v in body.items():
                 if k != "version":
                     rec[k] = v
+            rec["updatedAt"] = "2026-11-01T00:03:00Z"
+            rec["updatedBy"] = f"apikey:{svc_key}"
             rec["version"] += 1
             state["calls"].append(("PUT", svc_key, entity, int(rec["id"])))
             self._send_json(
@@ -619,6 +661,9 @@ class VendorManagedInventorySimulationToolTests(unittest.TestCase):
                         "derivedReadonlyAlertCreate",
                         "crossWarehouseShelfAssertion",
                         "shelfCapacityCheck",
+                        "forgedAuditCreatedAt",
+                        "forgedComputedSubtotal",
+                        "forgedCodeGeneratorNoteNo",
                         "staleVersionAction",
                         "terminalStateAction",
                     },

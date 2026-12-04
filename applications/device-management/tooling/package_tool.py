@@ -61,8 +61,8 @@ def validate_source(root: Path = MODEL_ROOT):
     expected = {"location", "category", "device", "telemetry", "alarm", "maintenance"}
     if {e["name"] for e in entities} != expected or len(entities) != len(expected):
         raise ValueError("expected 6 device-management business entities")
-    if sum(len(e.get("fields", [])) for e in entities) != 75:
-        raise ValueError("expected 75 total fields across 6 entities")
+    if sum(len(e.get("fields", [])) for e in entities) != 108:
+        raise ValueError("expected 108 total fields across 6 entities")
 
     entity_map = {e["name"]: e for e in entities}
     maint_rules = entity_map["maintenance"].get("writeRules") or {}
@@ -75,8 +75,13 @@ def validate_source(root: Path = MODEL_ROOT):
     expected_members = {"metadata.json", "pages/definition.json", "blocks/index.json"}
     expected_members.update(f"entities/{name}.json" for name in expected)
     refs = {item["key"]: item["definition"] for item in blocks["definitions"]}
-    if refs != {"telemetry.evaluateThresholds": "telemetry-threshold/definition.json"}:
-        raise ValueError("expected telemetry.evaluateThresholds block")
+    expected_refs = {
+        "telemetry.evaluateThresholds": "telemetry-threshold/definition.json",
+        "telemetry.heartbeat": "telemetry-heartbeat/definition.json",
+        "maintenance.onClose": "maintenance-close/definition.json",
+    }
+    if refs != expected_refs:
+        raise ValueError("expected telemetry.evaluateThresholds, telemetry.heartbeat and maintenance.onClose blocks")
     for key, name in refs.items():
         block = read_json(base / "blocks" / name)
         directory = name.split("/")[0]
@@ -116,8 +121,8 @@ def validate_source(root: Path = MODEL_ROOT):
             if not ACTION_KEY_RE.fullmatch(k):
                 raise ValueError("invalid action key: " + k)
             declared_action_pairs.append((f"/{app['pkgPrefix']}/{e['name']}", k))
-    if active_blocks != 6:
-        raise ValueError(f"expected 6 active entity block bindings, got {active_blocks}")
+    if active_blocks != 8:
+        raise ValueError(f"expected 8 active entity block bindings, got {active_blocks}")
 
     auth = app.get("authorization", {})
     expected_sorted_actions = [
@@ -148,8 +153,8 @@ def validate_source(root: Path = MODEL_ROOT):
         raise ValueError("pages must declare navigationMode=tree with 4 top-level entries")
     page_list = pages.get("pages") or []
     ds_list = pages.get("dataSources") or []
-    if len(page_list) != 12 or len(ds_list) != 14:
-        raise ValueError(f"expected 12 pages and 14 dataSources, got {len(page_list)} / {len(ds_list)}")
+    if len(page_list) != 12 or len(ds_list) != 15:
+        raise ValueError(f"expected 12 pages and 15 dataSources, got {len(page_list)} / {len(ds_list)}")
     page_by_key = {p["key"]: p for p in page_list}
     if "maintenance-detail" not in page_by_key or "maintenance-editor" not in page_by_key:
         raise ValueError("maintenance-detail and maintenance-editor pages must exist")

@@ -16,7 +16,7 @@ from common.platform_paths import resolve_app_model_root, resolve_workspace_root
 ROOT = Path(__file__).resolve().parents[1]
 MODEL_ROOT = resolve_app_model_root('chess-room-booking')
 WORKSPACE = resolve_workspace_root()
-REQUIRED_BLOCKS = {'bookingIntake.occupancy', 'bookingIntake.event'}
+REQUIRED_BLOCKS = {'bookingIntake.occupancy', 'bookingIntake.event', 'bookingOrder.recordEvent'}
 REQUIRED_ASSETS = {
     'appearance-canvas': 'assets/appearance-canvas.png',
     'appearance-component': 'assets/appearance-component.jpg',
@@ -160,8 +160,8 @@ def validate_source(root=MODEL_ROOT):
         wr = e.get('writeRules', {})
         if not wr.get('appendOnly') and name in {'bookingRule', 'bookingIntake', 'roomOccupancy', 'orderEvent', 'complaintEntry'}:
             raise ValueError('appendOnly must remain true on ' + name)
-        if wr.get('actions') and e.get('blockInfo'):
-            raise ValueError('entity with named actions cannot bind blockInfo: ' + name)
+        if name in {'roomOccupancy', 'orderEvent'} and e.get('blockInfo'):
+            raise ValueError('CreateEffect target entity cannot declare blockInfo: ' + name)
         for act in wr.get('actions', []):
             if not action_pattern.fullmatch(act.get('key', '')):
                 raise ValueError('invalid action key on ' + name)
@@ -185,10 +185,16 @@ def validate_source(root=MODEL_ROOT):
 
     if pages.get('navigationMode') != 'tree' or len(pages.get('navigation', [])) != 5:
         raise ValueError('pages must declare navigationMode=tree with 5 groups')
-    if len(pages.get('pages', [])) != 24 or len(pages.get('dataSources', [])) != 51:
-        raise ValueError('pages must declare 24 pages and 51 dataSources')
-    if sum(len(e.get('fields', [])) for e in entities) != 214:
-        raise ValueError('entities must preserve 214 fields total')
+    if len(pages.get('pages', [])) != 24 or len(pages.get('dataSources', [])) != 55:
+        raise ValueError('pages must declare 24 pages and 55 dataSources')
+    if sum(len(e.get('fields', [])) for e in entities) != 256:
+        raise ValueError('entities must preserve 256 fields total')
+    booking_order = next(e for e in entities if e['name'] == 'bookingOrder')
+    bo_wr = booking_order.get('writeRules', {})
+    if not bo_wr.get('computed') or not bo_wr.get('nonOverlapping'):
+        raise ValueError('bookingOrder must declare computed and nonOverlapping writeRules')
+    if not all(a.get('scriptEffect') for a in bo_wr.get('actions', [])):
+        raise ValueError('bookingOrder actions must bind scriptEffect')
     if not pages.get('actions'):
         raise ValueError('interactive workbench must declare page actions')
     pages_by_key = {pg['key']: pg for pg in pages['pages']}
@@ -198,7 +204,12 @@ def validate_source(root=MODEL_ROOT):
         ('room-detail', 'summary-room'): {'room.enter-maintenance', 'room.finish-maintenance', 'room.suspend', 'room.resume', 'room.close'},
         ('merchant-detail', 'summary-merchant'): {'merchant.approve', 'merchant.reject', 'merchant.suspend', 'merchant.resume', 'merchant.close'},
         ('booking-rules', 'exception-detail'): {'openingException.create', 'openingException.update', 'openingException.delete'},
+        ('staff', 'staff-detail'): {'staffAssignment.create', 'staffAssignment.update', 'staffAssignment.delete'},
     }
+    if not any(c.get('type') == 'schedule-board' for c in (pages_by_key.get('schedule') or {}).get('components', [])):
+        raise ValueError('schedule page missing schedule-board component')
+    if not any(c.get('type') == 'time-series-chart' for c in (pages_by_key.get('overview') or {}).get('components', [])):
+        raise ValueError('overview page missing time-series-chart component')
     for (page_key, comp_key), req_actions in expected_detail_actions.items():
         pg = pages_by_key.get(page_key)
         comp = next((c for c in (pg or {}).get('components', []) if c.get('key') == comp_key), None)

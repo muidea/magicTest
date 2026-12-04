@@ -259,6 +259,10 @@ func TestDMDefinitionTool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	heartbeatPlan, err := scripteffect.Freeze(byName["telemetry"], byName["device"], byName["telemetry"].BlockInfo[1])
+	if err != nil {
+		t.Fatal(err)
+	}
 	positiveCases, negativeCases := 0, 0
 	for _, tc := range fixture.Live {
 		rec := map[string]any{
@@ -271,10 +275,16 @@ func TestDMDefinitionTool(t *testing.T) {
 		}
 		raw, _ := json.Marshal(rec)
 		res, err := telemetryPlan.Calculate(context.Background(), "0123456789abcdef0123456789abcdef", raw)
-		if err != nil || len(res) != len(tc.Expected) {
-			t.Fatalf("case %s failed: got %d alerts (%v), want %d", tc.Key, len(res), err, len(tc.Expected))
+		if err != nil {
+			t.Fatalf("case %s failed: %v", tc.Key, err)
 		}
+		breaches := 0
 		for _, item := range res {
+			if item.Operation == "resolve" {
+				positiveCases++
+				continue
+			}
+			breaches++
 			if !strings.HasPrefix(item.Identity, "DTA-") {
 				t.Fatalf("unexpected alarm identity prefix: %s", item.Identity)
 			}
@@ -287,6 +297,14 @@ func TestDMDefinitionTool(t *testing.T) {
 			}
 			positiveCases++
 		}
+		if breaches != len(tc.Expected) {
+			t.Fatalf("case %s failed: got %d breaches, want %d", tc.Key, breaches, len(tc.Expected))
+		}
+		hb, err := heartbeatPlan.Calculate(context.Background(), "0123456789abcdef0123456789abcdef", raw)
+		if err != nil || len(hb) != 1 || hb[0].Operation != "update" {
+			t.Fatalf("heartbeat case %s failed: got %+v err=%v", tc.Key, hb, err)
+		}
+		positiveCases++
 	}
 	badRec, _ := json.Marshal(map[string]any{
 		"id": "9007199254741001", "device": "9007199254741002",

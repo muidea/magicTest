@@ -73,8 +73,9 @@ def validate_source(root: Path = MODEL_ROOT):
     if refs != {
         "stockMovement.alert": "movement-alert/definition.json",
         "replenishmentLine.alert": "line-alert/definition.json",
+        "replenishmentOrder.complete": "order-complete/definition.json",
     }:
-        raise ValueError("expected two VMI CreateEffect blocks")
+        raise ValueError("expected three VMI function blocks (movement-alert, line-alert, order-complete)")
     for key, name in refs.items():
         block = read_json(base / "blocks" / name)
         directory = name.split("/")[0]
@@ -109,8 +110,12 @@ def validate_source(root: Path = MODEL_ROOT):
                 raise ValueError(f"invalid block binding key on {e['name']}: {bk!r}")
         if e["name"] == "consignmentNote" and blk_keys != {"codeGenerator", "totalizator", "todo", "operationlog"}:
             raise ValueError(f"consignmentNote missing expected builtin blocks: {sorted(blk_keys)}")
-        if e["name"] == "supplier" and blk_keys != {"operationlog"}:
-            raise ValueError(f"supplier missing operationlog block: {sorted(blk_keys)}")
+        if e["name"] == "replenishmentOrder" and blk_keys != {"operationlog", "todo"}:
+            raise ValueError(f"replenishmentOrder missing expected operationlog/todo blocks: {sorted(blk_keys)}")
+        if e["name"] in ("supplier", "warehouse", "shelf", "product", "productSpec", "store", "storeInventory") and blk_keys != {"operationlog"}:
+            raise ValueError(f"{e['name']} missing operationlog block: {sorted(blk_keys)}")
+        if e["name"] == "inventoryAlert" and blk_keys:
+            raise ValueError(f"inventoryAlert CreateEffect target must have 0 blocks: {sorted(blk_keys)}")
         for act in e.get("writeRules", {}).get("actions", []):
             k = act["key"]
             if not ACTION_KEY_RE.fullmatch(k):
@@ -143,7 +148,7 @@ def validate_source(root: Path = MODEL_ROOT):
         enabled != readiness["enabledCapabilities"]
         or readiness.get("entityCount") != 12
         or readiness.get("fieldCount") != total_fields
-        or total_fields != 168
+        or total_fields != 215
         or readiness.get("pageCount") != len(pages.get("pages", []))
         or readiness.get("entityActionCount") != len(declared_action_pairs)
         or len(declared_action_pairs) != 25
@@ -156,9 +161,9 @@ def validate_source(root: Path = MODEL_ROOT):
         pages.get("navigationMode") != "tree"
         or len(pages.get("navigation", [])) != 5
         or len(pages.get("pages", [])) != 24
-        or len(pages.get("dataSources", [])) != 37
+        or len(pages.get("dataSources", [])) != 38
     ):
-        raise ValueError("pages must declare navigationMode=tree with 5 groups, 24 pages, and 37 dataSources")
+        raise ValueError("pages must declare navigationMode=tree with 5 groups, 24 pages, and 38 dataSources")
 
     entities_by_name = {e["name"]: e for e in entities}
     ack_action = next(
