@@ -21,6 +21,7 @@ class FakeGateway:
         self.failure = None
         self.last_fields = None
         self.mask_customer_scan = True
+        self.mask_customer_get = True
 
     def scan(self, entity):
         rows = copy.deepcopy(self.records[entity])
@@ -31,7 +32,10 @@ class FakeGateway:
         return rows
 
     def get(self, entity, value_id):
-        return copy.deepcopy(next(r for r in self.records[entity] if str(r['id']) == str(value_id)))
+        row = copy.deepcopy(next(r for r in self.records[entity] if str(r['id']) == str(value_id)))
+        if entity == 'customerProfile' and self.mask_customer_get and row.get('contactRef'):
+            row['contactRef'] = '***已脱敏***'
+        return row
 
     def call(self, entity, operation, fields=None, value_id=None, expected_version=None, **_kwargs):
         assert operation in ('create', 'update', 'delete')
@@ -672,7 +676,12 @@ class SimulationTests(unittest.TestCase):
         sim.run(self.plan, self.models, self.gateway, self.journal, action_client=self.actions)
         self.add_effects()
 
-        # 1. Plaintext leakage in customerProfile query readback must fail masking assertion
+        # 1. Plaintext leakage in customerProfile get/query readback must fail masking assertion
+        self.gateway.mask_customer_get = False
+        with self.assertRaisesRegex(sim.Failure, 'masking'):
+            sim.verify(self.plan, self.models, self.gateway, self.journal)
+        self.gateway.mask_customer_get = True
+
         self.gateway.mask_customer_scan = False
         with self.assertRaisesRegex(sim.Failure, 'masking'):
             sim.verify(self.plan, self.models, self.gateway, self.journal)
@@ -784,6 +793,50 @@ class SimulationTests(unittest.TestCase):
 
         with self.assertRaisesRegex(sim.Failure, 'unexpectedly succeeded'):
             sim._run_negative_probes(self.plan, PermissiveGateway(self.models), self.journal)
+
+    def test_action_client_rejects_http_200_error_envelope(self):
+        class MockHeaders:
+            @staticmethod
+            def get_content_type():
+                return 'application/json'
+
+        class MockResponse:
+            status = 200
+            headers = MockHeaders()
+
+            def __init__(self, payload):
+                self._payload = payload
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self, _limit):
+                return self._payload
+
+        responses = iter([
+            MockResponse(b'{"error":{"code":409,"message":"stale expectedVersion"}}'),
+            MockResponse(b'{"error":{"code":0},"value":{"version":"2"}}'),
+        ])
+
+        class WireOpener:
+            def open(self, _req, timeout=30):
+                return next(responses)
+
+        client = object.__new__(sim.ActionClient)
+        client.url = 'https://example.test/api/v1/apps/entity/action/execute/'
+        client.token = 'test-only'
+        client.application_key = 'chess-room-booking'
+        client.opener = WireOpener()
+        client.requests, client.last = 0, 0
+
+        with self.assertRaisesRegex(sim.Failure, 'Apps action error'):
+            client.execute(SCOPE, 'bookingOrder', 'check-in', '100', 1, 'deadbeef' * 4, {})
+
+        ok_res = client.execute(SCOPE, 'bookingOrder', 'check-in', '100', 1, 'deadbeef' * 4, {})
+        self.assertEqual(ok_res['value']['version'], '2')
 
 
 if __name__ == '__main__':

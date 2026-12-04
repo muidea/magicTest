@@ -287,8 +287,10 @@ class ActionClient:
                 raw = resp.read((1 << 20) + 1)
                 require(len(raw) <= 1 << 20, 'action response exceeded')
                 body = strict_json(raw)
-                if isinstance(body, dict) and body.get('errorCode'):
-                    raise Failure(f"Apps action error {body.get('errorCode')}: {body.get('errorReason')}")
+                if isinstance(body, dict) and (body.get('error') or body.get('errorCode')):
+                    err = body.get('error')
+                    if not (isinstance(err, dict) and err.get('code') == 0 and not body.get('errorCode')):
+                        raise Failure(f"Apps action error: {err or body.get('errorReason') or body.get('errorCode')}")
                 return body
         except HTTPError as err:
             raise Failure(f'Apps action HTTP {err.code}; body withheld') from None
@@ -374,6 +376,15 @@ def compare(actual, expected, model, ignored_fields=()):
             require(instant(item) == instant(value), 'UTC datetime mismatch')
         else:
             require(type(item) is type(value) and item == value, f'scalar/null mismatch on {name}')
+
+
+def _compare_readback(entity, actual, expected, model):
+    ignored = ()
+    if entity == 'customerProfile' and expected.get('contactRef'):
+        ignored = ('contactRef',)
+        require(actual.get('contactRef') == '***已脱敏***',
+                'customerProfile.contactRef masking not applied on get readback')
+    compare(actual, expected, model, ignored_fields=ignored)
 
 
 def normalize_execution_identity(value):
@@ -679,7 +690,7 @@ def run(plan, models, gateway, journal, action_client=None, allow_existing=False
                     f'unknown write outcome on {key}: inspect original operation; never retry')
         if rows[key]['status'] != 'confirmed':
             actual = gateway.get(entity, rows[key]['id'])
-            compare(actual, fields, models[entity])
+            _compare_readback(entity, actual, fields, models[entity])
             if entity == 'bookingRule':
                 require(str(actual.get('ruleCode', '')).startswith('BRL-'), 'codeGenerator did not populate bookingRule.ruleCode')
             if entity == 'bookingOrder':
@@ -749,7 +760,7 @@ def run(plan, models, gateway, journal, action_client=None, allow_existing=False
                     'update outcome unknown: stop and inspect original operation; do not retry')
         if updates[ukey]['status'] != 'confirmed':
             actual = gateway.get(step['entity'], target_id)
-            compare(actual, fields, models[step['entity']])
+            _compare_readback(step['entity'], actual, fields, models[step['entity']])
             require(int(identity(actual.get('version'))) >= step['expectedVersion'] + 1,
                     'post-update record version did not advance')
             updates[ukey]['status'] = 'confirmed'
@@ -884,7 +895,7 @@ def verify(plan, models, gateway, journal, wait_seconds=0, allow_existing=False)
                 expected_values.update(resolve(ustep.get('fields', {}), rows))
         if entity == 'bookingOrder':
             expected_values['durationMinutes'] = 60
-        compare(actual, expected_values, models[entity])
+        _compare_readback(entity, actual, expected_values, models[entity])
         if rules.get('audit'):
             require(isinstance(actual.get('createdAt'), str) and bool(str(actual.get('createdAt')).strip()),
                     f'missing audit createdAt on {row["key"]}')
