@@ -70,7 +70,7 @@ class FakeGateway:
                         and end_dt > sim.instant(existing['startAt'])
                     ):
                         raise sim.Failure('Gateway HTTP 409; body withheld')
-            if entity == 'complaint' and 'complainantSubject' in fields:
+            if entity == 'complaint' and ('complainantSubject' in fields or 'complainantId' in fields):
                 raise sim.Failure('Gateway HTTP 400; body withheld')
             rules = self.models[entity].get('writeRules', {})
             state_rule = rules.get('state')
@@ -83,20 +83,30 @@ class FakeGateway:
             vid = 9007199254740993 + self.writes
             stored = {'id': vid, 'version': 1, **copy.deepcopy(fields)}
             if entity == 'bookingOrder':
+                if not stored.get('orderNo'):
+                    stored['orderNo'] = f'ORD-20261101000000-{1000 + self.writes}'
                 stored['durationMinutes'] = int((sim.instant(stored['endAt']) - sim.instant(stored['startAt'])).total_seconds() // 60)
                 stored['customerSubject'] = self.get('customerProfile', fields['customerId']['id'])['subject']
             if entity == 'complaint':
-                stored['complainantSubject'] = self.get('customerProfile', fields['complainantId']['id'])['subject']
+                if not stored.get('caseNo'):
+                    stored['caseNo'] = f'CMP-20261101000000-{1000 + self.writes}'
+                order = self.get('bookingOrder', fields['orderId']['id'])
+                stored['complainantId'] = {'id': order['customerId']['id']}
+                stored['complainantSubject'] = self.get('customerProfile', order['customerId']['id'])['subject']
             if entity == 'bookingRule' and not stored.get('ruleCode'):
                 stored['ruleCode'] = f'BRL-20261101000000-{1000 + self.writes}'
             if state_rule and state_rule['field'] not in stored:
                 stored[state_rule['field']] = state_rule['initial']
-            if rules.get('audit'):
-                stored.setdefault('createdAt', '2026-11-01T00:00:00Z')
-                stored.setdefault('createdBy', 'gateway:test')
-                if rules['audit'].get('updatedAtField'):
-                    stored.setdefault('updatedAt', '2026-11-01T00:00:00Z')
-                    stored.setdefault('updatedBy', 'gateway:test')
+            audit_cfg = rules.get('audit') or {}
+            if audit_cfg:
+                if audit_cfg.get('createdAtField'):
+                    stored.setdefault(audit_cfg['createdAtField'], '2026-11-01T00:00:00Z')
+                if audit_cfg.get('createdByField'):
+                    stored.setdefault(audit_cfg['createdByField'], 'gateway:test')
+                if audit_cfg.get('updatedAtField'):
+                    stored.setdefault(audit_cfg['updatedAtField'], '2026-11-01T00:00:00Z')
+                if audit_cfg.get('updatedByField'):
+                    stored.setdefault(audit_cfg['updatedByField'], 'gateway:test')
             self.records[entity].append(stored)
             receipt = {
                 'apiVersion': 'magic.entity-source-write/v1' if entity == 'bookingIntake' else 'magic.entity-value-write/v1',
@@ -842,6 +852,19 @@ class SimulationTests(unittest.TestCase):
 
         ok_res = client.execute(SCOPE, 'bookingOrder', 'check-in', '100', 1, 'deadbeef' * 4, {})
         self.assertEqual(ok_res['value']['version'], '2')
+
+    def test_validate_plan_rejects_client_audit_and_code_generator_fields(self):
+        with_audit = copy.deepcopy(self.plan)
+        entry_row = next(r for r in with_audit['directCreates'] if r['entity'] == 'complaintEntry')
+        entry_row['values']['occurredAt'] = '2026-11-01T00:00:00Z'
+        with self.assertRaisesRegex(ValueError, 'audit field forbidden on create'):
+            sim.validate_plan(with_audit, list(self.models.values()))
+
+        with_code = copy.deepcopy(self.plan)
+        order_row = next(r for r in with_code['directCreates'] if r['entity'] == 'bookingOrder')
+        order_row['values']['orderNo'] = 'CRB-MANUAL-001'
+        with self.assertRaisesRegex(ValueError, 'codeGenerator field forbidden on create'):
+            sim.validate_plan(with_code, list(self.models.values()))
 
 
 if __name__ == '__main__':

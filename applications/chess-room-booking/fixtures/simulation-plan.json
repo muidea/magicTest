@@ -532,7 +532,6 @@
       "entity": "bookingOrder",
       "key": "bookingOrder:O01",
       "values": {
-        "orderNo": "ORD-20261101-O01",
         "merchantId": {
           "$ref": "merchant:A"
         },
@@ -561,7 +560,6 @@
       "entity": "bookingOrder",
       "key": "bookingOrder:O02",
       "values": {
-        "orderNo": "ORD-20261101-O02",
         "merchantId": {
           "$ref": "merchant:A"
         },
@@ -590,7 +588,6 @@
       "entity": "bookingOrder",
       "key": "bookingOrder:O03",
       "values": {
-        "orderNo": "ORD-20261101-O03",
         "merchantId": {
           "$ref": "merchant:A"
         },
@@ -619,7 +616,6 @@
       "entity": "bookingOrder",
       "key": "bookingOrder:O04",
       "values": {
-        "orderNo": "ORD-20261101-O04",
         "merchantId": {
           "$ref": "merchant:A"
         },
@@ -648,7 +644,6 @@
       "entity": "bookingOrder",
       "key": "bookingOrder:O05",
       "values": {
-        "orderNo": "ORD-20261101-O05",
         "merchantId": {
           "$ref": "merchant:A"
         },
@@ -677,7 +672,6 @@
       "entity": "bookingOrder",
       "key": "bookingOrder:O06",
       "values": {
-        "orderNo": "ORD-20261101-O06",
         "merchantId": {
           "$ref": "merchant:A"
         },
@@ -706,7 +700,6 @@
       "entity": "bookingOrder",
       "key": "bookingOrder:O07",
       "values": {
-        "orderNo": "ORD-20261101-O07",
         "merchantId": {
           "$ref": "merchant:A"
         },
@@ -735,7 +728,6 @@
       "entity": "bookingOrder",
       "key": "bookingOrder:O08",
       "values": {
-        "orderNo": "ORD-20261101-O08",
         "merchantId": {
           "$ref": "merchant:A"
         },
@@ -764,7 +756,6 @@
       "entity": "bookingOrder",
       "key": "bookingOrder:O09",
       "values": {
-        "orderNo": "ORD-20261101-O09",
         "merchantId": {
           "$ref": "merchant:B"
         },
@@ -793,7 +784,6 @@
       "entity": "complaint",
       "key": "complaint:C01",
       "values": {
-        "caseNo": "CASE-20261101-C01",
         "merchantId": {
           "$ref": "merchant:A"
         },
@@ -802,9 +792,6 @@
         },
         "orderId": {
           "$ref": "bookingOrder:O08"
-        },
-        "complainantId": {
-          "$ref": "customerProfile:U2"
         },
         "category": "facility",
         "summary": "包间茶台水温调节响应偏慢",
@@ -817,7 +804,6 @@
       "entity": "complaint",
       "key": "complaint:C02",
       "values": {
-        "caseNo": "CASE-20261101-C02",
         "merchantId": {
           "$ref": "merchant:B"
         },
@@ -826,9 +812,6 @@
         },
         "orderId": {
           "$ref": "bookingOrder:O09"
-        },
-        "complainantId": {
-          "$ref": "customerProfile:U1"
         },
         "category": "service",
         "summary": "未到店提醒短信发送延迟核对",
@@ -841,7 +824,6 @@
       "entity": "complaint",
       "key": "complaint:C03",
       "values": {
-        "caseNo": "CASE-20261101-C03",
         "merchantId": {
           "$ref": "merchant:A"
         },
@@ -850,9 +832,6 @@
         },
         "orderId": {
           "$ref": "bookingOrder:O08"
-        },
-        "complainantId": {
-          "$ref": "customerProfile:U2"
         },
         "category": "billing",
         "summary": "离店结算参考价说明核对完毕",
@@ -865,7 +844,6 @@
       "entity": "complaint",
       "key": "complaint:C04",
       "values": {
-        "caseNo": "CASE-20261101-C04",
         "merchantId": {
           "$ref": "merchant:A"
         },
@@ -874,9 +852,6 @@
         },
         "orderId": {
           "$ref": "bookingOrder:O03"
-        },
-        "complainantId": {
-          "$ref": "customerProfile:U1"
         },
         "category": "environment",
         "summary": "包间空调出风口静音调整跟进",
@@ -894,10 +869,8 @@
         },
         "entrySequence": 1,
         "kind": "message",
-        "authorSubject": "fixture:customer:U2",
         "content": "顾客反馈已登记，等待门店核查。",
-        "visibility": "customer",
-        "occurredAt": "2026-11-01T20:00:00.000Z"
+        "visibility": "customer"
       },
       "createEnabled": true,
       "blockedBy": []
@@ -911,10 +884,8 @@
         },
         "entrySequence": 1,
         "kind": "message",
-        "authorSubject": "fixture:customer:U1",
         "content": "顾客反馈已登记，等待门店核查。",
-        "visibility": "customer",
-        "occurredAt": "2026-11-01T20:00:00.000Z"
+        "visibility": "customer"
       },
       "createEnabled": true,
       "blockedBy": []
@@ -928,10 +899,8 @@
         },
         "entrySequence": 2,
         "kind": "note",
-        "authorSubject": "fixture:operator",
         "content": "内部工单核对备注：仅运营可见，严禁向顾客侧暴露。",
-        "visibility": "internal",
-        "occurredAt": "2026-11-01T21:00:00.000Z"
+        "visibility": "internal"
       },
       "createEnabled": true,
       "blockedBy": []
@@ -945,10 +914,8 @@
         },
         "entrySequence": 1,
         "kind": "message",
-        "authorSubject": "fixture:customer:U2",
         "content": "已收到参考价核对说明，确认无误并同意关单。",
-        "visibility": "customer",
-        "occurredAt": "2026-11-01T22:00:00.000Z"
+        "visibility": "customer"
       },
       "createEnabled": true,
       "blockedBy": []
@@ -962,10 +929,8 @@
         },
         "entrySequence": 1,
         "kind": "note",
-        "authorSubject": "fixture:operator",
         "content": "工程维保人员已现场排查空调风速。",
-        "visibility": "merchant",
-        "occurredAt": "2026-11-01T23:00:00.000Z"
+        "visibility": "merchant"
       },
       "createEnabled": true,
       "blockedBy": []

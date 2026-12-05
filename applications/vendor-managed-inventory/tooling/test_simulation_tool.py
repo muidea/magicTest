@@ -131,6 +131,9 @@ class _MockDomainGatewayHandler(BaseHTTPRequestHandler):
             if entity == "consignmentNote" and body.get("noteNo"):
                 self._send_json(400, {"error": {"message": "codeGenerator noteNo rejected on create"}})
                 return
+            if entity == "replenishmentOrder" and body.get("orderNo"):
+                self._send_json(400, {"error": {"message": "codeGenerator orderNo rejected on create"}})
+                return
             if entity == "shelf" and int(body.get("usedCapacity", 0)) > int(body.get("capacity", 0)):
                 self._send_json(400, {"error": {"message": "usedCapacity must be <= capacity"}})
                 return
@@ -168,6 +171,8 @@ class _MockDomainGatewayHandler(BaseHTTPRequestHandler):
                 record[wr_state["field"]] = wr_state["initial"]
             if entity == "consignmentNote":
                 record["noteNo"] = f"CN-20261202-{new_id:04d}"
+            if entity == "replenishmentOrder":
+                record["orderNo"] = f"RO-20261202-{new_id:04d}"
             state["records"].setdefault(entity, []).append(record)
             if entity == "stockMovement" and (
                 (body.get("direction") == "in" and int(body.get("quantity") or 0) >= 100)
@@ -540,6 +545,7 @@ class VendorManagedInventorySimulationToolTests(unittest.TestCase):
                 self.assertEqual(len(state["action_calls"]), 6)
                 cn_row = state["records"]["consignmentNote"][0]
                 self.assertTrue(cn_row["noteNo"].startswith("CN-"))
+                self.assertTrue(all(r["orderNo"].startswith("RO-") for r in state["records"]["replenishmentOrder"]))
 
                 # Full verify passes all 4 domain services + readback + negative probes + isolation check.
                 self.assertEqual(
@@ -634,6 +640,7 @@ class VendorManagedInventorySimulationToolTests(unittest.TestCase):
                 cn_statuses = sorted(r["status"] for r in state["records"]["consignmentNote"])
                 self.assertEqual(cn_statuses, ["completed", "submitted"])
                 self.assertTrue(all(r["noteNo"].startswith("CN-") for r in state["records"]["consignmentNote"]))
+                self.assertTrue(all(r["orderNo"].startswith("RO-") for r in state["records"]["replenishmentOrder"]))
 
                 # Run verify (deep readback + all 6 negative probes)
                 verify_res = simulation_tool.verify_plan(

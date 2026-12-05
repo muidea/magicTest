@@ -168,6 +168,35 @@ def _action_owned_fields(rules):
     return owned
 
 
+def _audit_fields(rules):
+    audit = rules.get('audit') or {}
+    return {
+        audit[key]
+        for key in ('createdAtField', 'createdByField', 'updatedAtField', 'updatedByField')
+        if audit.get(key)
+    }
+
+
+def _computed_fields(rules):
+    return {
+        comp['targetField']
+        for comp in rules.get('computed', [])
+        if comp.get('targetField')
+    }
+
+
+def _code_generator_fields(model):
+    fields = set()
+    for block in model.get('blockInfo', []):
+        if block.get('key') != 'codeGenerator':
+            continue
+        insert_fn = ((block.get('stageInfo') or {}).get('functions') or {}).get('insert') or {}
+        bind_field = insert_fn.get('bindField')
+        if bind_field:
+            fields.add(bind_field)
+    return fields
+
+
 def validate_plan(plan, entities):
     models = {e['name']: e for e in entities}
     validate_contract(models)
@@ -194,6 +223,12 @@ def validate_plan(plan, entities):
         for owned in _action_owned_fields(rules):
             if owned in values and values[owned] is not None:
                 raise ValueError(f"action-owned field forbidden on create: {row['key']}.{owned}")
+        for audit_field in sorted(_audit_fields(rules)):
+            if audit_field in values and values[audit_field] is not None:
+                raise ValueError(f"audit field forbidden on create: {row['key']}.{audit_field}")
+        for gen_field in sorted(_code_generator_fields(models[entity_name])):
+            if gen_field in values and values[gen_field] is not None:
+                raise ValueError(f"codeGenerator field forbidden on create: {row['key']}.{gen_field}")
         for comp in rules.get('computed', []):
             if comp.get('op') == 'refCopy':
                 target_field = comp['targetField']
@@ -263,7 +298,14 @@ def validate_plan(plan, entities):
         submitted = step.get('fields', {})
         if not isinstance(submitted, dict) or not submitted:
             raise ValueError('update step requires non-empty fields: ' + step['key'])
-        forbidden = {'id', rules.get('versionField', 'version')} | set(rules.get('immutable', [])) | _action_owned_fields(rules)
+        forbidden = (
+            {'id', rules.get('versionField', 'version')}
+            | set(rules.get('immutable', []))
+            | _action_owned_fields(rules)
+            | _audit_fields(rules)
+            | _computed_fields(rules)
+            | _code_generator_fields(model)
+        )
         state_rule = rules.get('state')
         if state_rule and not state_rule.get('editableTransitions'):
             forbidden.add(state_rule['field'])

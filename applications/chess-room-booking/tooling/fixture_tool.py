@@ -745,6 +745,7 @@ def simulation_plan(anchor, run_id, mode='replay', cycles=4):
         for row in records['bookingOrder']:
             values = dict(row['values'])
             values.pop('version')
+            values.pop('orderNo', None)  # Auto-generated on server insert via codeGenerator block.
             values.pop('durationMinutes', None)  # Server-computed from startAt/endAt via writeRules.computed.
             values.pop('customerSubject', None)  # Server-derived from customerId.subject via writeRules.computed refCopy.
             target_status = values['status']
@@ -821,7 +822,9 @@ def simulation_plan(anchor, run_id, mode='replay', cycles=4):
         for row in records['complaint']:
             values = dict(row['values'])
             values.pop('version')
-            values.pop('complainantSubject', None)  # Server-derived from complainantId.subject via writeRules.computed refCopy.
+            values.pop('caseNo', None)  # Auto-generated on server insert via codeGenerator block.
+            values.pop('complainantId', None)  # Server-derived from orderId.customerId via writeRules.computed refCopy.
+            values.pop('complainantSubject', None)  # Server-derived from orderId.customerId.subject via writeRules.computed refCopy.
             target_status = values['status']
             values['status'] = 'open'
             values.pop('assignedSubject', None)
@@ -893,6 +896,8 @@ def simulation_plan(anchor, run_id, mode='replay', cycles=4):
         for row in records['complaintEntry']:
             values = dict(row['values'])
             values.pop('version')
+            values.pop('authorSubject', None)  # Server-populated via writeRules.audit.createdByField.
+            values.pop('occurredAt', None)  # Server-populated via writeRules.audit.createdAtField.
             direct.append({'entity': 'complaintEntry', 'key': row['key'], 'values': values, 'createEnabled': True, 'blockedBy': []})
             final_versions[row['key']] = 1
 
@@ -985,7 +990,6 @@ def simulation_plan(anchor, run_id, mode='replay', cycles=4):
             end = start + timedelta(minutes=60)
             start_s, end_s = stamp(start), stamp(end)
             values = {
-                'orderNo': f'LIVE-{run_id}-{alias}',
                 'merchantId': {'$ref': 'merchant:' + merchant_key},
                 'storeId': {'$ref': 'store:' + store_key},
                 'roomId': {'$ref': 'room:' + room_key},
@@ -1083,11 +1087,9 @@ def simulation_plan(anchor, run_id, mode='replay', cycles=4):
             'entity': 'complaint',
             'key': ckey,
             'values': {
-                'caseNo': f'LIVE-CASE-{run_id}',
                 'merchantId': {'$ref': 'merchant:A'},
                 'storeId': {'$ref': 'store:' + last_order['store_key']},
                 'orderId': {'$ref': last_order['key']},
-                'complainantId': {'$ref': 'customerProfile:' + last_order['cust_key']},
                 'category': 'service',
                 'summary': '动态流实时服务工单跟踪',
                 'status': 'open',
@@ -1112,10 +1114,8 @@ def simulation_plan(anchor, run_id, mode='replay', cycles=4):
                 'complaintId': {'$ref': ckey},
                 'entrySequence': 1,
                 'kind': 'message',
-                'authorSubject': last_order['cust_subject'],
                 'content': '动态流工单受理说明',
                 'visibility': 'customer',
-                'occurredAt': stamp(base_dt),
             },
             'createEnabled': True,
             'blockedBy': [],

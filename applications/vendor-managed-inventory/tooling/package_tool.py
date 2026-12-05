@@ -110,8 +110,8 @@ def validate_source(root: Path = MODEL_ROOT):
                 raise ValueError(f"invalid block binding key on {e['name']}: {bk!r}")
         if e["name"] == "consignmentNote" and blk_keys != {"codeGenerator", "totalizator", "todo", "operationlog"}:
             raise ValueError(f"consignmentNote missing expected builtin blocks: {sorted(blk_keys)}")
-        if e["name"] == "replenishmentOrder" and blk_keys != {"operationlog", "todo"}:
-            raise ValueError(f"replenishmentOrder missing expected operationlog/todo blocks: {sorted(blk_keys)}")
+        if e["name"] == "replenishmentOrder" and blk_keys != {"codeGenerator", "operationlog", "todo"}:
+            raise ValueError(f"replenishmentOrder missing expected builtin blocks: {sorted(blk_keys)}")
         if e["name"] in ("supplier", "warehouse", "shelf", "product", "productSpec", "store", "storeInventory") and blk_keys != {"operationlog"}:
             raise ValueError(f"{e['name']} missing operationlog block: {sorted(blk_keys)}")
         if e["name"] == "inventoryAlert" and blk_keys:

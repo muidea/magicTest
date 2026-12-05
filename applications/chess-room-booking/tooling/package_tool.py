@@ -207,8 +207,8 @@ def validate_source(root=MODEL_ROOT):
         raise ValueError('pages must declare navigationMode=tree with 5 groups')
     if len(pages.get('pages', [])) != 24 or len(pages.get('dataSources', [])) != 55:
         raise ValueError('pages must declare 24 pages and 55 dataSources')
-    if sum(len(e.get('fields', [])) for e in entities) != 256:
-        raise ValueError('entities must preserve 256 fields total')
+    if sum(len(e.get('fields', [])) for e in entities) != 254:
+        raise ValueError('entities must preserve 254 fields total')
     booking_order = next(e for e in entities if e['name'] == 'bookingOrder')
     bo_wr = booking_order.get('writeRules', {})
     if not bo_wr.get('computed') or not bo_wr.get('nonOverlapping'):
@@ -240,7 +240,7 @@ def validate_source(root=MODEL_ROOT):
             raise ValueError('internal verification wording remains in page title: ' + pg['key'])
     required_writable_view_fields = {
         '/chessRoomBooking/merchant': ('code', 'name', 'contactRef'),
-        '/chessRoomBooking/complaint': ('caseNo', 'category', 'summary'),
+        '/chessRoomBooking/complaint': ('category', 'summary'),
         '/chessRoomBooking/openingException': ('localDate', 'effect', 'reason'),
     }
     for ek, fnames in required_writable_view_fields.items():

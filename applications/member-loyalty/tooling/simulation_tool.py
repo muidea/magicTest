@@ -161,8 +161,9 @@ def simulation_plan(
         # Below-threshold (<100) orderSync -> 0 rewards; high-value (>=100) orderSync -> 1 bonus creditReward
         {"key": "loyaltyOrderSync:low", "entity": "loyaltyOrderSync", "values": {"syncNo": f"ML-SY-{rid}-01", "externalStoreCode": store_code_2, "externalOrderNo": f"VMI-RO-{rid}-02", "memberId": {"$ref": "member:m2"}, "policyId": {"$ref": "rewardPolicy:rp1"}, "orderAmount": 85.0, "occurredAt": t0}},
         {"key": "loyaltyOrderSync:high", "entity": "loyaltyOrderSync", "values": {"syncNo": f"ML-SY-{rid}-02", "externalStoreCode": store_code_1, "externalOrderNo": f"VMI-RO-{rid}-01", "memberId": {"$ref": "member:m1"}, "policyId": {"$ref": "rewardPolicy:rp1"}, "orderAmount": 1580.0, "occurredAt": t1}},
-        {"key": "creditLedger:cr1", "entity": "creditLedger", "values": {"entryNo": f"ML-CL-{rid}-01", "memberId": {"$ref": "member:m1"}, "externalOrderNo": f"VMI-RO-{rid}-01", "deltaPoints": 158.0, "balanceAfter": 278.0, "reason": "VMI 门店消费回传积分入账", "occurredAt": t1}},
-        {"key": "creditReport:rep1", "entity": "creditReport", "values": {"reportCode": f"ML-REP-{rid}-01", "memberId": {"$ref": "member:m1"}, "periodKey": anchor.strftime("%Y-%m"), "totalEarned": 298.0, "totalSpent": 20.0}},
+        # entryNo & reportCode omitted on create so builtin codeGenerator issues CL-... / CR-...
+        {"key": "creditLedger:cr1", "entity": "creditLedger", "values": {"memberId": {"$ref": "member:m1"}, "externalOrderNo": f"VMI-RO-{rid}-01", "deltaPoints": 158.0, "balanceAfter": 278.0, "reason": "VMI 门店消费回传积分入账", "occurredAt": t1}},
+        {"key": "creditReport:rep1", "entity": "creditReport", "values": {"memberId": {"$ref": "member:m1"}, "periodKey": anchor.strftime("%Y-%m"), "totalEarned": 298.0, "totalSpent": 20.0}},
     ]
 
     actions = [
@@ -183,8 +184,8 @@ def simulation_plan(
             # Standard tier (100 <= amount < 1000 -> standard 5%) and second bonus (>= 1000 -> bonus 10%)
             {"key": "loyaltyOrderSync:standard", "entity": "loyaltyOrderSync", "values": {"syncNo": f"ML-SY-{rid}-03", "externalStoreCode": store_code_2, "externalOrderNo": f"VMI-RO-{rid}-03", "memberId": {"$ref": "member:m2"}, "policyId": {"$ref": "rewardPolicy:rp1"}, "orderAmount": 420.0, "occurredAt": t1}},
             {"key": "loyaltyOrderSync:bonus2", "entity": "loyaltyOrderSync", "values": {"syncNo": f"ML-SY-{rid}-04", "externalStoreCode": store_code_1, "externalOrderNo": f"VMI-RO-{rid}-04", "memberId": {"$ref": "member:m1"}, "policyId": {"$ref": "rewardPolicy:rp1"}, "orderAmount": 1200.0, "occurredAt": t1}},
-            {"key": "creditLedger:cr2", "entity": "creditLedger", "values": {"entryNo": f"ML-CL-{rid}-02", "memberId": {"$ref": "member:m2"}, "externalOrderNo": f"VMI-RO-{rid}-03", "deltaPoints": 21.0, "balanceAfter": 81.0, "reason": "标准消费奖励积分记账", "occurredAt": t1}},
-            {"key": "creditReport:rep2", "entity": "creditReport", "values": {"reportCode": f"ML-REP-{rid}-02", "memberId": {"$ref": "member:m2"}, "periodKey": anchor.strftime("%Y-%m"), "totalEarned": 81.0, "totalSpent": 0.0}},
+            {"key": "creditLedger:cr2", "entity": "creditLedger", "values": {"memberId": {"$ref": "member:m2"}, "externalOrderNo": f"VMI-RO-{rid}-03", "deltaPoints": 21.0, "balanceAfter": 81.0, "reason": "标准消费奖励积分记账", "occurredAt": t1}},
+            {"key": "creditReport:rep2", "entity": "creditReport", "values": {"memberId": {"$ref": "member:m2"}, "periodKey": anchor.strftime("%Y-%m"), "totalEarned": 81.0, "totalSpent": 0.0}},
         ])
         actions.extend([
             _action_step("partner:lifecycle", "partner", "suspend", {"actionReason": "区域代理年度协议复审暂停"}, expected_status="suspended", time_field="suspendedAt", subject_field="suspendedBy"),
@@ -755,6 +756,12 @@ def _verify_journal_readback(
             mno = str(rec.get("memberNo") or "")
             require(mno.startswith("ML-"), f"member {key} missing codeGenerator ML- memberNo: {rec}")
             member_nos[key] = mno
+        if ent == "creditLedger":
+            eno = str(rec.get("entryNo") or "")
+            require(eno.startswith("CL-"), f"creditLedger {key} missing codeGenerator CL- entryNo: {rec}")
+        if ent == "creditReport":
+            rc = str(rec.get("reportCode") or "")
+            require(rc.startswith("CR-"), f"creditReport {key} missing codeGenerator CR- reportCode: {rec}")
 
     if "creditReport:rep1" in records_by_key:
         cb1 = float(records_by_key["creditReport:rep1"].get("currentBalance") or 0.0)
@@ -865,7 +872,6 @@ def _run_negative_probes(
             f"{route['serviceUrl']}/creditReport_create",
             gw_headers,
             {
-                "reportCode": f"ML-NEG-REP-{secrets.token_hex(4)}",
                 "memberId": {"id": int(id_map["member:m1"])},
                 "periodKey": period_key,
                 "totalEarned": 10.0,
@@ -881,7 +887,6 @@ def _run_negative_probes(
             f"{route['serviceUrl']}/creditReport_create",
             gw_headers,
             {
-                "reportCode": f"ML-NEG-COMP-{secrets.token_hex(4)}",
                 "memberId": {"id": int(id_map["member:m1"])},
                 "periodKey": "2024-11",
                 "totalEarned": 100.0,
@@ -898,7 +903,6 @@ def _run_negative_probes(
             f"{route['serviceUrl']}/creditReport_create",
             gw_headers,
             {
-                "reportCode": f"ML-NEG-CHK-{secrets.token_hex(4)}",
                 "memberId": {"id": int(id_map["member:m1"])},
                 "periodKey": "2024-12",
                 "totalEarned": 50.0,

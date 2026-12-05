@@ -106,12 +106,12 @@ def validate_source(root: Path = MODEL_ROOT):
                 raise ValueError(f"invalid block binding key on {e['name']}: {bk!r}")
         if e["name"] == "member" and blk_keys != {"codeGenerator", "masking", "operationlog"}:
             raise ValueError(f"member missing expected builtin blocks: {sorted(blk_keys)}")
-        if e["name"] == "creditLedger" and blk_keys != {"totalizator", "operationlog"}:
+        if e["name"] == "creditLedger" and blk_keys != {"codeGenerator", "totalizator", "operationlog"}:
             raise ValueError(f"creditLedger missing expected builtin blocks: {sorted(blk_keys)}")
         if e["name"] in ("partner", "rewardPolicy") and "operationlog" not in blk_keys:
             raise ValueError(f"{e['name']} missing expected operationlog block: {sorted(blk_keys)}")
-        if e["name"] == "creditReport" and not {"operationlog", "todo"}.issubset(blk_keys):
-            raise ValueError(f"{e['name']} missing expected operationlog/todo blocks: {sorted(blk_keys)}")
+        if e["name"] == "creditReport" and not {"codeGenerator", "operationlog", "todo"}.issubset(blk_keys):
+            raise ValueError(f"{e['name']} missing expected codeGenerator/operationlog/todo blocks: {sorted(blk_keys)}")
         for act in e.get("writeRules", {}).get("actions", []):
             k = act["key"]
             if not ACTION_KEY_RE.fullmatch(k):

@@ -220,9 +220,10 @@ def simulation_plan(anchor_utc: str | None = None, run_id: str | None = None, mo
         {"key": "storeInventory:inv2", "entity": "storeInventory", "values": {"skuCode": f"VMI-INV-{rid}-02", "name": "体验店茉莉花茶库存", "storeId": {"$ref": "store:s2"}, "warehouseId": {"$ref": "warehouse:main"}, "productSpecId": {"$ref": "productSpec:sku2"}, "shelfIds": [{"$ref": "shelf:a2"}], "unitPrice": 66.0, "stockCount": 85, "safetyStock": 20}},
         # noteNo omitted on create so builtin codeGenerator issues CN-...
         {"key": "consignmentNote:cn1", "entity": "consignmentNote", "values": {"direction": "in", "supplierId": {"$ref": "supplier:branch"}, "warehouseId": {"$ref": "warehouse:main"}, "storeId": {"$ref": "store:s1"}, "plannedQuantity": 150, "status": "draft", "remarks": "首轮常规调拨补货"}},
-        {"key": "replenishmentOrder:o1", "entity": "replenishmentOrder", "values": {"orderNo": f"VMI-RO-{rid}-01", "storeId": {"$ref": "store:s1"}, "warehouseId": {"$ref": "warehouse:main"}, "totalCost": 1580.0, "totalItems": 20}},
-        {"key": "replenishmentOrder:o2", "entity": "replenishmentOrder", "values": {"orderNo": f"VMI-RO-{rid}-02", "storeId": {"$ref": "store:s2"}, "warehouseId": {"$ref": "warehouse:main"}, "totalCost": 396.0, "totalItems": 6}},
-        {"key": "replenishmentOrder:o3", "entity": "replenishmentOrder", "values": {"orderNo": f"VMI-RO-{rid}-03", "storeId": {"$ref": "store:s1"}, "warehouseId": {"$ref": "warehouse:main"}, "totalCost": 237.0, "totalItems": 3}},
+        # orderNo omitted on create so builtin codeGenerator issues RO-...
+        {"key": "replenishmentOrder:o1", "entity": "replenishmentOrder", "values": {"storeId": {"$ref": "store:s1"}, "warehouseId": {"$ref": "warehouse:main"}, "totalCost": 1580.0, "totalItems": 20}},
+        {"key": "replenishmentOrder:o2", "entity": "replenishmentOrder", "values": {"storeId": {"$ref": "store:s2"}, "warehouseId": {"$ref": "warehouse:main"}, "totalCost": 396.0, "totalItems": 6}},
+        {"key": "replenishmentOrder:o3", "entity": "replenishmentOrder", "values": {"storeId": {"$ref": "store:s1"}, "warehouseId": {"$ref": "warehouse:main"}, "totalCost": 237.0, "totalItems": 3}},
         # Below-threshold stockMovement -> 0 alerts; above-threshold stockMovement -> 1 warning alert
         {"key": "stockMovement:low", "entity": "stockMovement", "values": {"lineNo": f"VMI-MV-{rid}-01", "direction": "out", "consignmentNoteId": {"$ref": "consignmentNote:cn1"}, "storeId": {"$ref": "store:s1"}, "inventoryId": {"$ref": "storeInventory:inv1"}, "productSpecId": {"$ref": "productSpec:sku1"}, "quantity": 20, "unitPrice": 68.5, "occurredAt": t0}},
         {"key": "stockMovement:high", "entity": "stockMovement", "values": {"lineNo": f"VMI-MV-{rid}-02", "direction": "in", "consignmentNoteId": {"$ref": "consignmentNote:cn1"}, "storeId": {"$ref": "store:s1"}, "inventoryId": {"$ref": "storeInventory:inv1"}, "productSpecId": {"$ref": "productSpec:sku1"}, "quantity": 150, "unitPrice": 68.5, "occurredAt": t1}},
@@ -257,8 +258,8 @@ def simulation_plan(anchor_utc: str | None = None, run_id: str | None = None, mo
             {"key": "storeInventory:inv3", "entity": "storeInventory", "values": {"skuCode": f"VMI-INV-{rid}-03", "name": "体验店断货补采商品", "storeId": {"$ref": "store:s2"}, "warehouseId": {"$ref": "warehouse:main"}, "productSpecId": {"$ref": "productSpec:sku2"}, "shelfIds": [{"$ref": "shelf:a2"}], "unitPrice": 66.0, "stockCount": 0, "safetyStock": 20}},
             {"key": "storeInventory:inv4", "entity": "storeInventory", "values": {"skuCode": f"VMI-INV-{rid}-04", "name": "体验店下架调整商品", "storeId": {"$ref": "store:s2"}, "warehouseId": {"$ref": "warehouse:main"}, "productSpecId": {"$ref": "productSpec:sku1"}, "shelfIds": [{"$ref": "shelf:a2"}], "unitPrice": 79.0, "stockCount": 30, "safetyStock": 10}},
             {"key": "consignmentNote:cn2", "entity": "consignmentNote", "values": {"direction": "out", "supplierId": {"$ref": "supplier:branch"}, "warehouseId": {"$ref": "warehouse:main"}, "storeId": {"$ref": "store:s2"}, "plannedQuantity": 60, "status": "draft", "remarks": "西湖体验店协同退调"}},
-            {"key": "replenishmentOrder:o4", "entity": "replenishmentOrder", "values": {"orderNo": f"VMI-RO-{rid}-04", "storeId": {"$ref": "store:s2"}, "warehouseId": {"$ref": "warehouse:main"}, "totalCost": 660.0, "totalItems": 10}},
-            {"key": "replenishmentOrder:o5", "entity": "replenishmentOrder", "values": {"orderNo": f"VMI-RO-{rid}-05", "storeId": {"$ref": "store:s2"}, "warehouseId": {"$ref": "warehouse:main"}, "totalCost": 6600.0, "totalItems": 100}},
+            {"key": "replenishmentOrder:o4", "entity": "replenishmentOrder", "values": {"storeId": {"$ref": "store:s2"}, "warehouseId": {"$ref": "warehouse:main"}, "totalCost": 660.0, "totalItems": 10}},
+            {"key": "replenishmentOrder:o5", "entity": "replenishmentOrder", "values": {"storeId": {"$ref": "store:s2"}, "warehouseId": {"$ref": "warehouse:main"}, "totalCost": 6600.0, "totalItems": 100}},
             {"key": "stockMovement:critical", "entity": "stockMovement", "values": {"lineNo": f"VMI-MV-{rid}-03", "direction": "in", "consignmentNoteId": {"$ref": "consignmentNote:cn2"}, "storeId": {"$ref": "store:s2"}, "inventoryId": {"$ref": "storeInventory:inv2"}, "productSpecId": {"$ref": "productSpec:sku2"}, "quantity": 520, "unitPrice": 66.0, "occurredAt": t1}},
             {"key": "replenishmentLine:low", "entity": "replenishmentLine", "values": {"itemCode": f"VMI-RL-{rid}-02", "orderId": {"$ref": "replenishmentOrder:o4"}, "storeId": {"$ref": "store:s2"}, "inventoryId": {"$ref": "storeInventory:inv2"}, "quantity": 5, "unitPrice": 66.0, "occurredAt": t0}},
             {"key": "replenishmentLine:critical", "entity": "replenishmentLine", "values": {"itemCode": f"VMI-RL-{rid}-03", "orderId": {"$ref": "replenishmentOrder:o5"}, "storeId": {"$ref": "store:s2"}, "inventoryId": {"$ref": "storeInventory:inv2"}, "quantity": 100, "unitPrice": 66.0, "occurredAt": t1}},
@@ -1081,6 +1082,9 @@ def _verify_journal_readback(
             note_no = str(rec.get("noteNo") or "")
             require(note_no.startswith("CN-"), f"consignmentNote {key} missing codeGenerator CN- noteNo: {rec}")
             consignment_codes[key] = note_no
+        if ent == "replenishmentOrder":
+            order_no = str(rec.get("orderNo") or "")
+            require(order_no.startswith("RO-"), f"replenishmentOrder {key} missing codeGenerator RO- orderNo: {rec}")
         if ent == "replenishmentLine":
             exp_sub = round(float(rec.get("quantity") or 0) * float(rec.get("unitPrice") or 0.0), 2)
             got_sub = float(rec.get("subtotal") or 0.0)

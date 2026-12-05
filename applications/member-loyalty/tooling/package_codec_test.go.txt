@@ -243,14 +243,14 @@ func TestMemberLoyaltyDefinitionTool(t *testing.T) {
 	if len(byName["member"].BlockInfo) != 3 {
 		t.Fatalf("member expected 3 builtin blocks, got %d", len(byName["member"].BlockInfo))
 	}
-	if len(byName["creditLedger"].BlockInfo) != 2 {
-		t.Fatalf("creditLedger expected 2 builtin blocks, got %d", len(byName["creditLedger"].BlockInfo))
+	if len(byName["creditLedger"].BlockInfo) != 3 {
+		t.Fatalf("creditLedger expected 3 builtin blocks, got %d", len(byName["creditLedger"].BlockInfo))
 	}
 	if len(byName["creditReward"].BlockInfo) != 0 {
 		t.Fatalf("creditReward CreateEffect target must have 0 blocks, got %d", len(byName["creditReward"].BlockInfo))
 	}
-	if len(byName["creditReport"].BlockInfo) != 2 {
-		t.Fatalf("creditReport expected 2 builtin blocks, got %d", len(byName["creditReport"].BlockInfo))
+	if len(byName["creditReport"].BlockInfo) != 3 {
+		t.Fatalf("creditReport expected 3 builtin blocks, got %d", len(byName["creditReport"].BlockInfo))
 	}
 
 	positiveCases, negativeCases := 0, 0

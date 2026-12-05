@@ -115,6 +115,12 @@ class _MockLoyaltyGatewayHandler(BaseHTTPRequestHandler):
             if entity == "member" and body.get("memberNo"):
                 self._send_json(400, {"error": {"message": "codeGenerator memberNo rejected on create"}})
                 return
+            if entity == "creditLedger" and body.get("entryNo"):
+                self._send_json(400, {"error": {"message": "codeGenerator entryNo rejected on create"}})
+                return
+            if entity == "creditReport" and body.get("reportCode"):
+                self._send_json(400, {"error": {"message": "codeGenerator reportCode rejected on create"}})
+                return
             if entity == "creditReport":
                 earned = float(body.get("totalEarned") or 0.0)
                 spent = float(body.get("totalSpent") or 0.0)
@@ -152,6 +158,10 @@ class _MockLoyaltyGatewayHandler(BaseHTTPRequestHandler):
                     record["memberNo"] = ""
                 else:
                     record["memberNo"] = f"ML-20261202-{new_id:04d}"
+            if entity == "creditLedger":
+                record["entryNo"] = f"CL-20261202-{new_id:04d}"
+            if entity == "creditReport":
+                record["reportCode"] = f"CR-20261202-{new_id:04d}"
             state["records"].setdefault(entity, []).append(record)
             if entity == "loyaltyOrderSync" and float(body.get("orderAmount") or 0) >= 100.0:
                 amt = float(body.get("orderAmount") or 0)
@@ -425,6 +435,8 @@ class MemberLoyaltySimulationToolTests(unittest.TestCase):
                 self.assertEqual(len([c for c in state["calls"] if c[0] == "POST"]), 9)
                 self.assertEqual(len(state["action_calls"]), 5)
                 self.assertTrue(state["records"]["member"][0]["memberNo"].startswith("ML-"))
+                self.assertTrue(all(r["entryNo"].startswith("CL-") for r in state["records"]["creditLedger"]))
+                self.assertTrue(all(r["reportCode"].startswith("CR-") for r in state["records"]["creditReport"]))
                 self.assertEqual(
                     simulation_tool.main([
                         "--plan", str(plan_path),

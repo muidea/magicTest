@@ -594,13 +594,11 @@ def _run_negative_probes(plan, gateway, journal, action_client=None):
             lambda payload=bad_intake: gateway.call('bookingIntake', 'create', fields=payload),
         ))
     overlap_order = copy.deepcopy(o02_vals)
-    overlap_order['orderNo'] = f"NEG-OVLP-{plan['runId'][:16]}"
     probes.append((
         'bookingOrder_overlapping_slot_rejected',
         lambda payload=overlap_order: gateway.call('bookingOrder', 'create', fields=payload),
     ))
     computed_order = copy.deepcopy(o02_vals)
-    computed_order['orderNo'] = f"NEG-COMP-{plan['runId'][:16]}"
     computed_order['startAt'] = (instant(o02_vals['startAt']) + timedelta(days=10)).isoformat().replace('+00:00', 'Z')
     computed_order['endAt'] = (instant(o02_vals['endAt']) + timedelta(days=10)).isoformat().replace('+00:00', 'Z')
     computed_order['durationMinutes'] = 60
@@ -609,7 +607,6 @@ def _run_negative_probes(plan, gateway, journal, action_client=None):
         lambda payload=computed_order: gateway.call('bookingOrder', 'create', fields=payload),
     ))
     refcopy_order = copy.deepcopy(o02_vals)
-    refcopy_order['orderNo'] = f"NEG-REF-{plan['runId'][:16]}"
     refcopy_order['startAt'] = (instant(o02_vals['startAt']) + timedelta(days=11)).isoformat().replace('+00:00', 'Z')
     refcopy_order['endAt'] = (instant(o02_vals['endAt']) + timedelta(days=11)).isoformat().replace('+00:00', 'Z')
     refcopy_order['customerSubject'] = 'fixture:customer:U1'
@@ -709,17 +706,23 @@ def run(plan, models, gateway, journal, action_client=None, allow_existing=False
             if entity == 'bookingRule':
                 require(str(actual.get('ruleCode', '')).startswith('BRL-'), 'codeGenerator did not populate bookingRule.ruleCode')
             if entity == 'bookingOrder':
+                require(str(actual.get('orderNo', '')).startswith('ORD-'), 'codeGenerator did not populate bookingOrder.orderNo')
                 require(actual.get('durationMinutes') == 60, 'computed bookingOrder.durationMinutes mismatch')
                 cust_ref = (row['values'].get('customerId') or {}).get('$ref') if isinstance(row['values'].get('customerId'), dict) else None
                 expected_subj = planned_customer_subjects.get(cust_ref) or gateway.get('customerProfile', fields['customerId']['id']).get('subject')
                 require(bool(str(expected_subj or '').strip()) and actual.get('customerSubject') == expected_subj, 'refCopy bookingOrder.customerSubject mismatch')
             if entity == 'complaint':
-                comp_ref = (row['values'].get('complainantId') or {}).get('$ref') if isinstance(row['values'].get('complainantId'), dict) else None
-                expected_subj = planned_customer_subjects.get(comp_ref) or gateway.get('customerProfile', fields['complainantId']['id']).get('subject')
+                require(str(actual.get('caseNo', '')).startswith('CMP-'), 'codeGenerator did not populate complaint.caseNo')
+                order_rec = gateway.get('bookingOrder', fields['orderId']['id'])
+                order_cust_id = (order_rec.get('customerId') or {}).get('id')
+                require(identity((actual.get('complainantId') or {}).get('id')) == identity(order_cust_id), 'refCopy complaint.complainantId mismatch')
+                expected_subj = order_rec.get('customerSubject') or gateway.get('customerProfile', order_cust_id).get('subject')
                 require(bool(str(expected_subj or '').strip()) and actual.get('complainantSubject') == expected_subj, 'refCopy complaint.complainantSubject mismatch')
-            if models[entity].get('writeRules', {}).get('audit'):
-                require(isinstance(actual.get('createdAt'), str) and bool(str(actual.get('createdAt')).strip()),
-                        f'missing audit createdAt on {key}')
+            audit_cfg = models[entity].get('writeRules', {}).get('audit') or {}
+            created_at_field = audit_cfg.get('createdAtField')
+            if created_at_field:
+                require(isinstance(actual.get(created_at_field), str) and bool(str(actual.get(created_at_field)).strip()),
+                        f'missing audit {created_at_field} on {key}')
             require(identity(actual.get('version')) == '1', 'initial create version mismatch')
             rows[key]['status'] = 'confirmed'
             journal.save()
@@ -925,12 +928,16 @@ def verify(plan, models, gateway, journal, wait_seconds=0, allow_existing=False)
             cust_ref = (row['values'].get('customerId') or {}).get('$ref') if isinstance(row['values'].get('customerId'), dict) else None
             expected_values['customerSubject'] = planned_customer_subjects.get(cust_ref) or gateway.get('customerProfile', expected_values['customerId']['id']).get('subject')
         if entity == 'complaint':
-            comp_ref = (row['values'].get('complainantId') or {}).get('$ref') if isinstance(row['values'].get('complainantId'), dict) else None
-            expected_values['complainantSubject'] = planned_customer_subjects.get(comp_ref) or gateway.get('customerProfile', expected_values['complainantId']['id']).get('subject')
+            order_rec = gateway.get('bookingOrder', expected_values['orderId']['id'])
+            order_cust = order_rec.get('customerId') or {}
+            expected_values['complainantId'] = {'id': order_cust['id']}
+            expected_values['complainantSubject'] = order_rec.get('customerSubject') or gateway.get('customerProfile', order_cust['id']).get('subject')
         _compare_readback(entity, actual, expected_values, models[entity])
-        if rules.get('audit'):
-            require(isinstance(actual.get('createdAt'), str) and bool(str(actual.get('createdAt')).strip()),
-                    f'missing audit createdAt on {row["key"]}')
+        audit_cfg = rules.get('audit') or {}
+        created_at_field = audit_cfg.get('createdAtField')
+        if created_at_field:
+            require(isinstance(actual.get(created_at_field), str) and bool(str(actual.get(created_at_field)).strip()),
+                    f'missing audit {created_at_field} on {row["key"]}')
         for tf in sorted(triggered_time_fields):
             tval = actual.get(tf)
             require(isinstance(tval, str) and bool(tval.strip()), f'missing action timeField {row["key"]}.{tf}')
@@ -942,6 +949,10 @@ def verify(plan, models, gateway, journal, wait_seconds=0, allow_existing=False)
             require(isinstance(sval, str) and bool(sval.strip()), f'missing action subjectField {row["key"]}.{subf}')
         if entity == 'bookingRule':
             require(str(actual.get('ruleCode', '')).startswith('BRL-'), 'missing ruleCode from codeGenerator')
+        if entity == 'bookingOrder':
+            require(str(actual.get('orderNo', '')).startswith('ORD-'), 'missing orderNo from codeGenerator')
+        if entity == 'complaint':
+            require(str(actual.get('caseNo', '')).startswith('CMP-'), 'missing caseNo from codeGenerator')
         expected_ver = str(final_versions.get(row['key'], 1))
         require(identity(actual.get('version')) == expected_ver, f'post-action version mismatch on {row["key"]}')
 
@@ -1008,8 +1019,12 @@ def verify(plan, models, gateway, journal, wait_seconds=0, allow_existing=False)
             actual = gateway.get(entity, row_id)
             compare(actual, resolve(expected['expectedValues'], rows) | {'intakeKey': key}, models[entity])
         action_derived_confirmed = 0
+        order_no_cache = {}
         for step in order_action_steps:
-            order_no = direct_by_key[step['targetKey']]['values']['orderNo']
+            tkey = step['targetKey']
+            if tkey not in order_no_cache:
+                order_no_cache[tkey] = gateway.get('bookingOrder', rows[tkey]['id']).get('orderNo', '')
+            order_no = order_no_cache[tkey]
             act_intake_key = f"ACT-{order_no}-{step['expectedVersion']}"
             candidates = [r for r in inventories['orderEvent'] if r.get('intakeKey') == act_intake_key]
             require(len(candidates) <= 1, 'duplicate action-derived orderEvent intakeKey')
