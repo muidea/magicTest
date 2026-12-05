@@ -20,7 +20,7 @@ class VendorManagedInventoryPackageToolTests(unittest.TestCase):
         self.assertEqual(readiness["pageCount"], 24)
         self.assertEqual(readiness["entityCount"], 12)
         self.assertEqual(readiness["fieldCount"], 215)
-        self.assertEqual(readiness["entityActionCount"], 25)
+        self.assertEqual(readiness["entityActionCount"], 26)
 
     def test_validate_source_rejects_page_count_or_consignment_regression(self):
         with tempfile.TemporaryDirectory(prefix="vmi-pkg-neg-") as tmp:
@@ -53,8 +53,8 @@ class VendorManagedInventoryPackageToolTests(unittest.TestCase):
         self.assertTrue(report["schemaCreatePreflight"])
         self.assertTrue(report["runtimeEffectValidation"])
         self.assertEqual(report["entityCount"], 12)
-        self.assertEqual(report["functionBlockCount"], 3)
-        self.assertEqual(report["entityActionCount"], 25)
+        self.assertEqual(report["functionBlockCount"], 5)
+        self.assertEqual(report["entityActionCount"], 26)
         self.assertEqual(report["templateCount"], 6)
         self.assertEqual(report["pageCount"], 24)
         self.assertEqual(report["dataSourceCount"], 38)

@@ -16,7 +16,13 @@ from common.platform_paths import resolve_app_model_root, resolve_workspace_root
 ROOT = Path(__file__).resolve().parents[1]
 MODEL_ROOT = resolve_app_model_root('chess-room-booking')
 WORKSPACE = resolve_workspace_root()
-REQUIRED_BLOCKS = {'bookingIntake.occupancy', 'bookingIntake.event', 'bookingOrder.recordEvent'}
+REQUIRED_BLOCKS = {
+    'bookingIntake.occupancy',
+    'bookingIntake.event',
+    'bookingOrder.recordEvent',
+    'room.checkAvailability',
+    'bookingOrder.auditPending',
+}
 REQUIRED_ASSETS = {
     'appearance-canvas': 'assets/appearance-canvas.png',
     'appearance-component': 'assets/appearance-component.jpg',
@@ -49,6 +55,7 @@ EXPECTED_ACTIONS = {
     ('room', 'suspend'),
     ('room', 'resume'),
     ('room', 'close'),
+    ('room', 'check-availability'),
 }
 EXPECTED_BUILTIN_DIGEST = 'sha256:b53d05b2fb0a50b6199273f81a3e736b74b244ddd670d4d2d26abb39a0060367'
 
@@ -130,8 +137,17 @@ def validate_source(root=MODEL_ROOT):
     if declared_perms != expected_obs_perms:
         raise ValueError('authorization permissions must declare canonical observation read permissions')
     declared_actions = {(item['entity'].rsplit('/', 1)[-1], item['action']) for item in auth.get('entityActions', [])}
-    if declared_actions != EXPECTED_ACTIONS or len(auth.get('entityActions', [])) != 24:
-        raise ValueError('authorization entityActions must declare all 24 state actions')
+    if declared_actions != EXPECTED_ACTIONS or len(auth.get('entityActions', [])) != 25:
+        raise ValueError('authorization entityActions must declare all 25 entity actions')
+    expected_app_actions = sorted(
+        [{'action': a['key']} for a in (meta.get('actions') or [])],
+        key=lambda item: f"/apps/app-actions/{item['action']}",
+    )
+    for app_act in meta.get('actions') or []:
+        if not app_act.get('key') or not str(app_act.get('showName', '')).strip():
+            raise ValueError(f"invalid application action or missing showName: {app_act!r}")
+    if (auth.get('appActions') or []) != expected_app_actions:
+        raise ValueError('authorization appActions does not match metadata actions')
     templates = {item['key']: item for item in auth.get('templates', [])}
     if set(templates) != {'analyst', 'frontdesk', 'store-manager', 'platform-ops', 'observation-ops', 'channel-ingestor'}:
         raise ValueError('authorization template keys mismatch')
@@ -143,7 +159,7 @@ def validate_source(root=MODEL_ROOT):
             raise ValueError('human account template must not use raw application-data-read: ' + acct_key)
     all_action_roles = {action_role_key(e, a) for e, a in EXPECTED_ACTIONS}
     if not all_action_roles <= set(templates['platform-ops']['roleKeys']):
-        raise ValueError('platform-ops template must include all 24 entity action roles')
+        raise ValueError('platform-ops template must include all 25 entity action roles')
     obs_tpl = templates['observation-ops']
     expected_obs_roles = {
         'application-operation-logs-reader',
@@ -159,6 +175,9 @@ def validate_source(root=MODEL_ROOT):
     ingestor = templates['channel-ingestor']
     if ingestor.get('subjectType') != 'endpoint' or set(ingestor.get('roleKeys', [])) != {'application-data-read', 'application-data-write'}:
         raise ValueError('channel-ingestor endpoint template mismatch')
+    bad_ep_roles = sorted(r for r in ingestor.get('roleKeys', []) if r.startswith('entity-action-') or r.startswith('app-action-'))
+    if bad_ep_roles:
+        raise ValueError('endpoint template cannot include human action roles')
 
     mutable_update = {'merchant', 'store', 'room', 'openingException', 'customerProfile', 'staffAssignment', 'complaint'}
     mutable_delete = {'openingException', 'staffAssignment'}
@@ -185,6 +204,8 @@ def validate_source(root=MODEL_ROOT):
         for act in wr.get('actions', []):
             if not action_pattern.fullmatch(act.get('key', '')):
                 raise ValueError('invalid action key on ' + name)
+            if not str(act.get('showName', '')).strip():
+                raise ValueError(f'entity action {name}.{act.get("key")} missing showName')
         if name == 'customerProfile':
             masks = [b for b in e.get('blockInfo', []) if b.get('key') == 'masking']
             if not masks:
@@ -221,7 +242,7 @@ def validate_source(root=MODEL_ROOT):
     expected_detail_actions = {
         ('order-detail', 'summary-bookingOrder'): {f'bookingOrder.{a}' for _, a in {x for x in EXPECTED_ACTIONS if x[0] == 'bookingOrder'}},
         ('store-detail', 'summary-store'): {'store.suspend', 'store.resume', 'store.close'},
-        ('room-detail', 'summary-room'): {'room.enter-maintenance', 'room.finish-maintenance', 'room.suspend', 'room.resume', 'room.close'},
+        ('room-detail', 'summary-room'): {'room.enter-maintenance', 'room.finish-maintenance', 'room.check-availability', 'room.suspend', 'room.resume', 'room.close'},
         ('merchant-detail', 'summary-merchant'): {'merchant.approve', 'merchant.reject', 'merchant.suspend', 'merchant.resume', 'merchant.close'},
         ('booking-rules', 'exception-detail'): {'openingException.create', 'openingException.update', 'openingException.delete'},
         ('staff', 'staff-detail'): {'staffAssignment.create', 'staffAssignment.update', 'staffAssignment.delete'},

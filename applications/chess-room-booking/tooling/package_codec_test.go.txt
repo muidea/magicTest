@@ -183,8 +183,8 @@ func TestChessRoomDefinitionTool(t *testing.T) {
 	if err := pc.FreezeApplicationAuthorization(parsed.Artifact.Application, parsed.Artifact.Entities); err != nil {
 		t.Fatalf("pc.FreezeApplicationAuthorization: %v", err)
 	}
-	if len(parsed.Artifact.Application.Authorization.EntityActions) != 24 {
-		t.Fatalf("expected 24 entityActions, got %d", len(parsed.Artifact.Application.Authorization.EntityActions))
+	if len(parsed.Artifact.Application.Authorization.EntityActions) != 25 {
+		t.Fatalf("expected 25 entityActions, got %d", len(parsed.Artifact.Application.Authorization.EntityActions))
 	}
 	if len(parsed.Artifact.Application.Authorization.Templates) != 6 {
 		t.Fatalf("expected 6 CAS templates, got %d", len(parsed.Artifact.Application.Authorization.Templates))
@@ -448,6 +448,7 @@ func TestChessRoomDefinitionTool(t *testing.T) {
 		"dataSourceCount":         len(pages.DataSources),
 		"navigationMode":          pages.NavigationMode,
 		"entityActionCount":       len(parsed.Artifact.Application.Authorization.EntityActions),
+		"appActionCount":          len(parsed.Artifact.Application.Authorization.AppActions),
 		"templateCount":           len(parsed.Artifact.Application.Authorization.Templates),
 		"assetCount":              assetCount,
 		"functionBlockCount":      blockCount,

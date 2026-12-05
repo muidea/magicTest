@@ -14,6 +14,12 @@ function request(r, extra = {}) {
   return { apiVersion: 'magic.entity-action/v1', operationId: crypto.randomBytes(16).toString('hex'), identity: structuredClone(r.identity),
     entity: r.entity, action: 'acknowledge', id: r.recordId, expectedVersion: r.version, fields: [{ name: 'description', value: '动作原始输入 Δ <&>' }], ...extra };
 }
+function sortedParameters(parameters) {
+  if (!parameters || typeof parameters !== 'object' || Array.isArray(parameters)) return undefined;
+  const keys = Object.keys(parameters).sort();
+  if (!keys.length) return undefined;
+  return Object.fromEntries(keys.map(k => [k, parameters[k]]));
+}
 function inputDigest(body) {
   const i = body.identity, installationId = Number(i.installationId);
   if (!Number.isSafeInteger(installationId) || String(installationId) !== i.installationId) throw Error('Action digest cannot round original installation');
@@ -21,7 +27,34 @@ function inputDigest(body) {
     identity: { namespace: i.namespace, deploymentId: i.deploymentId, installationId, runtimeApplicationUuid: i.runtimeApplicationUuid,
       generation: i.generation, executionEpoch: i.executionEpoch, artifactDigest: i.artifactDigest },
     entity: body.entity, action: body.action, id: body.id, expectedVersion: body.expectedVersion, fields: body.fields };
+  if (body.directScript) wire.directScript = true;
+  const params = sortedParameters(body.parameters);
+  if (params) wire.parameters = params;
   return 'sha256:' + hash(JSON.stringify(wire).replace(/[<>&\u2028\u2029]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')));
+}
+function appActionRoute(r, query = false) {
+  return (query ? '/apps/application/actions/' : '/apps/application/action/execute/') + '?' + new URLSearchParams({ application: r.applicationKey, deploymentId: r.identity.deploymentId });
+}
+function appActionRequest(r, action, extra = {}) {
+  return { apiVersion: 'magic.application-action/v1', operationId: crypto.randomBytes(16).toString('hex'), identity: structuredClone(r.identity), action, ...extra };
+}
+function appActionInputDigest(body) {
+  const i = body.identity, installationId = Number(i.installationId);
+  if (!Number.isSafeInteger(installationId) || String(installationId) !== i.installationId) throw Error('Action digest cannot round original installation');
+  const wire = { apiVersion: body.apiVersion, operationId: body.operationId,
+    identity: { namespace: i.namespace, deploymentId: i.deploymentId, installationId, runtimeApplicationUuid: i.runtimeApplicationUuid,
+      generation: i.generation, executionEpoch: i.executionEpoch, artifactDigest: i.artifactDigest },
+    action: body.action };
+  const params = sortedParameters(body.parameters);
+  if (params) wire.parameters = params;
+  return 'sha256:' + hash(JSON.stringify(wire).replace(/[<>&\u2028\u2029]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')));
+}
+function appActionReceiptMatches(actor, body, value) {
+  const timestamp = typeof value?.executedAt === 'string' && /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?Z$/.exec(value.executedAt);
+  const instant = timestamp && Date.parse(value.executedAt);
+  return !!value && value.apiVersion === body.apiVersion && value.operationId === body.operationId && same(value.identity, body.identity) &&
+    value.inputDigest === appActionInputDigest(body) && value.subject === actor.subject && value.action === body.action &&
+    !!timestamp && Number.isFinite(instant) && (!timestamp[2] || !timestamp[2].endsWith('0')) && new Date(instant).toISOString().slice(0, 19) === timestamp[1];
 }
 function receiptMatches(actor, body, value, expectedState = 'acknowledged') {
   const timestamp = typeof value?.executedAt === 'string' && /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?Z$/.exec(value.executedAt);
@@ -218,28 +251,9 @@ async function actionUI(h, actor, r) {
     target.searchParams.set('source', 'portal'); target.searchParams.set('deploymentId', r.identity.deploymentId);
     await browser.setViewportSize({ width, height: width === 390 ? 844 : 1080 });
     await browser.goto(target.href, { waitUntil: 'networkidle' });
-    await browser.locator('tbody tr[data-row-key="' + r.recordId + '"]').getByRole('button', { name: '业务操作', exact: true }).click();
-    await browser.getByRole('combobox', { name: '业务动作', exact: true }).click();
-    // Record the opened dropdown geometry before any click so a clipped or
-    // unopened overlay is distinguishable from a product action failure.
-    const dropdownDiagnostic = await browser.evaluate(() => {
-      const combobox = document.querySelector('[role="combobox"]');
-      const dropdown = document.querySelector('.ant-select-dropdown');
-      const option = document.querySelector('.ant-select-item-option');
-      const style = dropdown ? getComputedStyle(dropdown) : null;
-      return {
-        expanded: combobox?.getAttribute('aria-expanded'),
-        dropdown: dropdown && style ? { rect: dropdown.getBoundingClientRect().toJSON(), display: style.display, visibility: style.visibility, overflow: style.overflow, zIndex: style.zIndex } : null,
-        option: option ? { rect: option.getBoundingClientRect().toJSON(), display: getComputedStyle(option).display, visibility: getComputedStyle(option).visibility } : null,
-      };
-    });
-    h.observe({ kind: 'business-action-dropdown-diagnostic', width, ...dropdownDiagnostic });
-    await h.screenshot(actor, 'business-action-dropdown-' + width);
-    // antd renders a hidden measurement option with the same accessible name;
-    // the real, visible choice lives inside the non-hidden dropdown.
-    await browser.locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option', { hasText: 'acknowledge（open → acknowledged）' }).first().click();
+    await browser.locator('tbody tr[data-row-key="' + r.recordId + '"]').getByRole('button', { name: 'acknowledge', exact: true }).click();
     await browser.getByRole('textbox', { name: '动作参数 description', exact: true }).fill('真实界面动作 ' + width);
-    await browser.getByRole('button', { name: '执行业务动作', exact: true }).isEnabled().then(enabled => h.check('Real action form is enabled for current exact role, row state and version', enabled));
+    await browser.getByRole('button', { name: '确认acknowledge', exact: true }).isEnabled().then(enabled => h.check('Real action form is enabled for current exact role, row state and version', enabled));
     const size = await browser.evaluate(() => ({ viewport: innerWidth, scroll: document.documentElement.scrollWidth }));
     h.check('Real action panel keeps the document within its actual viewport', size.scroll <= size.viewport + 1, { width, ...size });
     await h.screenshot(actor, 'business-action-ready-' + width);
@@ -267,8 +281,8 @@ async function actionUI(h, actor, r) {
   };
   browser.on('response', observe); await browser.route(pattern, intercept);
   try {
-    await browser.getByRole('button', { name: '执行业务动作', exact: true }).click();
-    try { await browser.getByText('原业务动作已确认', { exact: true }).waitFor(); }
+    await browser.getByRole('button', { name: '确认acknowledge', exact: true }).click();
+    try { await browser.getByText('「acknowledge」已完成').waitFor(); }
     catch (error) { throw dispatchError || error; }
     await Promise.all(pending);
     const c = r.actionCommands.at(-1);
@@ -281,8 +295,9 @@ async function actionUI(h, actor, r) {
       c.outcome = 'confirmed'; c.receipt = receipt; r.version = receipt.version; h.persist();
     }
     h.check('Actual single-click action, consumer confirmation and independent complete owner row agree', c.outcome === 'confirmed', { command: c, after });
-    h.check('Actual displayed operation ID equals the durable original owner receipt', await browser.getByTestId('business-action-operation-id').innerText() === receipt.operationId);
-    await browser.getByRole('button', { name: '执行业务动作', exact: true }).isDisabled().then(disabled => h.check('Confirmed terminal state disables the same action in the real consumer', disabled));
+    h.check('Actual captured operation ID equals the durable original owner receipt', c.body.operationId === receipt.operationId);
+    await browser.locator('tbody tr[data-row-key="' + r.recordId + '"]').getByRole('button', { name: 'acknowledge', exact: true }).waitFor({ state: 'hidden' });
+    h.check('Confirmed terminal state hides the wrong-state inline action in the real consumer', true);
     await h.screenshot(actor, 'business-action-confirmed');
   } finally { await browser.unroute(pattern, intercept); browser.off('response', observe); await Promise.all(pending); }
 }
@@ -401,7 +416,7 @@ async function actions(h, tag) {
 const normal = h => actions(h, 'actionnormal'), authorization = h => actions(h, 'actionauthority');
 normal.transport = authorization.transport = 'owner-api';
 normal.actors = authorization.actors = ['tenantAdmin'];
-module.exports = { handlers: { 'F070-001': normal, 'F070-002': authorization }, route, request, inputDigest, receiptMatches, refused, routeDenied, guardCleanup, command, configure, prepare, create, actionUI, exactActionRequest, dataCommand, revoke };
+module.exports = { handlers: { 'F070-001': normal, 'F070-002': authorization }, route, request, inputDigest, receiptMatches, appActionRoute, appActionRequest, appActionInputDigest, appActionReceiptMatches, refused, routeDenied, guardCleanup, command, configure, prepare, create, actionUI, exactActionRequest, dataCommand, revoke };
 
 // The installation destroy fence refuses while a user-owned template still
 // references application roles. This case owns those templates, so it must

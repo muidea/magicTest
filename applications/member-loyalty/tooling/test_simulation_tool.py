@@ -501,6 +501,7 @@ class MemberLoyaltySimulationToolTests(unittest.TestCase):
                     (ent, act["key"])
                     for ent, doc in ENTITY_RULES.items()
                     for act in doc.get("writeRules", {}).get("actions", [])
+                    if str(act.get("to") or "").strip()
                 }
                 self.assertEqual(executed_pairs, expected_9)
                 self.assertEqual(len(executed_pairs), 9)

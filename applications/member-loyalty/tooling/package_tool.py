@@ -69,6 +69,8 @@ def validate_source(root: Path = MODEL_ROOT):
     expected_blocks = {
         "loyalty.calculateReward": "order-reward/definition.json",
         "loyalty.applyRewardAction": "reward-action/definition.json",
+        "member.recalcTierPreview": "member-tier-preview/definition.json",
+        "loyalty.summarizePendingRewards": "reward-summary/definition.json",
     }
     if refs != expected_blocks:
         raise ValueError(f"expected member-loyalty blocks {sorted(expected_blocks)}, got {sorted(refs)}")
@@ -116,6 +118,8 @@ def validate_source(root: Path = MODEL_ROOT):
             k = act["key"]
             if not ACTION_KEY_RE.fullmatch(k):
                 raise ValueError("invalid action key: " + k)
+            if not str(act.get("showName", "")).strip():
+                raise ValueError(f"entity action {e['name']}.{k} missing showName")
             declared_action_pairs.append((f"/{app['pkgPrefix']}/{e['name']}", k))
 
     for ds in pages.get("dataSources", []):
@@ -137,6 +141,15 @@ def validate_source(root: Path = MODEL_ROOT):
     ]
     if auth.get("entityActions") != expected_sorted_actions:
         raise ValueError("metadata authorization.entityActions does not match sorted entity actions")
+    expected_app_actions = sorted(
+        [{"action": a["key"]} for a in (app.get("actions") or [])],
+        key=lambda item: f"/apps/app-actions/{item['action']}",
+    )
+    for app_act in app.get("actions") or []:
+        if not ACTION_KEY_RE.fullmatch(app_act.get("key", "")) or not str(app_act.get("showName", "")).strip():
+            raise ValueError(f"invalid application action or missing showName: {app_act!r}")
+    if (auth.get("appActions") or []) != expected_app_actions:
+        raise ValueError("metadata authorization.appActions does not match sorted application actions")
     templates = auth.get("templates", [])
     if {t["key"] for t in templates} != EXPECTED_TEMPLATES:
         raise ValueError("metadata authorization.templates must match 5 member-loyalty templates")
@@ -154,7 +167,7 @@ def validate_source(root: Path = MODEL_ROOT):
             elif "application-viewer" not in roles or "application-data-read" in roles:
                 raise ValueError(f"account template {template.get('key')} violates application-viewer rule")
         elif template.get("subjectType") == "endpoint":
-            bad_roles = sorted(r for r in roles if r.startswith("entity-action-") or r == "application-viewer")
+            bad_roles = sorted(r for r in roles if r.startswith("entity-action-") or r.startswith("app-action-") or r == "application-viewer")
             if bad_roles:
                 raise ValueError(f"endpoint template {template.get('key')} cannot include human-only roles: {bad_roles}")
 
@@ -167,7 +180,7 @@ def validate_source(root: Path = MODEL_ROOT):
         or total_fields != 107
         or readiness.get("pageCount") != len(pages.get("pages", []))
         or readiness.get("entityActionCount") != len(declared_action_pairs)
-        or len(declared_action_pairs) != 9
+        or len(declared_action_pairs) != 10
         or len(templates) != 5
         or readiness["liveReady"]
         or readiness["businessReady"]

@@ -403,6 +403,7 @@ func TestVendorManagedInventoryDefinitionTool(t *testing.T) {
 		"dataSourceCount":         len(pages.DataSources),
 		"navigationMode":          pages.NavigationMode,
 		"entityActionCount":       len(parsed.Artifact.Application.Authorization.EntityActions),
+		"appActionCount":          len(parsed.Artifact.Application.Authorization.AppActions),
 		"templateCount":           len(parsed.Artifact.Application.Authorization.Templates),
 		"assetCount":              len(parsed.Artifact.Assets.Files),
 		"functionBlockCount":      len(blocks.Index.Definitions),

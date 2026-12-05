@@ -20,7 +20,7 @@ class MemberLoyaltyPackageToolTests(unittest.TestCase):
         self.assertEqual(readiness["pageCount"], 15)
         self.assertEqual(readiness["entityCount"], 7)
         self.assertEqual(readiness["fieldCount"], 107)
-        self.assertEqual(readiness["entityActionCount"], 9)
+        self.assertEqual(readiness["entityActionCount"], 10)
 
     def test_validate_source_rejects_page_count_or_entity_view_regression(self):
         with tempfile.TemporaryDirectory(prefix="ml-pkg-neg-") as tmp:
@@ -53,8 +53,8 @@ class MemberLoyaltyPackageToolTests(unittest.TestCase):
         self.assertTrue(report["schemaCreatePreflight"])
         self.assertTrue(report["runtimeEffectValidation"])
         self.assertEqual(report["entityCount"], 7)
-        self.assertEqual(report["functionBlockCount"], 2)
-        self.assertEqual(report["entityActionCount"], 9)
+        self.assertEqual(report["functionBlockCount"], 4)
+        self.assertEqual(report["entityActionCount"], 10)
         self.assertEqual(report["templateCount"], 5)
         self.assertEqual(report["pageCount"], 15)
         self.assertEqual(report["dataSourceCount"], 20)

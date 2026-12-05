@@ -202,3 +202,34 @@ test('route-level privilege denial is a refusal only for an explicit empty 403',
   assert.equal(actions.routeDenied({ status: 403, data: { text: '', value: { id: 1 } } }), false);
   assert.equal(actions.routeDenied(null), false);
 });
+test('direct-script entity actions and application actions compute canonical sorted parameter digests and receipts', () => {
+  const r = row();
+  const direct = actions.request(r, { directScript: true, expectedVersion: '', fields: [], parameters: { zeta: 1, alpha: 'ok <&>' } });
+  const reordered = actions.request(r, { operationId: direct.operationId, directScript: true, expectedVersion: '', fields: [], parameters: { alpha: 'ok <&>', zeta: 1 } });
+  assert.equal(actions.inputDigest(direct), actions.inputDigest(reordered));
+  assert.notEqual(actions.inputDigest(direct), actions.inputDigest({ ...direct, directScript: false }));
+
+  const appRow = { ...row(), applicationKey: 'app & Δ' };
+  for (const query of [true, false]) {
+    const url = new URL(actions.appActionRoute(appRow, query), 'https://original.invalid');
+    assert.equal(url.pathname, query ? '/apps/application/actions/' : '/apps/application/action/execute/');
+    assert.deepEqual([...url.searchParams], [['application', appRow.applicationKey], ['deploymentId', identity.deploymentId]]);
+  }
+  const appBody = actions.appActionRequest(appRow, 'sweep-open-alarms', { parameters: { b: true, a: 'x' } });
+  const appBodyReordered = actions.appActionRequest(appRow, 'sweep-open-alarms', { operationId: appBody.operationId, parameters: { a: 'x', b: true } });
+  assert.equal(actions.appActionInputDigest(appBody), actions.appActionInputDigest(appBodyReordered));
+
+  const actor = { subject: 'panel/account:42' };
+  const appReceipt = {
+    apiVersion: 'magic.application-action/v1',
+    operationId: appBody.operationId,
+    identity: structuredClone(identity),
+    inputDigest: actions.appActionInputDigest(appBody),
+    action: 'sweep-open-alarms',
+    subject: actor.subject,
+    executedAt: '2026-12-06T00:00:00.123456789Z',
+  };
+  assert.equal(actions.appActionReceiptMatches(actor, appBody, appReceipt), true);
+  assert.equal(actions.appActionReceiptMatches(actor, appBody, { ...appReceipt, action: 'other' }), false);
+  assert.equal(actions.appActionReceiptMatches(actor, appBody, { ...appReceipt, inputDigest: 'sha256:' + '0'.repeat(64) }), false);
+});
