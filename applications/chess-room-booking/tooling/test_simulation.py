@@ -866,6 +866,30 @@ class SimulationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'codeGenerator field forbidden on create'):
             sim.validate_plan(with_code, list(self.models.values()))
 
+    def test_overlapping_booking_order_probe_uses_distinct_overlapping_payload(self):
+        sim.run(self.plan, self.models, self.gateway, self.journal, action_client=self.actions, skip_negative_probes=True)
+        captured_orders = []
+        o02_row = next(r for r in self.plan['directCreates'] if r['key'] == 'bookingOrder:O02')
+        o02_vals = sim.resolve(o02_row['values'], self.journal.data['records'])
+        orig_call = self.gateway.call
+
+        def intercept_call(entity, operation, fields=None, **kwargs):
+            if entity == 'bookingOrder' and operation == 'create':
+                captured_orders.append(copy.deepcopy(fields))
+                raise sim.Failure('HTTP 409: time window overlap')
+            return orig_call(entity, operation, fields=fields, **kwargs)
+
+        self.gateway.call = intercept_call
+        try:
+            sim._run_negative_probes(self.plan, self.gateway, self.journal, action_client=self.actions)
+        finally:
+            self.gateway.call = orig_call
+        self.assertEqual(len(captured_orders), 3)
+        overlap_payload = captured_orders[0]
+        self.assertNotEqual(overlap_payload, o02_vals)
+        self.assertLess(sim.instant(overlap_payload['startAt']), sim.instant(o02_vals['endAt']))
+        self.assertGreater(sim.instant(overlap_payload['endAt']), sim.instant(o02_vals['startAt']))
+
 
 if __name__ == '__main__':
     unittest.main()

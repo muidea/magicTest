@@ -594,6 +594,8 @@ def _run_negative_probes(plan, gateway, journal, action_client=None):
             lambda payload=bad_intake: gateway.call('bookingIntake', 'create', fields=payload),
         ))
     overlap_order = copy.deepcopy(o02_vals)
+    overlap_order['startAt'] = (instant(o02_vals['startAt']) + timedelta(minutes=30)).isoformat().replace('+00:00', 'Z')
+    overlap_order['endAt'] = (instant(o02_vals['endAt']) + timedelta(minutes=30)).isoformat().replace('+00:00', 'Z')
     probes.append((
         'bookingOrder_overlapping_slot_rejected',
         lambda payload=overlap_order: gateway.call('bookingOrder', 'create', fields=payload),
