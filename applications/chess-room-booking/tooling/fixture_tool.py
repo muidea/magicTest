@@ -746,6 +746,7 @@ def simulation_plan(anchor, run_id, mode='replay', cycles=4):
             values = dict(row['values'])
             values.pop('version')
             values.pop('durationMinutes', None)  # Server-computed from startAt/endAt via writeRules.computed.
+            values.pop('customerSubject', None)  # Server-derived from customerId.subject via writeRules.computed refCopy.
             target_status = values['status']
             values['status'] = 'pending_confirmation'
             for ts_field in ('confirmedAt', 'checkInAt', 'completedAt'):
@@ -820,6 +821,7 @@ def simulation_plan(anchor, run_id, mode='replay', cycles=4):
         for row in records['complaint']:
             values = dict(row['values'])
             values.pop('version')
+            values.pop('complainantSubject', None)  # Server-derived from complainantId.subject via writeRules.computed refCopy.
             target_status = values['status']
             values['status'] = 'open'
             values.pop('assignedSubject', None)
@@ -988,7 +990,6 @@ def simulation_plan(anchor, run_id, mode='replay', cycles=4):
                 'storeId': {'$ref': 'store:' + store_key},
                 'roomId': {'$ref': 'room:' + room_key},
                 'customerId': {'$ref': 'customerProfile:' + cust_key},
-                'customerSubject': 'fixture:customer:' + cust_key,
                 'startAt': start_s,
                 'endAt': end_s,
                 'guestCount': 4,
@@ -1087,7 +1088,6 @@ def simulation_plan(anchor, run_id, mode='replay', cycles=4):
                 'storeId': {'$ref': 'store:' + last_order['store_key']},
                 'orderId': {'$ref': last_order['key']},
                 'complainantId': {'$ref': 'customerProfile:' + last_order['cust_key']},
-                'complainantSubject': last_order['cust_subject'],
                 'category': 'service',
                 'summary': '动态流实时服务工单跟踪',
                 'status': 'open',

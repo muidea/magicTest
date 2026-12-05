@@ -545,7 +545,6 @@
         "customerId": {
           "$ref": "customerProfile:U1"
         },
-        "customerSubject": "fixture:customer:U1",
         "startAt": "2026-11-01T08:00:00.000Z",
         "endAt": "2026-11-01T09:00:00.000Z",
         "guestCount": 4,
@@ -575,7 +574,6 @@
         "customerId": {
           "$ref": "customerProfile:U2"
         },
-        "customerSubject": "fixture:customer:U2",
         "startAt": "2026-11-01T09:00:00.000Z",
         "endAt": "2026-11-01T10:00:00.000Z",
         "guestCount": 4,
@@ -605,7 +603,6 @@
         "customerId": {
           "$ref": "customerProfile:U1"
         },
-        "customerSubject": "fixture:customer:U1",
         "startAt": "2026-11-01T10:00:00.000Z",
         "endAt": "2026-11-01T11:00:00.000Z",
         "guestCount": 4,
@@ -635,7 +632,6 @@
         "customerId": {
           "$ref": "customerProfile:U2"
         },
-        "customerSubject": "fixture:customer:U2",
         "startAt": "2026-11-01T11:00:00.000Z",
         "endAt": "2026-11-01T12:00:00.000Z",
         "guestCount": 4,
@@ -665,7 +661,6 @@
         "customerId": {
           "$ref": "customerProfile:U1"
         },
-        "customerSubject": "fixture:customer:U1",
         "startAt": "2026-11-01T12:00:00.000Z",
         "endAt": "2026-11-01T13:00:00.000Z",
         "guestCount": 4,
@@ -695,7 +690,6 @@
         "customerId": {
           "$ref": "customerProfile:U2"
         },
-        "customerSubject": "fixture:customer:U2",
         "startAt": "2026-11-01T13:00:00.000Z",
         "endAt": "2026-11-01T14:00:00.000Z",
         "guestCount": 4,
@@ -725,7 +719,6 @@
         "customerId": {
           "$ref": "customerProfile:U1"
         },
-        "customerSubject": "fixture:customer:U1",
         "startAt": "2026-11-01T14:00:00.000Z",
         "endAt": "2026-11-01T15:00:00.000Z",
         "guestCount": 4,
@@ -755,7 +748,6 @@
         "customerId": {
           "$ref": "customerProfile:U2"
         },
-        "customerSubject": "fixture:customer:U2",
         "startAt": "2026-11-01T15:00:00.000Z",
         "endAt": "2026-11-01T16:00:00.000Z",
         "guestCount": 4,
@@ -785,7 +777,6 @@
         "customerId": {
           "$ref": "customerProfile:U1"
         },
-        "customerSubject": "fixture:customer:U1",
         "startAt": "2026-11-01T16:00:00.000Z",
         "endAt": "2026-11-01T17:00:00.000Z",
         "guestCount": 4,
@@ -815,7 +806,6 @@
         "complainantId": {
           "$ref": "customerProfile:U2"
         },
-        "complainantSubject": "fixture:customer:U2",
         "category": "facility",
         "summary": "包间茶台水温调节响应偏慢",
         "status": "open"
@@ -840,7 +830,6 @@
         "complainantId": {
           "$ref": "customerProfile:U1"
         },
-        "complainantSubject": "fixture:customer:U1",
         "category": "service",
         "summary": "未到店提醒短信发送延迟核对",
         "status": "open"
@@ -865,7 +854,6 @@
         "complainantId": {
           "$ref": "customerProfile:U2"
         },
-        "complainantSubject": "fixture:customer:U2",
         "category": "billing",
         "summary": "离店结算参考价说明核对完毕",
         "status": "open"
@@ -890,7 +878,6 @@
         "complainantId": {
           "$ref": "customerProfile:U1"
         },
-        "complainantSubject": "fixture:customer:U1",
         "category": "environment",
         "summary": "包间空调出风口静音调整跟进",
         "status": "open"

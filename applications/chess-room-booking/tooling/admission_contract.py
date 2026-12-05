@@ -194,6 +194,18 @@ def validate_plan(plan, entities):
         for owned in _action_owned_fields(rules):
             if owned in values and values[owned] is not None:
                 raise ValueError(f"action-owned field forbidden on create: {row['key']}.{owned}")
+        for comp in rules.get('computed', []):
+            if comp.get('op') == 'refCopy':
+                target_field = comp['targetField']
+                if target_field in values and values[target_field] is not None:
+                    raise ValueError(f"refCopy computed field forbidden on create: {row['key']}.{target_field}")
+                cur_entity, cur_rec = entity_name, values
+                for seg in comp['sourcePath'][:-1]:
+                    ref = cur_rec.get(seg)
+                    if not isinstance(ref, dict) or ref.get('$ref') not in rows:
+                        raise ValueError(f"missing refCopy anchor {seg} on {row['key']}")
+                    cur_entity, cur_rec = rows[ref['$ref']]
+                values[target_field] = cur_rec.get(comp['sourcePath'][-1])
         rows[row['key']] = (entity_name, values)
         versions[row['key']] = 1
         _validate_row_rules({'key': row['key'], 'entity': entity_name, 'values': values}, models, rows)

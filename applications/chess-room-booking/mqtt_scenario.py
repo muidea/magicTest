@@ -180,7 +180,6 @@ def run_mqtt_scenario(
                 "storeId": {"id": store_id},
                 "roomId": {"id": room_id},
                 "customerId": {"id": customer_id},
-                "customerSubject": str(tpl.get("customerSubject") or "fixture:customer:U1"),
                 "startAt": slot_start,
                 "endAt": slot_end,
                 "guestCount": int(tpl.get("guestCount") or 4),

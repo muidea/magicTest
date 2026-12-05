@@ -608,6 +608,15 @@ def _run_negative_probes(plan, gateway, journal, action_client=None):
         'bookingOrder_computed_durationMinutes_rejected',
         lambda payload=computed_order: gateway.call('bookingOrder', 'create', fields=payload),
     ))
+    refcopy_order = copy.deepcopy(o02_vals)
+    refcopy_order['orderNo'] = f"NEG-REF-{plan['runId'][:16]}"
+    refcopy_order['startAt'] = (instant(o02_vals['startAt']) + timedelta(days=11)).isoformat().replace('+00:00', 'Z')
+    refcopy_order['endAt'] = (instant(o02_vals['endAt']) + timedelta(days=11)).isoformat().replace('+00:00', 'Z')
+    refcopy_order['customerSubject'] = 'fixture:customer:U1'
+    probes.append((
+        'bookingOrder_computed_customerSubject_rejected',
+        lambda payload=refcopy_order: gateway.call('bookingOrder', 'create', fields=payload),
+    ))
     if action_client is not None:
         probes.append((
             'bookingOrder_stale_version_action_rejected',
@@ -663,6 +672,12 @@ def run(plan, models, gateway, journal, action_client=None, allow_existing=False
             if not allow_existing:
                 require(len(scanned) == 0, f'instance not empty before initial run: {name}')
 
+    planned_customer_subjects = {
+        r['key']: r['values']['subject']
+        for r in plan.get('directCreates', [])
+        if r.get('entity') == 'customerProfile' and 'subject' in (r.get('values') or {})
+    }
+
     # Stage 1: Direct creates
     master_entities = {'merchant', 'store', 'room', 'bookingRule', 'openingException', 'customerProfile', 'staffAssignment'}
     reused_keys = set()
@@ -695,6 +710,13 @@ def run(plan, models, gateway, journal, action_client=None, allow_existing=False
                 require(str(actual.get('ruleCode', '')).startswith('BRL-'), 'codeGenerator did not populate bookingRule.ruleCode')
             if entity == 'bookingOrder':
                 require(actual.get('durationMinutes') == 60, 'computed bookingOrder.durationMinutes mismatch')
+                cust_ref = (row['values'].get('customerId') or {}).get('$ref') if isinstance(row['values'].get('customerId'), dict) else None
+                expected_subj = planned_customer_subjects.get(cust_ref) or gateway.get('customerProfile', fields['customerId']['id']).get('subject')
+                require(bool(str(expected_subj or '').strip()) and actual.get('customerSubject') == expected_subj, 'refCopy bookingOrder.customerSubject mismatch')
+            if entity == 'complaint':
+                comp_ref = (row['values'].get('complainantId') or {}).get('$ref') if isinstance(row['values'].get('complainantId'), dict) else None
+                expected_subj = planned_customer_subjects.get(comp_ref) or gateway.get('customerProfile', fields['complainantId']['id']).get('subject')
+                require(bool(str(expected_subj or '').strip()) and actual.get('complainantSubject') == expected_subj, 'refCopy complaint.complainantSubject mismatch')
             if models[entity].get('writeRules', {}).get('audit'):
                 require(isinstance(actual.get('createdAt'), str) and bool(str(actual.get('createdAt')).strip()),
                         f'missing audit createdAt on {key}')
@@ -861,6 +883,11 @@ def verify(plan, models, gateway, journal, wait_seconds=0, allow_existing=False)
     final_states = plan.get('finalStates', {})
     final_versions = plan.get('finalVersions', {})
     deleted_keys = {s['targetKey'] for s in plan.get('deleteSteps', [])}
+    planned_customer_subjects = {
+        r['key']: r['values']['subject']
+        for r in plan.get('directCreates', [])
+        if r.get('entity') == 'customerProfile' and 'subject' in (r.get('values') or {})
+    }
 
     for row in plan.get('directCreates', []):
         entry = rows[row['key']]
@@ -895,6 +922,11 @@ def verify(plan, models, gateway, journal, wait_seconds=0, allow_existing=False)
                 expected_values.update(resolve(ustep.get('fields', {}), rows))
         if entity == 'bookingOrder':
             expected_values['durationMinutes'] = 60
+            cust_ref = (row['values'].get('customerId') or {}).get('$ref') if isinstance(row['values'].get('customerId'), dict) else None
+            expected_values['customerSubject'] = planned_customer_subjects.get(cust_ref) or gateway.get('customerProfile', expected_values['customerId']['id']).get('subject')
+        if entity == 'complaint':
+            comp_ref = (row['values'].get('complainantId') or {}).get('$ref') if isinstance(row['values'].get('complainantId'), dict) else None
+            expected_values['complainantSubject'] = planned_customer_subjects.get(comp_ref) or gateway.get('customerProfile', expected_values['complainantId']['id']).get('subject')
         _compare_readback(entity, actual, expected_values, models[entity])
         if rules.get('audit'):
             require(isinstance(actual.get('createdAt'), str) and bool(str(actual.get('createdAt')).strip()),

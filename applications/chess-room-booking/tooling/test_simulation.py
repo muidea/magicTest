@@ -56,7 +56,7 @@ class FakeGateway:
                 if fields.get('effect') == 'replace' and not str(fields.get('localWindows') or '').strip():
                     raise sim.Failure('Gateway HTTP 400; body withheld')
             if entity == 'bookingOrder':
-                if 'durationMinutes' in fields:
+                if 'durationMinutes' in fields or 'customerSubject' in fields:
                     raise sim.Failure('Gateway HTTP 400; body withheld')
                 start_dt = sim.instant(fields['startAt'])
                 end_dt = sim.instant(fields['endAt'])
@@ -70,6 +70,8 @@ class FakeGateway:
                         and end_dt > sim.instant(existing['startAt'])
                     ):
                         raise sim.Failure('Gateway HTTP 409; body withheld')
+            if entity == 'complaint' and 'complainantSubject' in fields:
+                raise sim.Failure('Gateway HTTP 400; body withheld')
             rules = self.models[entity].get('writeRules', {})
             state_rule = rules.get('state')
             if state_rule:
@@ -82,6 +84,9 @@ class FakeGateway:
             stored = {'id': vid, 'version': 1, **copy.deepcopy(fields)}
             if entity == 'bookingOrder':
                 stored['durationMinutes'] = int((sim.instant(stored['endAt']) - sim.instant(stored['startAt'])).total_seconds() // 60)
+                stored['customerSubject'] = self.get('customerProfile', fields['customerId']['id'])['subject']
+            if entity == 'complaint':
+                stored['complainantSubject'] = self.get('customerProfile', fields['complainantId']['id'])['subject']
             if entity == 'bookingRule' and not stored.get('ruleCode'):
                 stored['ruleCode'] = f'BRL-20261101000000-{1000 + self.writes}'
             if state_rule and state_rule['field'] not in stored:
@@ -257,7 +262,7 @@ class SimulationTests(unittest.TestCase):
         self.assertEqual(res['deletesConfirmed'], 0)
         self.assertEqual(res['intakesConfirmed'], 9)
         self.assertEqual(len(res['coveredActions']), 24)
-        self.assertEqual(res['negativeProbesPassed'], 9)
+        self.assertEqual(res['negativeProbesPassed'], 10)
         self.assertEqual(self.gateway.writes, 55)
         self.assertEqual(self.actions.calls, 37)
 
@@ -268,7 +273,7 @@ class SimulationTests(unittest.TestCase):
         self.assertEqual(verified['updatesConfirmed'], 3)
         self.assertEqual(verified['derivedReadbackConfirmed'], 18)
         self.assertEqual(verified['actionDerivedEventsConfirmed'], 12)
-        self.assertEqual(verified['negativeProbesPassed'], 9)
+        self.assertEqual(verified['negativeProbesPassed'], 10)
         self.assertFalse(verified['taskReceiptsVerified'])
         self.assertFalse(verified['liveAccepted'])
 
