@@ -26,7 +26,7 @@ function inputDigest(body) {
   const wire = { apiVersion: body.apiVersion, operationId: body.operationId,
     identity: { namespace: i.namespace, deploymentId: i.deploymentId, installationId, runtimeApplicationUuid: i.runtimeApplicationUuid,
       generation: i.generation, executionEpoch: i.executionEpoch, artifactDigest: i.artifactDigest },
-    entity: body.entity, action: body.action, id: body.id, expectedVersion: body.expectedVersion, fields: body.fields };
+    entity: body.entity, action: body.action, id: body.id, expectedVersion: body.expectedVersion || '', fields: body.fields };
   if (body.directScript) wire.directScript = true;
   const params = sortedParameters(body.parameters);
   if (params) wire.parameters = params;
@@ -59,9 +59,14 @@ function appActionReceiptMatches(actor, body, value) {
 function receiptMatches(actor, body, value, expectedState = 'acknowledged') {
   const timestamp = typeof value?.executedAt === 'string' && /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?Z$/.exec(value.executedAt);
   const instant = timestamp && Date.parse(value.executedAt);
+  const directScript = !!body.directScript;
+  const versionOk = directScript
+    ? (value?.version === '' || (typeof value?.version === 'string' && /^\d+$/.test(value.version) && (!body.expectedVersion ? BigInt(value.version) >= 1n : BigInt(value.version) >= BigInt(body.expectedVersion))))
+    : value?.version === String(BigInt(body.expectedVersion) + 1n);
+  const stateOk = directScript ? value?.state === '' : value?.state === expectedState;
   return !!value && value.apiVersion === body.apiVersion && value.operationId === body.operationId && same(value.identity, body.identity) &&
     value.inputDigest === inputDigest(body) && value.subject === actor.subject && value.entity === body.entity && value.action === body.action &&
-    value.id === body.id && value.version === String(BigInt(body.expectedVersion) + 1n) && value.state === expectedState &&
+    value.id === body.id && versionOk && stateOk &&
     !!timestamp && Number.isFinite(instant) && (!timestamp[2] || !timestamp[2].endsWith('0')) && new Date(instant).toISOString().slice(0, 19) === timestamp[1];
 }
 function refused(response, code, message) {
