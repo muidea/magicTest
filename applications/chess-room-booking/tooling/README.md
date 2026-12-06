@@ -24,7 +24,7 @@ python3 -B ~/codespace/magicTest/applications/chess-room-booking/tooling/simulat
   --output /tmp/simulation-next.json
 ```
 
-参考[当前模拟计划](~/codespace/magicTest/applications/chess-room-booking/fixtures/simulation-plan.json)。派生目标由宿主基于 `deploymentId + source.intakeKey` 生成（前缀 `CRB-I-`），`bookingRule.ruleCode` 由 `codeGenerator` 自动签发，工作台动作通过 Apps `EntityAction` 以 `expectedVersion` 推进。
+参考[当前模拟计划](~/codespace/magicTest/applications/chess-room-booking/fixtures/simulation-plan.json)。派生目标由宿主基于 `deploymentId + source.intakeKey` 生成（前缀 `CRB-I-`），`store.code`、`bookingRule.ruleCode`、`bookingOrder.orderNo`、`complaint.caseNo` 由 `codeGenerator` 自动签发，工作台动作通过 Apps `EntityAction` 以 `expectedVersion` 推进。
 
 ## 离线样例与单元测试
 

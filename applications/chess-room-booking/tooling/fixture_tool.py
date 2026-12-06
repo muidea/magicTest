@@ -540,6 +540,8 @@ def simulation_plan(anchor, run_id, mode='replay', cycles=4):
         for row in records[entity]:
             values = dict(row['values'])
             values.pop('version')
+            if entity == 'store':
+                values.pop('code', None)  # Auto-generated on server insert via codeGenerator block.
             if entity == 'bookingRule':
                 values.pop('ruleCode', None)  # Auto-generated on server insert via codeGenerator block.
             if entity == 'merchant':

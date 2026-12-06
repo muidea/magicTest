@@ -508,7 +508,7 @@ def _find_existing_master(existing_rows, entity, fields):
     for item in existing_rows:
         if entity == 'merchant' and item.get('code') == fields.get('code'):
             return item
-        if entity == 'store' and ref_id(item.get('merchantId')) == ref_id(fields.get('merchantId')) and item.get('code') == fields.get('code'):
+        if entity == 'store' and ref_id(item.get('merchantId')) == ref_id(fields.get('merchantId')) and item.get('name') == fields.get('name'):
             return item
         if entity == 'room' and ref_id(item.get('storeId')) == ref_id(fields.get('storeId')) and item.get('code') == fields.get('code'):
             return item
@@ -705,6 +705,8 @@ def run(plan, models, gateway, journal, action_client=None, allow_existing=False
         if rows[key]['status'] != 'confirmed':
             actual = gateway.get(entity, rows[key]['id'])
             _compare_readback(entity, actual, fields, models[entity])
+            if entity == 'store':
+                require(str(actual.get('code', '')).startswith('STR-'), 'codeGenerator did not populate store.code')
             if entity == 'bookingRule':
                 require(str(actual.get('ruleCode', '')).startswith('BRL-'), 'codeGenerator did not populate bookingRule.ruleCode')
             if entity == 'bookingOrder':
@@ -949,6 +951,8 @@ def verify(plan, models, gateway, journal, wait_seconds=0, allow_existing=False)
         for subf in sorted(triggered_subject_fields):
             sval = actual.get(subf)
             require(isinstance(sval, str) and bool(sval.strip()), f'missing action subjectField {row["key"]}.{subf}')
+        if entity == 'store':
+            require(str(actual.get('code', '')).startswith('STR-'), 'missing store code from codeGenerator')
         if entity == 'bookingRule':
             require(str(actual.get('ruleCode', '')).startswith('BRL-'), 'missing ruleCode from codeGenerator')
         if entity == 'bookingOrder':

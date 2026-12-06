@@ -205,10 +205,24 @@ class PackageSafetyTests(unittest.TestCase):
         self.assertEqual(package.validate_source()['applicationKey'], 'chess-room-booking')
 
     def test_gates_assets_actions_and_protections_cannot_be_silently_removed(self):
-        for mutation in ('gate', 'appendOnlyIntake', 'bookingOrderUpdateCap', 'staffRequired', 'extraBlockFile', 'missingAsset', 'nonTreeNav', 'badActionKey', 'maskedAgg', 'missingStoreDetailAction'):
+        for mutation in (
+            'gate',
+            'appendOnlyIntake',
+            'bookingOrderUpdateCap',
+            'staffRequired',
+            'missingStoreCodeGenerator',
+            'missingStoreTimeZoneDefault',
+            'extraBlockFile',
+            'missingAsset',
+            'nonTreeNav',
+            'badActionKey',
+            'maskedAgg',
+            'missingStoreDetailAction',
+        ):
             with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
                 shutil.copytree(package.MODEL_ROOT / 'definition', root / 'definition')
+                store_path = root / 'definition/application/entities/store.json'
                 staff_path = root / 'definition/application/entities/staffAssignment.json'
                 intake_path = root / 'definition/application/entities/bookingIntake.json'
                 order_path = root / 'definition/application/entities/bookingOrder.json'
@@ -229,6 +243,14 @@ class PackageSafetyTests(unittest.TestCase):
                     value = package.read_json(staff_path)
                     next(f for f in value['fields'] if f['name'] == 'storeIds')['spec']['constraint'] = ''
                     staff_path.write_text(json.dumps(value))
+                elif mutation == 'missingStoreCodeGenerator':
+                    value = package.read_json(store_path)
+                    value['blockInfo'] = [b for b in value.get('blockInfo', []) if b.get('key') != 'codeGenerator']
+                    store_path.write_text(json.dumps(value))
+                elif mutation == 'missingStoreTimeZoneDefault':
+                    value = package.read_json(store_path)
+                    next(f for f in value['fields'] if f['name'] == 'timeZone')['spec']['defaultValue'] = None
+                    store_path.write_text(json.dumps(value))
                 elif mutation == 'extraBlockFile':
                     (root / 'definition/application/blocks/extra.go').write_text('package block')
                 elif mutation == 'missingAsset':

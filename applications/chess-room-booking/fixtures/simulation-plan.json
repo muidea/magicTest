@@ -78,7 +78,6 @@
         "merchantId": {
           "$ref": "merchant:A"
         },
-        "code": "SH-JA-01",
         "name": "云弈静安旗舰店",
         "city": "上海市",
         "address": "上海市静安区南京西路 1601 号 3 层",
@@ -97,7 +96,6 @@
         "merchantId": {
           "$ref": "merchant:A"
         },
-        "code": "HZ-XH-01",
         "name": "云弈西湖灵隐店",
         "city": "杭州市",
         "address": "杭州市西湖区曙光路 88 号 2 层",
@@ -116,7 +114,6 @@
         "merchantId": {
           "$ref": "merchant:B"
         },
-        "code": "TY-SJ-01",
         "name": "雅居新宿东口店",
         "city": "东京都",
         "address": "东京都新宿区新宿三丁目 15-8 5F",
@@ -135,7 +132,6 @@
         "merchantId": {
           "$ref": "merchant:B"
         },
-        "code": "TY-SB-01",
         "name": "雅居涩谷分店",
         "city": "东京都",
         "address": "东京都涩谷区道玄坂 2-10-12 3F",

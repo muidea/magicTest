@@ -93,6 +93,8 @@ class FakeGateway:
                 order = self.get('bookingOrder', fields['orderId']['id'])
                 stored['complainantId'] = {'id': order['customerId']['id']}
                 stored['complainantSubject'] = self.get('customerProfile', order['customerId']['id'])['subject']
+            if entity == 'store' and not stored.get('code'):
+                stored['code'] = f'STR-20261101000000-{1000 + self.writes}'
             if entity == 'bookingRule' and not stored.get('ruleCode'):
                 stored['ruleCode'] = f'BRL-20261101000000-{1000 + self.writes}'
             if state_rule and state_rule['field'] not in stored:
@@ -865,6 +867,25 @@ class SimulationTests(unittest.TestCase):
         order_row['values']['orderNo'] = 'CRB-MANUAL-001'
         with self.assertRaisesRegex(ValueError, 'codeGenerator field forbidden on create'):
             sim.validate_plan(with_code, list(self.models.values()))
+
+        with_store_code = copy.deepcopy(self.plan)
+        store_row = next(r for r in with_store_code['directCreates'] if r['entity'] == 'store')
+        store_row['values']['code'] = 'STR-MANUAL-001'
+        with self.assertRaisesRegex(ValueError, 'codeGenerator field forbidden on create'):
+            sim.validate_plan(with_store_code, list(self.models.values()))
+
+        store_model = self.models['store']
+        tz_field = next(f for f in store_model['fields'] if f['name'] == 'timeZone')
+        self.assertEqual(tz_field['spec']['defaultValue'], 'Asia/Shanghai')
+        self.assertIn('in=Asia/Shanghai:', tz_field['spec']['constraint'])
+
+        matched = sim._find_existing_master(
+            [{'merchantId': {'id': 1}, 'name': '云弈静安旗舰店', 'code': 'STR-20261101000000-1001'}],
+            'store',
+            {'merchantId': {'id': 1}, 'name': '云弈静安旗舰店'},
+        )
+        self.assertIsNotNone(matched)
+        self.assertEqual(matched['code'], 'STR-20261101000000-1001')
 
     def test_overlapping_booking_order_probe_uses_distinct_overlapping_payload(self):
         sim.run(self.plan, self.models, self.gateway, self.journal, action_client=self.actions, skip_negative_probes=True)

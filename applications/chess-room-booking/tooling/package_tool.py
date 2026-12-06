@@ -220,6 +220,23 @@ def validate_source(root=MODEL_ROOT):
     stores = next(f for f in staff['fields'] if f['name'] == 'storeIds')
     if not stores['type']['elemType'] or 'req' not in stores['spec']['constraint'].split(','):
         raise ValueError('staff required multi-reference contract must be preserved')
+    store_entity = next(e for e in entities if e['name'] == 'store')
+    store_codegen = next((b for b in store_entity.get('blockInfo', []) if b.get('key') == 'codeGenerator'), None)
+    if not store_codegen or ((store_codegen.get('stageInfo') or {}).get('functions') or {}).get('insert', {}).get('bindField') != 'code':
+        raise ValueError('store.code requires codeGenerator insert block binding')
+    store_tz = next((f for f in store_entity.get('fields', []) if f.get('name') == 'timeZone'), None)
+    tz_in = next((d for d in (store_tz or {}).get('spec', {}).get('constraint', '').split(',') if d.startswith('in=')), '')
+    tz_choices = set(tz_in[3:].split(':')) if tz_in else set()
+    if not store_tz or store_tz.get('spec', {}).get('defaultValue') != 'Asia/Shanghai' or not {'Asia/Shanghai', 'Asia/Tokyo'} <= tz_choices:
+        raise ValueError('store.timeZone must default to Asia/Shanghai with IANA enum choices')
+    store_view_fields = {f['name']: f for f in pages['entityViews'].get('/chessRoomBooking/store', {}).get('fields', [])}
+    store_code_view = store_view_fields.get('code') or {}
+    if not (store_code_view.get('readonly') and store_code_view.get('hiddenInCreate') and store_code_view.get('hiddenInUpdate')):
+        raise ValueError('store.code entityView must remain readonly and hidden in forms')
+    store_tz_view = store_view_fields.get('timeZone') or {}
+    tz_opt_values = {opt.get('value') for opt in store_tz_view.get('options') or [] if isinstance(opt, dict)}
+    if store_tz_view.get('widget') != 'select' or not {'Asia/Shanghai', 'Asia/Tokyo'} <= tz_opt_values:
+        raise ValueError('store.timeZone entityView must configure select options')
     readiness = read_json(root / 'definition/readiness.json')
     if enabled != 46 or readiness['enabledCapabilities'] != enabled or readiness['plannedCapabilities'] != 46 or readiness['liveReady'] or readiness['businessReady'] or readiness['gatedCreates'] != {}:
         raise ValueError('capability readiness mismatch')
