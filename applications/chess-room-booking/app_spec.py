@@ -35,6 +35,17 @@ APP_SPEC: dict[str, Any] = {
         "pkceClientName": "crb-sim-pkce-client",
         "tokenFilename": "crb-operator.token",
     },
+    "actionVerifySpec": {
+        "directScript": {
+            "entity": "/chessRoomBooking/room",
+            "action": "check-availability",
+            "parameters": {"note": "verify-action"},
+        },
+        "applicationAction": {
+            "action": "audit-pending-orders",
+            "parameters": {},
+        },
+    },
     "packageTool": "applications/chess-room-booking/tooling/package_tool.py",
     "simulatorEntrypoint": "applications/chess-room-booking/tooling/simulation_tool.py",
 }

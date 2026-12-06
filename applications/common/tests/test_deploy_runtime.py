@@ -130,6 +130,25 @@ class _MockHttpHandler(BaseHTTPRequestHandler):
             self.send_header("Location", f"/oauth/login?transaction={tx}")
             self.end_headers()
             return
+        if parsed.path == "/api/v1/web/proxy/panel/application/definitions/91/actions":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"value": {"actions": [{"key": "sweep-open-alarms"}]}}).encode("utf-8"))
+            return
+        if parsed.path == "/api/v1/web/proxy/apps/application/runtimes/device-management":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"value": {"readIdentity": state["read_identity"]}}).encode("utf-8"))
+            return
+        if parsed.path == "/api/v1/web/proxy/apps/entity/values/":
+            state["entity_values_hdrs"] = dict(self.headers)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"values": [{"id": 501, "version": 2}]}).encode("utf-8"))
+            return
         self.send_response(404)
         self.end_headers()
 
@@ -260,6 +279,23 @@ class _MockHttpHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "application/json")
             self.end_headers()
             self.wfile.write(json.dumps({"value": {"effectiveRoles": []}}).encode("utf-8"))
+            return
+
+        if parsed.path in ("/api/v1/apps/entity/action/execute/", "/api/v1/apps/application/action/execute/"):
+            req_doc = json.loads(body.decode("utf-8"))
+            state.setdefault("action_calls", []).append({
+                "path": parsed.path,
+                "headers": dict(self.headers),
+                "body": req_doc,
+            })
+            resp_doc = state.get("action_override", {}).get(parsed.path) or {
+                "error": None,
+                "value": {"output": {"status": "ok", "path": parsed.path}},
+            }
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(resp_doc).encode("utf-8"))
             return
 
         self.send_response(404)
@@ -1373,6 +1409,133 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
         )
         self.assertEqual(res["device-management"]["action"], "installed")
         self.assertEqual(self.state["deployment_req_body"]["instanceKey"], "device-management-2")
+
+    def test_run_seed_and_verify_invokes_per_app_before_and_after_callbacks_in_order(self):
+        events: list[str] = []
+
+        class FakeMod:
+            def __init__(self, app_key: str):
+                self.app_key = app_key
+
+            def deploy_seed_and_verify(self, **kwargs):  # noqa: ANN003
+                events.append(f"seed:{self.app_key}:{kwargs['action']}")
+                return {"stateDir": f"/tmp/{self.app_key}"}
+
+        orig_loader = bsa.load_app_spec_module
+        bsa.load_app_spec_module = lambda app_key: FakeMod(app_key)  # type: ignore[assignment]
+        try:
+            with tempfile.TemporaryDirectory(prefix="bsa-callbacks-") as tmp:
+                base = Path(tmp)
+                res = bsa.run_seed_and_verify(
+                    action="all",
+                    base_url="https://panel.example.com",
+                    state_dir=base,
+                    secrets_dir=base / "secrets",
+                    platform_root=bsa.resolve_platform_root(),
+                    services_info={},
+                    apps=["device-management", "chess-room-booking"],
+                    ca_file=None,
+                    trust_leaf=False,
+                    cycles=1,
+                    anchor_utc=None,
+                    before_app=lambda app: events.append(f"before:{app}"),
+                    after_app=lambda app: events.append(f"after:{app}") or {"checked": app},
+                )
+        finally:
+            bsa.load_app_spec_module = orig_loader  # type: ignore[assignment]
+
+        self.assertEqual(
+            events,
+            [
+                "before:device-management",
+                "seed:device-management:all",
+                "after:device-management",
+                "before:chess-room-booking",
+                "seed:chess-room-booking:all",
+                "after:chess-room-booking",
+            ],
+        )
+        self.assertEqual(res["device-management"]["extendedActions"], {"checked": "device-management"})
+        self.assertEqual(res["chess-room-booking"]["extendedActions"], {"checked": "chess-room-booking"})
+
+    def test_verify_app_extended_actions_checks_panel_direct_script_and_app_action(self):
+        self.state["read_identity"] = {
+            "namespace": "panel",
+            "deploymentId": "d1",
+            "installationId": "11",
+            "runtimeApplicationUuid": "rt-dm-1",
+            "generation": 1,
+            "executionEpoch": 1,
+            "artifactDigest": "sha256:abc",
+        }
+        sess = _PlainHttpSession(self.http_url, use_cookies=True)
+        sess.cookie_jar.set_cookie(  # type: ignore[union-attr]
+            __import__("http.cookiejar").cookiejar.Cookie(
+                version=0, name="bff_sid", value="admin-cookie", port=None, port_specified=False,
+                domain="127.0.0.1", domain_specified=False, domain_initial_dot=False,
+                path="/", path_specified=True, secure=False, expires=None, discard=True,
+                comment=None, comment_url=None, rest={},
+            )
+        )
+
+        orig_http_cls = bsa.HttpSession
+        use_cookie_flags: list[bool] = []
+
+        def fake_http_session(base_url: str, ssl_ctx: ssl.SSLContext, *, use_cookies: bool = True, timeout: int = 30, target_address: str | None = None):
+            del ssl_ctx, timeout, target_address
+            use_cookie_flags.append(use_cookies)
+            return _PlainHttpSession(base_url, use_cookies=use_cookies)
+
+        bsa.HttpSession = fake_http_session  # type: ignore[assignment,misc]
+        try:
+            with tempfile.TemporaryDirectory(prefix="bsa-ext-act-") as tmp:
+                tok_path = Path(tmp) / "dm.token"
+                tok_path.write_text("bearer-tok-xyz\n", encoding="utf-8")
+                res = bsa.verify_app_extended_actions(
+                    sess,
+                    app_key="device-management",
+                    deployment_id="d1",
+                    token_file=tok_path,
+                    ssl_context=ssl.create_default_context(),
+                    action_spec=bsa.APP_SPECS["device-management"]["actionVerifySpec"],
+                    definition_id=91,
+                )
+                self.assertEqual(use_cookie_flags, [False, False])
+                self.assertEqual(res["panelActions"], ["sweep-open-alarms"])
+                self.assertEqual(res["directScript"]["rowId"], "501")
+                self.assertEqual(res["applicationAction"]["action"], "sweep-open-alarms")
+
+                # Validate exact headers & payloads sent on Bearer endpoints.
+                hdrs_ev = {k.lower(): v for k, v in self.state["entity_values_hdrs"].items()}
+                self.assertIn("x-magic-expected-installation", hdrs_ev)
+
+                calls = self.state["action_calls"]
+                self.assertEqual(len(calls), 2)
+                for call in calls:
+                    ch = {k.lower(): v for k, v in call["headers"].items()}
+                    self.assertEqual(ch.get("authorization"), "Bearer bearer-tok-xyz")
+                    self.assertNotIn("cookie", ch)
+                self.assertEqual(calls[0]["body"]["apiVersion"], "magic.entity-action/v1")
+                self.assertTrue(calls[0]["body"]["directScript"])
+                self.assertEqual(calls[0]["body"]["expectedVersion"], "2")
+                self.assertEqual(calls[1]["body"]["apiVersion"], "magic.application-action/v1")
+
+                # Fail closed when action output is missing.
+                self.state["action_override"] = {
+                    "/api/v1/apps/application/action/execute/": {"error": None, "value": {"output": {}}},
+                }
+                with self.assertRaises(bsa.BootstrapError):
+                    bsa.verify_app_extended_actions(
+                        sess,
+                        app_key="device-management",
+                        deployment_id="d1",
+                        token_file=tok_path,
+                        ssl_context=ssl.create_default_context(),
+                        action_spec=bsa.APP_SPECS["device-management"]["actionVerifySpec"],
+                        definition_id=91,
+                    )
+        finally:
+            bsa.HttpSession = orig_http_cls  # type: ignore[assignment,misc]
 
 
 if __name__ == "__main__":

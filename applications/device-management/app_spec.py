@@ -35,6 +35,17 @@ APP_SPEC: dict[str, Any] = {
         "pkceClientName": "dm-sim-pkce-client",
         "tokenFilename": "dm-operator.token",
     },
+    "actionVerifySpec": {
+        "directScript": {
+            "entity": "/deviceManagement/device",
+            "action": "run-diagnostic",
+            "parameters": {"mode": "quick", "note": "verify-action"},
+        },
+        "applicationAction": {
+            "action": "sweep-open-alarms",
+            "parameters": {"severity": "major"},
+        },
+    },
     "packageTool": "applications/device-management/tooling/package_tool.py",
     "simulatorEntrypoint": "applications/device-management/tooling/simulator.py",
 }

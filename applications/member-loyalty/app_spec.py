@@ -34,6 +34,17 @@ APP_SPEC: dict[str, Any] = {
         "pkceClientName": "ml-sim-pkce-client",
         "tokenFilename": "ml-operator.token",
     },
+    "actionVerifySpec": {
+        "directScript": {
+            "entity": "/memberLoyalty/member",
+            "action": "recalc-tier-preview",
+            "parameters": {"bonusPoints": 200},
+        },
+        "applicationAction": {
+            "action": "summarize-pending-rewards",
+            "parameters": {},
+        },
+    },
     "packageTool": "applications/member-loyalty/tooling/package_tool.py",
     "simulatorEntrypoint": "applications/member-loyalty/tooling/simulation_tool.py",
 }

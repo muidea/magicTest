@@ -20,7 +20,7 @@ import tempfile
 import time
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urljoin, urlsplit
 from urllib.request import (
     HTTPCookieProcessor,
     HTTPRedirectHandler,
@@ -272,6 +272,7 @@ class HttpSession:
         *,
         payload: dict[str, Any] | list[Any] | None = None,
         ok_codes: tuple[int, ...] = (200,),
+        extra_headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         if not proxy_path.startswith("/api/v1/web/proxy/"):
             raise ValueError(f"proxy_json path must start with /api/v1/web/proxy/: {proxy_path}")
@@ -282,6 +283,8 @@ class HttpSession:
             "Origin": self.base_url,
             "Referer": f"{self.base_url}/panel/",
         }
+        if extra_headers:
+            headers.update(extra_headers)
         raw_body: bytes | None = None
         if payload is not None:
             raw_body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -1695,14 +1698,18 @@ def run_seed_and_verify(
     anchor_utc: str | None,
     target_address: str | None = None,
     reuse_existing: bool = False,
+    before_app: Callable[[str], None] | None = None,
+    after_app: Callable[[str], dict[str, Any] | None] | None = None,
 ) -> dict[str, Any]:
     env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "MAGICPLATFORM_ROOT": str(platform_root)}
     if target_address and target_address.strip():
         env["MAGICTEST_TARGET_ADDRESS"] = target_address.strip()
     results: dict[str, Any] = {}
     for app in apps:
+        if before_app is not None:
+            before_app(app)
         mod = load_app_spec_module(app)
-        results[app] = mod.deploy_seed_and_verify(
+        app_res = mod.deploy_seed_and_verify(
             action=action,
             base_url=base_url,
             state_dir=state_dir,
@@ -1720,7 +1727,152 @@ def run_seed_and_verify(
             sim_tls_args_default=_sim_tls_args_for_crb,
             bootstrap_error_cls=BootstrapError,
         )
+        if after_app is not None:
+            ext_res = after_app(app)
+            if ext_res is not None:
+                app_res = dict(app_res)
+                app_res["extendedActions"] = ext_res
+        results[app] = app_res
     return results
+
+
+def _bearer_json_call(
+    base_url: str,
+    ssl_context: ssl.SSLContext,
+    token: str,
+    method: str,
+    path: str,
+    payload: dict[str, Any],
+    *,
+    timeout: int = 30,
+) -> dict[str, Any]:
+    api_sess = HttpSession(base_url, ssl_context, use_cookies=False, timeout=timeout)
+    url = urljoin(api_sess.base_url + "/", path.lstrip("/"))
+    headers = {
+        "Accept": "application/json",
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+    }
+    raw_body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    status, _, body = api_sess.raw_request(method.upper(), url, data=raw_body, headers=headers)
+    if status != 200:
+        raise BootstrapError(f"{method} {path} failed HTTP {status}: {body.decode('utf-8', 'replace')[:400]}")
+    doc = json.loads(body.decode("utf-8")) if body else {}
+    if isinstance(doc, dict) and doc.get("error"):
+        raise BootstrapError(f"{method} {path} returned error: {doc['error']}")
+    return doc
+
+
+def verify_app_extended_actions(
+    session: HttpSession,
+    *,
+    app_key: str,
+    deployment_id: str,
+    token_file: Path,
+    ssl_context: ssl.SSLContext,
+    action_spec: dict[str, Any],
+    definition_id: int | None = None,
+) -> dict[str, Any]:
+    """Verify persisted Panel actions, direct-script entity actions, and application actions for a deployed app."""
+    direct_spec = dict(action_spec.get("directScript") or {})
+    app_act_spec = dict(action_spec.get("applicationAction") or {})
+    if not direct_spec or not app_act_spec:
+        raise BootstrapError(f"incomplete actionVerifySpec for {app_key}: {action_spec}")
+
+    panel_actions: list[str] | None = None
+    if definition_id is not None and int(definition_id) > 0:
+        act_doc = session.proxy_json("GET", f"/api/v1/web/proxy/panel/application/definitions/{int(definition_id)}/actions")
+        panel_actions = [str(a.get("key") or "") for a in ((act_doc.get("value") or {}).get("actions") or [])]
+        expected_app_action = str(app_act_spec.get("action") or "")
+        if expected_app_action not in panel_actions:
+            raise BootstrapError(f"Panel definition actions for {app_key} missing {expected_app_action!r}: {panel_actions}")
+
+    rt_doc = session.proxy_json("GET", f"/api/v1/web/proxy/apps/application/runtimes/{app_key}?deploymentId={deployment_id}")
+    rt_val = rt_doc.get("value") or {}
+    identity = rt_val.get("readIdentity") or {}
+    if not isinstance(identity, dict) or identity.get("deploymentId") != deployment_id:
+        raise BootstrapError(f"runtime readIdentity mismatch for {app_key}: {identity}")
+
+    entity_key = str(direct_spec["entity"])
+    inst_hdr = base64.urlsafe_b64encode(json.dumps(identity, separators=(",", ":")).encode("utf-8")).decode("ascii").rstrip("=")
+    rows_doc = session.proxy_json(
+        "GET",
+        f"/api/v1/web/proxy/apps/entity/values/?application={app_key}&deploymentId={deployment_id}&entity={quote(entity_key, safe='')}&_pageSize=5",
+        extra_headers={"X-Magic-Expected-Installation": inst_hdr},
+    )
+    rows = rows_doc.get("values") or []
+    if not rows:
+        raise BootstrapError(f"no seeded rows found for {app_key} entity {entity_key}")
+    target_row = rows[0]
+    row_id = str(target_row.get("id") or "")
+    row_ver = str(target_row.get("version") or "")
+    if not row_id:
+        raise BootstrapError(f"seeded row missing id for {app_key} entity {entity_key}")
+
+    token = Path(token_file).read_text(encoding="utf-8").strip()
+    if not token:
+        raise BootstrapError(f"empty operator token file for {app_key}: {token_file}")
+
+    ds_doc = _bearer_json_call(
+        session.base_url,
+        ssl_context,
+        token,
+        "POST",
+        f"/api/v1/apps/entity/action/execute/?application={app_key}&deploymentId={deployment_id}",
+        {
+            "apiVersion": "magic.entity-action/v1",
+            "operationId": secrets.token_hex(16),
+            "identity": identity,
+            "entity": entity_key,
+            "action": str(direct_spec["action"]),
+            "id": row_id,
+            "expectedVersion": row_ver,
+            "directScript": True,
+            "fields": [],
+            "parameters": dict(direct_spec.get("parameters") or {}),
+        },
+        timeout=session.timeout,
+    )
+    ds_val = ds_doc.get("value") or {}
+    ds_output = ds_val.get("output")
+    if not isinstance(ds_output, dict) or not ds_output:
+        raise BootstrapError(f"direct-script action {direct_spec['action']} returned empty output for {app_key}: {ds_doc}")
+
+    aa_doc = _bearer_json_call(
+        session.base_url,
+        ssl_context,
+        token,
+        "POST",
+        f"/api/v1/apps/application/action/execute/?application={app_key}&deploymentId={deployment_id}",
+        {
+            "apiVersion": "magic.application-action/v1",
+            "operationId": secrets.token_hex(16),
+            "identity": identity,
+            "action": str(app_act_spec["action"]),
+            "parameters": dict(app_act_spec.get("parameters") or {}),
+        },
+        timeout=session.timeout,
+    )
+    aa_val = aa_doc.get("value") or {}
+    aa_output = aa_val.get("output")
+    if not isinstance(aa_output, dict) or not aa_output:
+        raise BootstrapError(f"application action {app_act_spec['action']} returned empty output for {app_key}: {aa_doc}")
+
+    result: dict[str, Any] = {
+        "directScript": {
+            "entity": entity_key,
+            "action": str(direct_spec["action"]),
+            "rowId": row_id,
+            "output": ds_output,
+        },
+        "applicationAction": {
+            "action": str(app_act_spec["action"]),
+            "output": aa_output,
+        },
+    }
+    if panel_actions is not None:
+        result["panelActions"] = panel_actions
+    return result
 
 def build_dry_run_plan(args: argparse.Namespace, platform_root: Path, apps: list[str]) -> dict[str, Any]:
     base_url = validate_base_url(args.base_url)
@@ -1780,13 +1932,57 @@ def merge_bootstrap_summary(summary_path: Path, current: dict[str, Any]) -> dict
         ):
             merged.update(existing)
     for key, value in current.items():
-        if key in ("definitions", "installations", "portal") and isinstance(value, dict) and isinstance(merged.get(key), dict):
+        if key in ("definitions", "installations", "portal", "simulation") and isinstance(value, dict) and isinstance(merged.get(key), dict):
             combined = dict(merged[key])
             combined.update(value)
             merged[key] = combined
         else:
             merged[key] = value
     return merged
+
+
+def _provision_app_operator_token(
+    session: HttpSession,
+    secrets_dir: Path,
+    *,
+    app_key: str,
+    namespace: str,
+    deployment_id: str,
+    ssl_context: ssl.SSLContext,
+    operator_account_override: str,
+    operator_password_file: Path | None,
+) -> dict[str, Any]:
+    tok_cfg = APP_SPECS[app_key]["operatorTokenConfig"]
+    op_account = operator_account_override if tok_cfg.get("allowAccountCliOverride") else str(tok_cfg["account"])
+    op_pw_path = secrets_dir / f"{op_account}.password"
+    password_source = "provided"
+    on_password_created = None
+    if operator_password_file is not None:
+        op_pw = read_secret_file(operator_password_file, label="operator password")
+        write_secret_file(op_pw_path, op_pw)
+    elif op_pw_path.exists():
+        op_pw = read_secret_file(op_pw_path, label="operator password")
+    else:
+        op_pw = "SimOp!" + secrets.token_urlsafe(18)
+        password_source = "generated"
+        on_password_created = lambda new_pw, p=op_pw_path: write_secret_file(p, new_pw)
+    return ensure_app_operator_token(
+        session,
+        secrets_dir,
+        app_key=app_key,
+        namespace=namespace,
+        deployment_id=deployment_id,
+        operator_account=op_account,
+        operator_password=op_pw,
+        ssl_context=ssl_context,
+        preferred_template_keys=tuple(tok_cfg["preferredTemplates"]),
+        required_template_keys=tuple(tok_cfg.get("requiredTemplates") or ()),
+        pkce_client_name=str(tok_cfg["pkceClientName"]),
+        token_filename=str(tok_cfg["tokenFilename"]),
+        on_password_changed=lambda new_pw, p=op_pw_path: write_secret_file(p, new_pw),
+        password_source=password_source,
+        on_password_created=on_password_created,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1841,8 +2037,11 @@ def main(argv: list[str] | None = None) -> int:
 
     services_info: dict[str, dict[str, Any]] = {}
     session: HttpSession | None = None
+    has_admin_secret = bool(args.admin_password_file is not None or os.environ.get("MAGIC_ADMIN_PASSWORD"))
 
-    if args.command in ("all", "import-definitions", "import-install", "provision-access"):
+    if args.command in ("all", "import-definitions", "import-install", "provision-access") or (
+        args.command == "verify" and has_admin_secret
+    ):
         admin_pw = read_secret_file(args.admin_password_file, "MAGIC_ADMIN_PASSWORD", label="admin password")
         session = HttpSession(base_url, ssl_ctx, use_cookies=True, timeout=args.timeout)
         authenticate_bff_session(session, namespace=args.namespace, account=args.admin_account, password=admin_pw)
@@ -1874,40 +2073,79 @@ def main(argv: list[str] | None = None) -> int:
             installations=installations_info,
         )
         summary["portal"] = services_info
+        if args.command == "provision-access":
+            resolved_inst = _resolve_ready_installations(session, apps, installations_info)
+            for app in apps:
+                tok_cfg = APP_SPECS[app]["operatorTokenConfig"]
+                summary[str(tok_cfg["summaryKey"])] = _provision_app_operator_token(
+                    session,
+                    secrets_dir,
+                    app_key=app,
+                    namespace=args.namespace,
+                    deployment_id=resolved_inst[app]["deploymentId"],
+                    ssl_context=ssl_ctx,
+                    operator_account_override=args.operator_account,
+                    operator_password_file=args.operator_password_file,
+                )
 
-        for app in apps:
+    before_app_cb: Callable[[str], None] | None = None
+    after_app_cb: Callable[[str], dict[str, Any] | None] | None = None
+    if session is not None and args.command in ("all", "verify"):
+        resolved_inst_cache: dict[str, dict[str, Any]] = {}
+        definition_id_cache: dict[str, int] = {
+            k: int(v["definitionId"])
+            for k, v in (summary.get("definitions") or {}).items()
+            if isinstance(v, dict) and v.get("definitionId")
+        }
+
+        def _ensure_resolved_app(app: str) -> dict[str, Any]:
+            if app not in resolved_inst_cache:
+                resolved_inst_cache.update(_resolve_ready_installations(session, [app], summary.get("installations")))
+            return resolved_inst_cache[app]
+
+        def _ensure_definition_id(app: str) -> int | None:
+            if app not in definition_id_cache:
+                defs = _list_all_pages(session, "/api/v1/web/proxy/panel/application/definitions/")
+                for d in defs:
+                    for ak, spec in APP_SPECS.items():
+                        if d.get("uuid") == spec["uuid"] and d.get("id"):
+                            definition_id_cache[ak] = int(d["id"])
+            return definition_id_cache.get(app)
+
+        def _before_app(app: str) -> None:
+            inst = _ensure_resolved_app(app)
             tok_cfg = APP_SPECS[app]["operatorTokenConfig"]
-            inst = _resolve_ready_installations(session, [app], installations_info)[app]
-            op_account = args.operator_account if tok_cfg.get("allowAccountCliOverride") else str(tok_cfg["account"])
-            op_pw_path = secrets_dir / f"{op_account}.password"
-            password_source = "provided"
-            on_password_created = None
-            if args.operator_password_file is not None:
-                op_pw = read_secret_file(args.operator_password_file, label="operator password")
-                write_secret_file(op_pw_path, op_pw)
-            elif op_pw_path.exists():
-                op_pw = read_secret_file(op_pw_path, label="operator password")
-            else:
-                op_pw = "SimOp!" + secrets.token_urlsafe(18)
-                password_source = "generated"
-                on_password_created = lambda new_pw, p=op_pw_path: write_secret_file(p, new_pw)
-            summary[str(tok_cfg["summaryKey"])] = ensure_app_operator_token(
+            summary[str(tok_cfg["summaryKey"])] = _provision_app_operator_token(
                 session,
                 secrets_dir,
                 app_key=app,
                 namespace=args.namespace,
                 deployment_id=inst["deploymentId"],
-                operator_account=op_account,
-                operator_password=op_pw,
                 ssl_context=ssl_ctx,
-                preferred_template_keys=tuple(tok_cfg["preferredTemplates"]),
-                required_template_keys=tuple(tok_cfg.get("requiredTemplates") or ()),
-                pkce_client_name=str(tok_cfg["pkceClientName"]),
-                token_filename=str(tok_cfg["tokenFilename"]),
-                on_password_changed=lambda new_pw, p=op_pw_path: write_secret_file(p, new_pw),
-                password_source=password_source,
-                on_password_created=on_password_created,
+                operator_account_override=args.operator_account,
+                operator_password_file=args.operator_password_file,
             )
+
+        def _after_app(app: str) -> dict[str, Any] | None:
+            action_spec = APP_SPECS[app].get("actionVerifySpec")
+            if not isinstance(action_spec, dict):
+                return None
+            inst = _ensure_resolved_app(app)
+            tok_cfg = APP_SPECS[app]["operatorTokenConfig"]
+            op_info = summary.get(str(tok_cfg["summaryKey"])) or {}
+            tok_file = Path(str(op_info.get("actionTokenFile") or (secrets_dir / str(tok_cfg["tokenFilename"]))))
+            return verify_app_extended_actions(
+                session,
+                app_key=app,
+                deployment_id=inst["deploymentId"],
+                token_file=tok_file,
+                ssl_context=ssl_ctx,
+                action_spec=action_spec,
+                definition_id=_ensure_definition_id(app),
+            )
+
+        before_app_cb = _before_app
+        after_app_cb = _after_app
 
     if args.command in ("all", "seed-data", "verify"):
         summary["simulation"] = run_seed_and_verify(
@@ -1924,6 +2162,8 @@ def main(argv: list[str] | None = None) -> int:
             anchor_utc=args.anchor_utc,
             target_address=target_address,
             reuse_existing=bool(args.reuse_existing),
+            before_app=before_app_cb,
+            after_app=after_app_cb,
         )
 
     summary_path = state_dir / "bootstrap-summary.json"

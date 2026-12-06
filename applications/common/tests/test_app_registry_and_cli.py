@@ -33,6 +33,10 @@ class AppRegistryAndCLITests(unittest.TestCase):
             spec_mod = load_app_spec_module(app_key)
             self.assertEqual(spec_mod.APP_KEY, app_key)
             self.assertEqual(spec_mod.APP_SPEC["key"], app_key)
+            action_spec = spec_mod.APP_SPEC.get("actionVerifySpec") or {}
+            self.assertIn("entity", action_spec.get("directScript") or {})
+            self.assertIn("action", action_spec.get("directScript") or {})
+            self.assertIn("action", action_spec.get("applicationAction") or {})
             mqtt_mod = load_mqtt_scenario_module(app_key)
             self.assertTrue(callable(mqtt_mod.run_mqtt_scenario))
 

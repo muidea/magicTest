@@ -69,6 +69,17 @@ APP_SPEC: dict[str, Any] = {
         "pkceClientName": "vendor-managed-inventory-sim-pkce-client",
         "tokenFilename": "vendor-managed-inventory-operator.token",
     },
+    "actionVerifySpec": {
+        "directScript": {
+            "entity": "/inventory/storeInventory",
+            "action": "check-replenishment-need",
+            "parameters": {"safetyDays": 7},
+        },
+        "applicationAction": {
+            "action": "scan-low-stock",
+            "parameters": {},
+        },
+    },
     "packageTool": "applications/vendor-managed-inventory/tooling/package_tool.py",
     "simulatorEntrypoint": "applications/vendor-managed-inventory/tooling/simulation_tool.py",
 }
