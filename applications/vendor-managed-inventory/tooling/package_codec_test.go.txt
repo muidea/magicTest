@@ -175,6 +175,9 @@ func TestVendorManagedInventoryDefinitionTool(t *testing.T) {
 	if err := applicationpagecapability.Validate(parsed.Artifact.Pages); err != nil {
 		t.Fatalf("applicationpagecapability.Validate: %v", err)
 	}
+	if err := mp.ValidatePageActionRuntimeMaterial(parsed.Artifact); err != nil {
+		t.Fatalf("mp.ValidatePageActionRuntimeMaterial: %v", err)
+	}
 	if err := pc.FreezeApplicationAuthorization(parsed.Artifact.Application, parsed.Artifact.Entities); err != nil {
 		t.Fatalf("pc.FreezeApplicationAuthorization: %v", err)
 	}

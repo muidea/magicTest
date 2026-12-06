@@ -175,6 +175,9 @@ func TestChessRoomDefinitionTool(t *testing.T) {
 	if err := applicationpagecapability.Validate(parsed.Artifact.Pages); err != nil {
 		t.Fatalf("applicationpagecapability.Validate: %v", err)
 	}
+	if err := mp.ValidatePageActionRuntimeMaterial(parsed.Artifact); err != nil {
+		t.Fatalf("mp.ValidatePageActionRuntimeMaterial: %v", err)
+	}
 	runtime := applicationpagecapability.Inspect(parsed.Artifact.Pages)
 	if !runtime.Ready {
 		raw, _ := json.MarshalIndent(runtime, "", "  ")
