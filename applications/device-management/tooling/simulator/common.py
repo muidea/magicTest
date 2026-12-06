@@ -75,7 +75,12 @@ def gateway_result(value):
 
     Do not relax configuration/input timestamp parsing or infer the process timezone.
     """
-    datetime_fields = {'sampledAt', 'occurredAt', 'performedAt', 'completedAt', 'lastSeenAt', 'acknowledgedAt', 'resolvedAt', 'maintainedAt', 'retiredAt'}
+    datetime_fields = {
+        'sampledAt', 'occurredAt', 'lastSampledAt', 'performedAt', 'completedAt',
+        'startedAt', 'verifiedAt', 'closedAt', 'canceledAt', 'lastSeenAt',
+        'acknowledgedAt', 'resolvedAt', 'maintainedAt', 'retiredAt',
+        'createdAt', 'updatedAt',
+    }
     if isinstance(value, dict):
         result = {}
         for key, item in value.items():

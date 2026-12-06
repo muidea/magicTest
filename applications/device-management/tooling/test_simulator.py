@@ -571,9 +571,13 @@ class RecoveryTests(unittest.TestCase):
 
     def test_public_utc_representation_does_not_weaken_strict_input(self):
         value = {'values': [{'sampledAt': '2026-10-23 05:00:00.000',
+                             'lastSampledAt': '2026-10-23 05:00:00.000',
+                             'verifiedAt': '2026-10-23 05:01:00.000',
                              'device': {'lastSeenAt': None}, 'name': '2026-10-23 05:00:00.000'}]}
         normalized = gateway_result(value)['values'][0]
         self.assertEqual(normalized['sampledAt'], '2026-10-23T05:00:00.000Z')
+        self.assertEqual(normalized['lastSampledAt'], '2026-10-23T05:00:00.000Z')
+        self.assertEqual(normalized['verifiedAt'], '2026-10-23T05:01:00.000Z')
         self.assertEqual(normalized['device']['lastSeenAt'], None)
         self.assertEqual(normalized['name'], value['values'][0]['name'])
         with self.assertRaises(Failure):
