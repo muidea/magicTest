@@ -125,11 +125,11 @@ def e2e_live(args: argparse.Namespace, run_subprocess) -> dict[str, Any]:
         common_flags.extend(["--ca-file", str(args.ca_file)])
     if args.trust_leaf:
         common_flags.append("--trust-leaf")
-    run_res = run_subprocess([sys.executable, "-I", str(crb_sim), "run", *common_flags], MAGIC_TEST_ROOT)
+    run_res = run_subprocess([sys.executable, "-I", str(crb_sim), *common_flags, "run"], MAGIC_TEST_ROOT)
     verify_res = None
     if run_res["returncode"] == 0:
         verify_res = run_subprocess(
-            [sys.executable, "-I", str(crb_sim), "verify", "--wait-seconds", str(args.crb_wait_seconds), *common_flags],
+            [sys.executable, "-I", str(crb_sim), "--wait-seconds", str(args.crb_wait_seconds), *common_flags, "verify"],
             MAGIC_TEST_ROOT,
         )
     run_summary = None

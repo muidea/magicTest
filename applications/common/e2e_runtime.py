@@ -83,9 +83,19 @@ def _run_subprocess(cmd: list[str], cwd: Path) -> dict:
     return {
         "command": cmd,
         "returncode": proc.returncode,
+        "stdout": proc.stdout,
         "stdoutTail": proc.stdout.splitlines()[-20:],
         "stderrTail": proc.stderr.splitlines()[-20:],
     }
+
+
+def _strip_raw_stdout(value):
+    """Strip bulky full stdout after app_spec has parsed structured summaries."""
+    if isinstance(value, dict):
+        return {k: _strip_raw_stdout(v) for k, v in value.items() if k != "stdout"}
+    if isinstance(value, list):
+        return [_strip_raw_stdout(v) for v in value]
+    return value
 
 
 def run_live(args: argparse.Namespace, platform_root: Path, apps: list[str]) -> dict:
@@ -96,8 +106,8 @@ def run_live(args: argparse.Namespace, platform_root: Path, apps: list[str]) -> 
     for app in apps:
         mod = load_app_spec_module(app)
         res = mod.e2e_live(args, _run_subprocess)
-        live_results[app] = res
         overall_passed = overall_passed and bool(res.get("passed"))
+        live_results[app] = _strip_raw_stdout(res)
 
     return {
         "schemaVersion": "magic.apps-e2e/v1",
