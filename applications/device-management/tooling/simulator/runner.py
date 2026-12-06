@@ -196,6 +196,40 @@ class Runner:
                 raise Failure(f'timed out waiting for {target} derived alarms (got {len(matching)})')
             time.sleep(poll_interval)
 
+    def _wait_for_replay_v3_settled(self, device_ids, expected_count, timeout=30.0, poll_interval=0.5):
+        """Wait until replay-v3 async heartbeat and alarm convergence effects reach final sample."""
+        tel_times = [instant(step['fields']['sampledAt']) for step in self.plan['backfill'] if step['entity'] == 'telemetry']
+        max_ts = max(tel_times) if tel_times else None
+        deadline = time.monotonic() + timeout
+        last_err = None
+        last_count = 0
+        while True:
+            matching = [
+                row for row in self.gateway.scan('alarm')
+                if identity(row.get('device', {}).get('id')) in device_ids
+            ]
+            last_count = len(matching)
+            if last_count > expected_count:
+                require(last_count == expected_count,
+                        f'expected {expected_count} derived alarms, found {last_count}')
+            if last_count == expected_count:
+                try:
+                    if max_ts is not None:
+                        for did in sorted(device_ids):
+                            dev = self.gateway.get('device', did)
+                            last_seen = dev.get('lastSeenAt') if isinstance(dev, dict) else None
+                            if last_seen is None or instant(last_seen) < max_ts:
+                                raise Failure(f'telemetry-heartbeat has not yet reached {max_ts!r} for device {did}')
+                    self._verify_replay_v3_alarm_oracle(matching)
+                    return matching
+                except Failure as exc:
+                    last_err = exc
+            if time.monotonic() >= deadline:
+                if last_err is not None:
+                    raise last_err
+                raise Failure(f'timed out waiting for {expected_count} converged derived alarms (got {last_count})')
+            time.sleep(poll_interval)
+
     def _verify_replay_v3_alarm_oracle(self, owned_alarms):
         cases = json.loads((ROOT / 'fixtures/threshold-v3/cases.json').read_text(encoding='utf-8'))
         rule_keys = {rule['metric']: rule['key'] for rule in cases['rules']}
@@ -293,7 +327,7 @@ class Runner:
         expected = checks['expectedDerivedAlarms']
         mapping = self.journal.mapping()
         owned_device_ids = {v for k, v in mapping.items() if k.startswith('device:')}
-        self._wait_for_derived_alarms(owned_device_ids, exact_count=expected['total'])
+        self._wait_for_replay_v3_settled(owned_device_ids, expected['total'])
 
         verification = self.verify()
         derived = verification['derivedAlarms']

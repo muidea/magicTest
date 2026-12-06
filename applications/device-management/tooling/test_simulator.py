@@ -579,6 +579,88 @@ class RecoveryTests(unittest.TestCase):
         with self.assertRaises(Failure):
             instant('2026-10-23 05:00:00.000')
 
+    def test_wait_for_replay_v3_settled_waits_for_async_convergence_and_fails_on_duplicates(self):
+        cases = json.loads((Path(__file__).resolve().parents[1] / 'fixtures/threshold-v3/cases.json').read_text(encoding='utf-8'))
+        replay_root = self.root / 'settle-run'
+        cfg = configure(self.config['serviceUrl'], self.config['credentialFile'], str(replay_root), 'ABCDEF123456',
+                        scenario='replay-v3', action_url=self.config.get('actionUrl'),
+                        action_token_file=self.config.get('actionTokenFile'))
+        plan = build(cfg)
+        dev_id = '101'
+
+        settled_alarms = []
+        rule_keys = {rule['metric']: rule['key'] for rule in cases['rules']}
+        rule_meta = {rule['metric']: rule for rule in cases['rules']}
+        converged = {}
+        for sample in cases['liveSequence']:
+            occ = sample['record']['sampledAt']
+            breached = {item['metric']: item for item in sample['expected']}
+            for metric, rule in rule_meta.items():
+                val = sample['record'].get(metric)
+                if val is None:
+                    continue
+                if metric in breached:
+                    entry = converged.get(metric)
+                    if entry is None or entry['status'] == 'resolved':
+                        converged[metric] = {
+                            'id': len(converged) + 1,
+                            'code': f'DTA-{metric.upper()}',
+                            'title': f'{metric}告警',
+                            'device': {'id': dev_id},
+                            'occurredAt': occ,
+                            'lastSampledAt': occ,
+                            'metric': metric,
+                            'severity': breached[metric]['severity'],
+                            'ruleKey': rule['key'],
+                            'observedValue': float(val),
+                            'convergenceKey': f'CONV-{metric}',
+                            'status': 'open',
+                            'hitCount': 1,
+                        }
+                    else:
+                        entry['lastSampledAt'] = occ
+                        entry['observedValue'] = float(val)
+                        entry['hitCount'] += 1
+                else:
+                    entry = converged.get(metric)
+                    if entry is not None and entry['status'] in ('open', 'acknowledged'):
+                        entry['lastSampledAt'] = occ
+                        entry['observedValue'] = float(val)
+                        entry['status'] = 'resolved'
+        settled_alarms = list(converged.values())
+        unsettled_alarms = copy.deepcopy(settled_alarms)
+        unsettled_alarms[1]['hitCount'] = 2
+        unsettled_alarms[1]['lastSampledAt'] = '2026-10-24T00:08:00.000Z'
+
+        class StagedGateway:
+            def __init__(self):
+                self.polls = 0
+                self.duplicate = False
+
+            def scan(self, entity):
+                if entity != 'alarm':
+                    return []
+                self.polls += 1
+                if self.duplicate:
+                    return unsettled_alarms + [copy.deepcopy(unsettled_alarms[0])]
+                return unsettled_alarms if self.polls == 1 else settled_alarms
+
+            def get(self, entity, value_id):
+                if entity == 'device':
+                    return {'id': value_id, 'lastSeenAt': '2026-10-24T00:08:00.000Z' if self.polls == 1 else '2026-10-24T00:09:00.000Z'}
+                return {}
+
+        gw = StagedGateway()
+        with Journal(replay_root, plan_digest(cfg, plan)) as j:
+            r = Runner(cfg, plan, j, gw)
+            matched = r._wait_for_replay_v3_settled({dev_id}, 3, timeout=1.0, poll_interval=0.01)
+            self.assertEqual(gw.polls, 2)
+            self.assertEqual(len(matched), 3)
+            gw.duplicate = True
+            with self.assertRaises(Failure) as ctx:
+                r._wait_for_replay_v3_settled({dev_id}, 3, timeout=1.0, poll_interval=0.5)
+            self.assertIn('expected 3 derived alarms, found 4', str(ctx.exception))
+
 
 class HTTPSTests(unittest.TestCase):
     @classmethod
