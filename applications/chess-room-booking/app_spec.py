@@ -125,6 +125,9 @@ def e2e_live(args: argparse.Namespace, run_subprocess) -> dict[str, Any]:
         common_flags.extend(["--ca-file", str(args.ca_file)])
     if args.trust_leaf:
         common_flags.append("--trust-leaf")
+    target_address = getattr(args, "target_address", None)
+    if target_address:
+        common_flags.extend(["--target-address", str(target_address)])
     run_res = run_subprocess([sys.executable, "-I", str(crb_sim), *common_flags, "run"], MAGIC_TEST_ROOT)
     verify_res = None
     if run_res["returncode"] == 0:

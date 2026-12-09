@@ -138,19 +138,45 @@ class _NoRedirect(HTTPRedirectHandler):
 
 
 def _ssl_context(ca_file=None, trust_leaf=False):
-    ctx = ssl.create_default_context()
     if ca_file:
-        ctx.load_verify_locations(cafile=str(Path(ca_file).expanduser()))
-    elif trust_leaf:
-        ctx.check_hostname = True
-    return ctx
+        ctx = ssl.create_default_context(cafile=str(Path(ca_file).expanduser()))
+        if trust_leaf:
+            require(hasattr(ssl, 'VERIFY_X509_PARTIAL_CHAIN'), 'TLS leaf-anchor verification unsupported by this Python/OpenSSL')
+            ctx.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
+        return ctx
+    return ssl.create_default_context()
+
+
+def _make_https_handler(context, target_address=None):
+    target = (target_address if target_address is not None else os.environ.get('MAGICTEST_TARGET_ADDRESS') or '').strip()
+    if not target:
+        return HTTPSHandler(context=context)
+
+    class _TargetHTTPSHandler(HTTPSHandler):
+        def https_open(self, req):
+            class _SniConn(http.client.HTTPSConnection):
+                def __init__(self, host, port=None, **kwargs):
+                    parsed = urlsplit(f'https://{host}')
+                    self._sni_host = parsed.hostname or host
+                    super().__init__(target, port=parsed.port or port or 443, **kwargs)
+
+                def connect(self):
+                    sock = self._create_connection((self.host, self.port), self.timeout, self.source_address)
+                    if self._tunnel_host:
+                        self.sock = sock
+                        self._tunnel()
+                    self.sock = self._context.wrap_socket(sock, server_hostname=self._sni_host)
+
+            return self.do_open(_SniConn, req, context=self._context)
+
+    return _TargetHTTPSHandler(context=context)
 
 
 class Gateway:
-    def __init__(self, url, key, ca_file=None, trust_leaf=False):
+    def __init__(self, url, key, ca_file=None, trust_leaf=False, target_address=None):
         self.url = endpoint(url)
         self.key = key
-        self.opener = build_opener(_NoRedirect(), HTTPSHandler(context=_ssl_context(ca_file, trust_leaf)))
+        self.opener = build_opener(_NoRedirect(), _make_https_handler(_ssl_context(ca_file, trust_leaf), target_address=target_address))
         self.requests = 0
         self.last = 0.0
 
@@ -234,11 +260,11 @@ class Gateway:
 
 
 class ActionClient:
-    def __init__(self, url, token, application_key='chess-room-booking', ca_file=None, trust_leaf=False):
+    def __init__(self, url, token, application_key='chess-room-booking', ca_file=None, trust_leaf=False, target_address=None):
         self.url = action_endpoint(url)
         self.token = token
         self.application_key = application_key
-        self.opener = build_opener(_NoRedirect(), HTTPSHandler(context=_ssl_context(ca_file, trust_leaf)))
+        self.opener = build_opener(_NoRedirect(), _make_https_handler(_ssl_context(ca_file, trust_leaf), target_address=target_address))
         self.requests = 0
         self.last = 0.0
 
@@ -1120,6 +1146,7 @@ def main():
     parser.add_argument('--action-token-file', type=Path)
     parser.add_argument('--ca-file', type=Path)
     parser.add_argument('--trust-leaf', action='store_true')
+    parser.add_argument('--target-address')
     parser.add_argument('--skip-negative-probes', action='store_true')
     parser.add_argument('--wait-seconds', type=int, default=0)
     args = parser.parse_args()
@@ -1137,7 +1164,7 @@ def main():
         if args.command == 'inspect':
             models = definitions()
             url = endpoint(args.service_url)
-            gateway = Gateway(url, secret(args.api_key_file), args.ca_file, args.trust_leaf)
+            gateway = Gateway(url, secret(args.api_key_file), args.ca_file, args.trust_leaf, target_address=args.target_address)
             print(dumps(inspect_instance(models, gateway)))
             return
         require(args.state_dir is not None and 0 <= args.wait_seconds <= 60, 'state-dir and wait budget 0..60 required')
@@ -1148,11 +1175,11 @@ def main():
             plan = checked_plan(simulation_plan(args.anchor_utc, args.run_id, mode=args.mode, cycles=args.cycles), models)
         url = endpoint(args.service_url)
         journal = Journal(args.state_dir, {'serviceUrl': url, 'planDigest': digest(plan), 'definitionDigest': definition_digest()})
-        gateway = Gateway(url, secret(args.api_key_file), args.ca_file, args.trust_leaf)
+        gateway = Gateway(url, secret(args.api_key_file), args.ca_file, args.trust_leaf, target_address=args.target_address)
         allow_existing = args.allow_existing or (plan.get('mode') == 'live-stream' and os.environ.get('CHESS_ALLOW_EXISTING') == '1')
         if args.command == 'run' and plan.get('actionSteps'):
             token = action_secret(args.action_token_file) if (args.action_token_file or os.environ.get('CHESS_SIM_ACTION_TOKEN')) else None
-            action_client = ActionClient(args.action_url, token, ca_file=args.ca_file, trust_leaf=args.trust_leaf) if token else None
+            action_client = ActionClient(args.action_url, token, ca_file=args.ca_file, trust_leaf=args.trust_leaf, target_address=args.target_address) if token else None
             result = run(plan, models, gateway, journal, action_client=action_client, allow_existing=allow_existing, skip_negative_probes=args.skip_negative_probes)
         elif args.command == 'run':
             result = run(plan, models, gateway, journal, allow_existing=allow_existing, skip_negative_probes=args.skip_negative_probes)

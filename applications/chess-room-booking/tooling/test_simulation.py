@@ -3,8 +3,10 @@ import copy
 import os
 from pathlib import Path
 import re
+import ssl
 import tempfile
 import unittest
+from urllib.request import HTTPSHandler
 
 import simulation_tool as sim
 
@@ -910,6 +912,35 @@ class SimulationTests(unittest.TestCase):
         self.assertNotEqual(overlap_payload, o02_vals)
         self.assertLess(sim.instant(overlap_payload['startAt']), sim.instant(o02_vals['endAt']))
         self.assertGreater(sim.instant(overlap_payload['endAt']), sim.instant(o02_vals['startAt']))
+
+    def test_ssl_context_and_target_address_sni_handler(self):
+        ca_path = '/etc/ssl/certs/ca-certificates.crt'
+        if not Path(ca_path).is_file():
+            self.skipTest('system CA bundle unavailable')
+        ctx = sim._ssl_context(ca_file=ca_path, trust_leaf=True)
+        if hasattr(ssl, 'VERIFY_X509_PARTIAL_CHAIN'):
+            self.assertTrue(ctx.verify_flags & ssl.VERIFY_X509_PARTIAL_CHAIN)
+
+        default_handler = sim._make_https_handler(ctx, target_address='')
+        self.assertIs(type(default_handler), HTTPSHandler)
+
+        target_handler = sim._make_https_handler(ctx, target_address='192.168.13.47')
+        self.assertIsNot(type(target_handler), HTTPSHandler)
+
+        old_env = os.environ.get('MAGICTEST_TARGET_ADDRESS')
+        try:
+            os.environ['MAGICTEST_TARGET_ADDRESS'] = '192.168.13.47'
+            env_handler = sim._make_https_handler(ctx)
+            self.assertIsNot(type(env_handler), HTTPSHandler)
+            gw = sim.Gateway('https://panel.local.vpc/api/v1/gateway/services/crb', 'k', ca_file=ca_path, trust_leaf=True)
+            act = sim.ActionClient('https://panel.local.vpc/api/v1/apps/entity/action/execute/', 'tok', ca_file=ca_path, trust_leaf=True)
+            self.assertIsNotNone(gw.opener)
+            self.assertIsNotNone(act.opener)
+        finally:
+            if old_env is None:
+                os.environ.pop('MAGICTEST_TARGET_ADDRESS', None)
+            else:
+                os.environ['MAGICTEST_TARGET_ADDRESS'] = old_env
 
 
 if __name__ == '__main__':
