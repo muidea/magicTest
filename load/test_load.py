@@ -345,13 +345,15 @@ class LoadSuiteTests(unittest.TestCase):
         ok_large = json.dumps({"error": None, "value": {"blob": filler, "nested": {"error": None}}}, separators=(",", ":")).encode("utf-8")
         err_large = json.dumps({"error": {"code": 6, "message": "boom"}, "value": {"blob": filler, "nested": {"error": None}}}, separators=(",", ":")).encode("utf-8")
         spaced_err = b'{"value":{"blob":"' + b"y" * 20000 + b'","nested":{"error":null}},"error" : {"code": 6}}'
+        double_space_err = b'{"value":{"blob":"' + b"y" * 20000 + b'","nested":{"error":null}},"error"  : {"code": 6}}'
+        tab_err = b'{"value":{"blob":"' + b"y" * 20000 + b'","nested":{"error":null}},"error"\t:{"code": 6}}'
+        newline_err = b'{"value":{"blob":"' + b"y" * 20000 + b'","nested":{"error":null}},"error"\n:{"code": 6}}'
         self.assertIsNone(run_load._extract_biz_error(ok_large, mode="auto"))
         self.assertIsNone(run_load._extract_biz_error(ok_large, mode="fast"))
         self.assertIsNone(run_load._extract_biz_error(ok_large, mode="json"))
-        self.assertEqual(run_load._extract_biz_error(err_large, mode="auto"), "6")
-        self.assertEqual(run_load._extract_biz_error(err_large, mode="fast"), "6")
-        self.assertEqual(run_load._extract_biz_error(spaced_err, mode="auto"), "6")
-        self.assertEqual(run_load._extract_biz_error(spaced_err, mode="fast"), "6")
+        for err_payload in (err_large, spaced_err, double_space_err, tab_err, newline_err):
+            self.assertEqual(run_load._extract_biz_error(err_payload, mode="auto"), "6")
+            self.assertEqual(run_load._extract_biz_error(err_payload, mode="fast"), "6")
         self.assertIsNone(run_load._extract_biz_error(b"<html><body>ok</body></html>" + b" " * 20000, mode="fast"))
         self.assertIsNone(run_load._extract_biz_error(b"<html><body>ok</body></html>", mode="auto"))
 

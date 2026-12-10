@@ -279,13 +279,12 @@ def _extract_biz_error(raw: bytes, mode: str = "auto") -> Optional[str]:
     if not raw:
         return None
     if mode != "json" and len(raw) > 16384:
-        if b'"error" :' not in raw:
-            total_err_keys = raw.count(b'"error":')
-            null_err_keys = raw.count(b'"error":null') + raw.count(b'"error": null')
-            if total_err_keys > 0 and total_err_keys == null_err_keys:
-                return None
-            if mode == "fast" and total_err_keys == 0:
-                return None
+        total_err_tokens = raw.count(b'"error"')
+        null_err_keys = raw.count(b'"error":null') + raw.count(b'"error": null')
+        if total_err_tokens > 0 and total_err_tokens == null_err_keys:
+            return None
+        if mode == "fast" and total_err_tokens == 0:
+            return None
     try:
         payload = json.loads(raw.decode("utf-8"))
         if isinstance(payload, dict) and payload.get("error"):
