@@ -340,6 +340,21 @@ class LoadSuiteTests(unittest.TestCase):
             self.assertEqual(resolved["secretFile"], str(state_dir / "secrets/crb-operator.token"))
             self.assertEqual(resolved["targetAddress"], "192.168.13.47")
 
+    def test_extract_biz_error_large_payload_modes(self):
+        filler = "x" * 240000
+        ok_large = json.dumps({"error": None, "value": {"blob": filler, "nested": {"error": None}}}, separators=(",", ":")).encode("utf-8")
+        err_large = json.dumps({"error": {"code": 6, "message": "boom"}, "value": {"blob": filler, "nested": {"error": None}}}, separators=(",", ":")).encode("utf-8")
+        spaced_err = b'{"value":{"blob":"' + b"y" * 20000 + b'","nested":{"error":null}},"error" : {"code": 6}}'
+        self.assertIsNone(run_load._extract_biz_error(ok_large, mode="auto"))
+        self.assertIsNone(run_load._extract_biz_error(ok_large, mode="fast"))
+        self.assertIsNone(run_load._extract_biz_error(ok_large, mode="json"))
+        self.assertEqual(run_load._extract_biz_error(err_large, mode="auto"), "6")
+        self.assertEqual(run_load._extract_biz_error(err_large, mode="fast"), "6")
+        self.assertEqual(run_load._extract_biz_error(spaced_err, mode="auto"), "6")
+        self.assertEqual(run_load._extract_biz_error(spaced_err, mode="fast"), "6")
+        self.assertIsNone(run_load._extract_biz_error(b"<html><body>ok</body></html>" + b" " * 20000, mode="fast"))
+        self.assertIsNone(run_load._extract_biz_error(b"<html><body>ok</body></html>", mode="auto"))
+
 
 if __name__ == "__main__":
     unittest.main()

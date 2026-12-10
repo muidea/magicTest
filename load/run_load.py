@@ -221,6 +221,14 @@ def _build_spec(args: argparse.Namespace) -> Dict[str, Any]:
     elif cfg.get("bodyJson") is not None:
         body_text = json.dumps(cfg["bodyJson"], ensure_ascii=False)
 
+    body_check = args.body_check or cfg.get("bodyCheck") or "auto"
+    if body_check not in ("auto", "fast", "json"):
+        raise ValueError(f"Unsupported bodyCheck: {body_check}")
+
+    worker_mode = args.worker_mode or cfg.get("workerMode") or "thread"
+    if worker_mode not in ("thread", "process"):
+        raise ValueError(f"Unsupported workerMode: {worker_mode}")
+
     return {
         "url": url,
         "method": method,
@@ -236,6 +244,8 @@ def _build_spec(args: argparse.Namespace) -> Dict[str, Any]:
         "windowSeconds": window_seconds,
         "connectionMode": connection_mode,
         "timeoutSeconds": timeout,
+        "bodyCheck": body_check,
+        "workerMode": worker_mode,
         "bodyText": body_text,
         "apmUrl": apm_url,
         "apmAuthFile": str(Path(apm_auth_file).expanduser()) if apm_auth_file else None,
@@ -265,6 +275,104 @@ def _open_connection(spec: Dict[str, Any], parsed, ssl_ctx: Optional[ssl.SSLCont
     return http.client.HTTPConnection(connect_host, port=port, timeout=spec["timeoutSeconds"])
 
 
+def _extract_biz_error(raw: bytes, mode: str = "auto") -> Optional[str]:
+    if not raw:
+        return None
+    if mode != "json" and len(raw) > 16384:
+        if b'"error" :' not in raw:
+            total_err_keys = raw.count(b'"error":')
+            null_err_keys = raw.count(b'"error":null') + raw.count(b'"error": null')
+            if total_err_keys > 0 and total_err_keys == null_err_keys:
+                return None
+            if mode == "fast" and total_err_keys == 0:
+                return None
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+        if isinstance(payload, dict) and payload.get("error"):
+            err = payload["error"]
+            return str(err.get("code", "unknown") if isinstance(err, dict) else err)
+    except Exception:
+        return None
+    return None
+
+
+def _run_worker_loop(
+    spec: Dict[str, Any],
+    parsed,
+    path: str,
+    headers: Dict[str, str],
+    body_bytes: Optional[bytes],
+    stop_at: float,
+    ssl_ctx: Optional[ssl.SSLContext],
+    track_windows: bool,
+) -> Tuple[List[float], Counter[str], Counter[str], Counter[str], List[Tuple[float, float, bool]], Optional[float], Optional[float]]:
+    conn: Optional[http.client.HTTPConnection] = None
+    local_lat: List[float] = []
+    local_statuses: Counter[str] = Counter()
+    local_biz: Counter[str] = Counter()
+    local_tx: Counter[str] = Counter()
+    local_slices: List[Tuple[float, float, bool]] = []
+    w_first: Optional[float] = None
+    w_last: Optional[float] = None
+    body_check = spec.get("bodyCheck", "auto")
+    try:
+        while True:
+            now_m = time.monotonic()
+            if now_m >= stop_at:
+                break
+            if w_first is None:
+                w_first = now_m
+            ok = False
+            req_start = now_m
+            try:
+                if conn is None or spec["connectionMode"] == "cold-tls":
+                    if conn is not None:
+                        conn.close()
+                    conn = _open_connection(spec, parsed, ssl_ctx)
+                conn.request(spec["method"], path, body=body_bytes, headers=headers)
+                resp = conn.getresponse()
+                raw = resp.read(2 * 1024 * 1024)
+                req_end = time.monotonic()
+                w_last = req_end
+                elapsed_ms = (req_end - req_start) * 1000.0
+                local_lat.append(elapsed_ms)
+                local_statuses[str(resp.status)] += 1
+                if resp.status == 200:
+                    biz_code = _extract_biz_error(raw, mode=body_check)
+                    if biz_code is not None:
+                        local_biz[biz_code] += 1
+                    else:
+                        ok = True
+                if spec["connectionMode"] == "cold-tls":
+                    conn.close()
+                    conn = None
+            except Exception as exc:
+                req_end = time.monotonic()
+                w_last = req_end
+                local_tx[type(exc).__name__] += 1
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                    conn = None
+            if track_windows:
+                local_slices.append((req_start, (req_end - req_start) * 1000.0, ok))
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    return local_lat, local_statuses, local_biz, local_tx, local_slices, w_first, w_last
+
+
+def _run_process_worker(args: Tuple[Dict[str, Any], Any, str, Dict[str, str], Optional[bytes], float, bool]):
+    spec, parsed, path, headers, body_bytes, stop_at, track_windows = args
+    ssl_ctx = build_ssl_context(ca_file=spec["caFile"], trust_leaf=spec["trustLeaf"], insecure=spec["insecure"]) if parsed.scheme == "https" else None
+    return _run_worker_loop(spec, parsed, path, headers, body_bytes, stop_at, ssl_ctx, track_windows)
+
+
 def _run_stage(
     spec: Dict[str, Any],
     *,
@@ -289,7 +397,6 @@ def _run_stage(
         headers["Connection"] = "close"
 
     stop_at = time.monotonic() + duration_seconds
-    lock = threading.Lock()
     latencies: List[float] = []
     status_counts: Counter[str] = Counter()
     biz_errors: Counter[str] = Counter()
@@ -299,87 +406,29 @@ def _run_stage(
     last_end: Optional[float] = None
     start_wall = time.time()
 
-    def worker_fn() -> None:
-        nonlocal first_start, last_end
-        conn: Optional[http.client.HTTPConnection] = None
-        local_lat: List[float] = []
-        local_statuses: Counter[str] = Counter()
-        local_biz: Counter[str] = Counter()
-        local_tx: Counter[str] = Counter()
-        local_slices: List[Tuple[float, float, bool]] = []
-        w_first: Optional[float] = None
-        w_last: Optional[float] = None
-        try:
-            while True:
-                now_m = time.monotonic()
-                if now_m >= stop_at:
-                    break
-                if w_first is None:
-                    w_first = now_m
-                ok = False
-                req_start = now_m
-                try:
-                    if conn is None or spec["connectionMode"] == "cold-tls":
-                        if conn is not None:
-                            conn.close()
-                        conn = _open_connection(spec, parsed, ssl_ctx)
-                    conn.request(spec["method"], path, body=body_bytes, headers=headers)
-                    resp = conn.getresponse()
-                    raw = resp.read(2 * 1024 * 1024)
-                    req_end = time.monotonic()
-                    w_last = req_end
-                    elapsed_ms = (req_end - req_start) * 1000.0
-                    local_lat.append(elapsed_ms)
-                    local_statuses[str(resp.status)] += 1
-                    biz_code = None
-                    if resp.status == 200:
-                        try:
-                            payload = json.loads(raw.decode("utf-8"))
-                            if isinstance(payload, dict) and payload.get("error"):
-                                err = payload["error"]
-                                biz_code = str(err.get("code", "unknown") if isinstance(err, dict) else err)
-                                local_biz[biz_code] += 1
-                            else:
-                                ok = True
-                        except Exception:
-                            ok = True
-                    if spec["connectionMode"] == "cold-tls":
-                        conn.close()
-                        conn = None
-                except Exception as exc:
-                    req_end = time.monotonic()
-                    w_last = req_end
-                    local_tx[type(exc).__name__] += 1
-                    if conn is not None:
-                        try:
-                            conn.close()
-                        except Exception:
-                            pass
-                        conn = None
-                if track_windows:
-                    local_slices.append((req_start, (req_end - req_start) * 1000.0, ok))
-        finally:
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
-        with lock:
-            latencies.extend(local_lat)
-            status_counts.update(local_statuses)
-            biz_errors.update(local_biz)
-            transport_errors.update(local_tx)
-            if track_windows:
-                slice_samples.extend(local_slices)
-            if w_first is not None and (first_start is None or w_first < first_start):
-                first_start = w_first
-            if w_last is not None and (last_end is None or w_last > last_end):
-                last_end = w_last
+    if spec.get("workerMode") == "process" and workers > 1:
+        worker_args = (spec, parsed, path, headers, body_bytes, stop_at, track_windows)
+        with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as pool:
+            results = list(pool.map(_run_process_worker, [worker_args] * workers))
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [
+                pool.submit(_run_worker_loop, spec, parsed, path, headers, body_bytes, stop_at, ssl_ctx, track_windows)
+                for _ in range(workers)
+            ]
+            results = [fut.result() for fut in futures]
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = [pool.submit(worker_fn) for _ in range(workers)]
-        for fut in futures:
-            fut.result()
+    for local_lat, local_statuses, local_biz, local_tx, local_slices, w_first, w_last in results:
+        latencies.extend(local_lat)
+        status_counts.update(local_statuses)
+        biz_errors.update(local_biz)
+        transport_errors.update(local_tx)
+        if track_windows:
+            slice_samples.extend(local_slices)
+        if w_first is not None and (first_start is None or w_first < first_start):
+            first_start = w_first
+        if w_last is not None and (last_end is None or w_last > last_end):
+            last_end = w_last
 
     end_wall = time.time()
     biz_window = max(0.001, (last_end - first_start) if (first_start is not None and last_end is not None) else duration_seconds)
@@ -485,6 +534,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--window-seconds", type=float, help="Aging time-slice window seconds (default: 60)")
     parser.add_argument("--connection-mode", choices=["keep-alive", "cold-tls"], help="Connection reuse vs cold TLS")
     parser.add_argument("--timeout", type=float, help="Per-request timeout seconds")
+    parser.add_argument("--body-check", choices=["auto", "fast", "json"], help="Response error extraction mode (default: auto)")
+    parser.add_argument("--worker-mode", choices=["thread", "process"], help="Worker pool mode (default: thread)")
     parser.add_argument("--apm-url", help="Platform Prometheus base URL (e.g. https://apm.example.com/prometheus/)")
     parser.add_argument("--apm-auth-file", help="0600 file containing user:password for APM BasicAuth")
     parser.add_argument("--apm-idle-seconds", type=int, help="Pre-load idle APM baseline duration in seconds")
