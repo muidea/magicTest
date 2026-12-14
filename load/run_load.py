@@ -9,7 +9,11 @@ from datetime import datetime, timezone
 import http.client
 import json
 import math
+import multiprocessing
+import os
 from pathlib import Path
+import queue
+import signal
 import ssl
 import sys
 import threading
@@ -229,6 +233,21 @@ def _build_spec(args: argparse.Namespace) -> Dict[str, Any]:
     if worker_mode not in ("thread", "process"):
         raise ValueError(f"Unsupported workerMode: {worker_mode}")
 
+    worker_processes_raw = args.worker_processes if args.worker_processes is not None else cfg.get("workerProcesses")
+    if worker_processes_raw is None:
+        worker_processes = 0
+    elif isinstance(worker_processes_raw, bool) or isinstance(worker_processes_raw, float):
+        raise ValueError("workerProcesses must be an integer >= 0")
+    else:
+        try:
+            worker_processes = int(worker_processes_raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("workerProcesses must be an integer >= 0") from exc
+    if worker_processes < 0:
+        raise ValueError("workerProcesses must be >= 0")
+    if worker_mode != "process" and worker_processes > 0:
+        raise ValueError("workerProcesses > 0 requires workerMode=process")
+
     return {
         "url": url,
         "method": method,
@@ -246,6 +265,7 @@ def _build_spec(args: argparse.Namespace) -> Dict[str, Any]:
         "timeoutSeconds": timeout,
         "bodyCheck": body_check,
         "workerMode": worker_mode,
+        "workerProcesses": worker_processes,
         "bodyText": body_text,
         "apmUrl": apm_url,
         "apmAuthFile": str(Path(apm_auth_file).expanduser()) if apm_auth_file else None,
@@ -366,10 +386,81 @@ def _run_worker_loop(
     return local_lat, local_statuses, local_biz, local_tx, local_slices, w_first, w_last
 
 
-def _run_process_worker(args: Tuple[Dict[str, Any], Any, str, Dict[str, str], Optional[bytes], float, bool]):
-    spec, parsed, path, headers, body_bytes, stop_at, track_windows = args
-    ssl_ctx = build_ssl_context(ca_file=spec["caFile"], trust_leaf=spec["trustLeaf"], insecure=spec["insecure"]) if parsed.scheme == "https" else None
-    return _run_worker_loop(spec, parsed, path, headers, body_bytes, stop_at, ssl_ctx, track_windows)
+def _merge_worker_results(
+    results: List[Tuple[List[float], Counter[str], Counter[str], Counter[str], List[Tuple[float, float, bool]], Optional[float], Optional[float]]],
+    track_windows: bool,
+) -> Tuple[List[float], Counter[str], Counter[str], Counter[str], List[Tuple[float, float, bool]], Optional[float], Optional[float]]:
+    latencies: List[float] = []
+    status_counts: Counter[str] = Counter()
+    biz_errors: Counter[str] = Counter()
+    transport_errors: Counter[str] = Counter()
+    slice_samples: List[Tuple[float, float, bool]] = []
+    first_start: Optional[float] = None
+    last_end: Optional[float] = None
+    for local_lat, local_statuses, local_biz, local_tx, local_slices, w_first, w_last in results:
+        latencies.extend(local_lat)
+        status_counts.update(local_statuses)
+        biz_errors.update(local_biz)
+        transport_errors.update(local_tx)
+        if track_windows:
+            slice_samples.extend(local_slices)
+        if w_first is not None and (first_start is None or w_first < first_start):
+            first_start = w_first
+        if w_last is not None and (last_end is None or w_last > last_end):
+            last_end = w_last
+    return latencies, status_counts, biz_errors, transport_errors, slice_samples, first_start, last_end
+
+
+def _run_process_group_worker(
+    spec: Dict[str, Any],
+    parsed,
+    path: str,
+    headers: Dict[str, str],
+    body_bytes: Optional[bytes],
+    duration_seconds: float,
+    threads_in_proc: int,
+    track_windows: bool,
+    ready_queue: Any,
+    start_event: Any,
+    result_queue: Any,
+) -> None:
+    try:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        ssl_ctx = build_ssl_context(ca_file=spec["caFile"], trust_leaf=spec["trustLeaf"], insecure=spec["insecure"]) if parsed.scheme == "https" else None
+        ready_queue.put({"ready": True})
+    except Exception as exc:
+        ready_queue.put({"error": f"{type(exc).__name__}: {exc}"})
+        return
+
+    if not start_event.wait(timeout=30.0):
+        return
+
+    try:
+        first_wall = time.time()
+        stop_at = time.monotonic() + duration_seconds
+        if threads_in_proc <= 1:
+            merged = _run_worker_loop(spec, parsed, path, headers, body_bytes, stop_at, ssl_ctx, track_windows)
+        else:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=threads_in_proc) as pool:
+                futures = [
+                    pool.submit(_run_worker_loop, spec, parsed, path, headers, body_bytes, stop_at, ssl_ctx, track_windows)
+                    for _ in range(threads_in_proc)
+                ]
+                merged = _merge_worker_results([fut.result() for fut in futures], track_windows)
+        last_wall = time.time()
+        result_queue.put({"result": merged, "firstWall": first_wall, "lastWall": last_wall})
+    except Exception as exc:
+        result_queue.put({"error": f"{type(exc).__name__}: {exc}"})
+
+
+def _close_mp_queue(q: Any) -> None:
+    for method in ("close", "cancel_join_thread"):
+        fn = getattr(q, method, None)
+        if callable(fn):
+            try:
+                fn()
+            except Exception:
+                pass
 
 
 def _run_stage(
@@ -395,7 +486,6 @@ def _run_stage(
     if spec["connectionMode"] == "cold-tls":
         headers["Connection"] = "close"
 
-    stop_at = time.monotonic() + duration_seconds
     latencies: List[float] = []
     status_counts: Counter[str] = Counter()
     biz_errors: Counter[str] = Counter()
@@ -403,33 +493,135 @@ def _run_stage(
     slice_samples: List[Tuple[float, float, bool]] = []
     first_start: Optional[float] = None
     last_end: Optional[float] = None
-    start_wall = time.time()
 
-    if spec.get("workerMode") == "process" and workers > 1:
-        worker_args = (spec, parsed, path, headers, body_bytes, stop_at, track_windows)
-        with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as pool:
-            results = list(pool.map(_run_process_worker, [worker_args] * workers))
+    configured_procs = int(spec.get("workerProcesses") or 0)
+    num_procs = min(workers, configured_procs if configured_procs > 0 else (os.cpu_count() or 4)) if (spec.get("workerMode") == "process" and workers > 1) else 1
+
+    if num_procs > 1:
+        base, rem = divmod(workers, num_procs)
+        thread_counts = [base + (1 if idx < rem else 0) for idx in range(num_procs)]
+
+        mp_ctx = multiprocessing.get_context("spawn")
+        ready_queue = mp_ctx.Queue()
+        start_event = mp_ctx.Event()
+        result_queue = mp_ctx.Queue()
+        started_procs: List[Any] = []
+        start_wall = time.time()
+        end_wall = start_wall
+        try:
+            for threads_in_proc in thread_counts:
+                proc = mp_ctx.Process(
+                    target=_run_process_group_worker,
+                    args=(spec, parsed, path, headers, body_bytes, duration_seconds, threads_in_proc, track_windows, ready_queue, start_event, result_queue),
+                )
+                proc.start()
+                started_procs.append(proc)
+
+            ready_deadline = time.monotonic() + 30.0
+            ready_count = 0
+            while ready_count < num_procs:
+                remaining = ready_deadline - time.monotonic()
+                if remaining <= 0:
+                    raise RuntimeError("Timed out waiting for worker processes to initialize")
+                try:
+                    msg = ready_queue.get(timeout=min(0.2, remaining))
+                except queue.Empty:
+                    for proc in started_procs:
+                        if proc.exitcode is not None:
+                            try:
+                                err_msg = ready_queue.get_nowait()
+                                if isinstance(err_msg, dict) and "error" in err_msg:
+                                    raise RuntimeError(f"Process worker init failed: {err_msg['error']}")
+                            except queue.Empty:
+                                pass
+                            raise RuntimeError(f"Process worker exited prematurely during init (exitcode={proc.exitcode})")
+                    continue
+                if isinstance(msg, dict) and "error" in msg:
+                    raise RuntimeError(f"Process worker init failed: {msg['error']}")
+                ready_count += 1
+
+            start_event.set()
+            start_wall = time.time()
+            results = []
+            first_walls: List[float] = []
+            last_walls: List[float] = []
+            queue_timeout = max(5.0, duration_seconds + float(spec["timeoutSeconds"]) + 30.0)
+            result_deadline = time.monotonic() + queue_timeout
+            while len(results) < num_procs:
+                remaining = result_deadline - time.monotonic()
+                if remaining <= 0:
+                    raise RuntimeError("Timed out waiting for process worker result")
+                try:
+                    msg = result_queue.get(timeout=min(0.5, remaining))
+                except queue.Empty:
+                    for proc in started_procs:
+                        if proc.exitcode not in (None, 0):
+                            try:
+                                err_msg = result_queue.get_nowait()
+                                if isinstance(err_msg, dict) and "error" in err_msg:
+                                    raise RuntimeError(f"Process worker failed: {err_msg['error']}")
+                            except queue.Empty:
+                                pass
+                            raise RuntimeError(f"Process worker crashed (exitcode={proc.exitcode})")
+                    if all(proc.exitcode is not None for proc in started_procs) and result_queue.empty():
+                        time.sleep(0.05)
+                        try:
+                            msg = result_queue.get_nowait()
+                        except queue.Empty:
+                            raise RuntimeError("Worker process exited without returning a result")
+                    else:
+                        continue
+                if isinstance(msg, dict) and "error" in msg:
+                    raise RuntimeError(f"Process worker failed: {msg['error']}")
+                results.append(msg["result"])
+                if msg.get("firstWall") is not None:
+                    first_walls.append(float(msg["firstWall"]))
+                if msg.get("lastWall") is not None:
+                    last_walls.append(float(msg["lastWall"]))
+            if first_walls:
+                start_wall = min(first_walls)
+            if last_walls:
+                end_wall = max(last_walls)
+            else:
+                end_wall = time.time()
+        except BaseException:
+            for proc in started_procs:
+                if proc.is_alive():
+                    try:
+                        proc.terminate()
+                    except Exception:
+                        pass
+            raise
+        finally:
+            _close_mp_queue(ready_queue)
+            _close_mp_queue(result_queue)
+            join_deadline = time.monotonic() + 3.0
+            for proc in started_procs:
+                wait_left = max(0.05, join_deadline - time.monotonic())
+                proc.join(timeout=wait_left)
+            for proc in started_procs:
+                if proc.is_alive():
+                    proc.terminate()
+                    proc.join(timeout=0.5)
+                if proc.is_alive():
+                    proc.kill()
+                    proc.join(timeout=2.0)
+                try:
+                    proc.close()
+                except Exception:
+                    pass
+        latencies, status_counts, biz_errors, transport_errors, slice_samples, first_start, last_end = _merge_worker_results(results, track_windows)
     else:
+        stop_at = time.monotonic() + duration_seconds
+        start_wall = time.time()
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
             futures = [
                 pool.submit(_run_worker_loop, spec, parsed, path, headers, body_bytes, stop_at, ssl_ctx, track_windows)
                 for _ in range(workers)
             ]
             results = [fut.result() for fut in futures]
-
-    for local_lat, local_statuses, local_biz, local_tx, local_slices, w_first, w_last in results:
-        latencies.extend(local_lat)
-        status_counts.update(local_statuses)
-        biz_errors.update(local_biz)
-        transport_errors.update(local_tx)
-        if track_windows:
-            slice_samples.extend(local_slices)
-        if w_first is not None and (first_start is None or w_first < first_start):
-            first_start = w_first
-        if w_last is not None and (last_end is None or w_last > last_end):
-            last_end = w_last
-
-    end_wall = time.time()
+        end_wall = time.time()
+        latencies, status_counts, biz_errors, transport_errors, slice_samples, first_start, last_end = _merge_worker_results(results, track_windows)
     biz_window = max(0.001, (last_end - first_start) if (first_start is not None and last_end is not None) else duration_seconds)
     total_ok = sum(int(v) for k, v in status_counts.items() if k == "200") - sum(biz_errors.values())
     total_ok = max(0, total_ok)
@@ -535,6 +727,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--timeout", type=float, help="Per-request timeout seconds")
     parser.add_argument("--body-check", choices=["auto", "fast", "json"], help="Response error extraction mode (default: auto)")
     parser.add_argument("--worker-mode", choices=["thread", "process"], help="Worker pool mode (default: thread)")
+    parser.add_argument("--worker-processes", type=int, help="Number of worker processes in process mode (0 = auto)")
     parser.add_argument("--apm-url", help="Platform Prometheus base URL (e.g. https://apm.example.com/prometheus/)")
     parser.add_argument("--apm-auth-file", help="0600 file containing user:password for APM BasicAuth")
     parser.add_argument("--apm-idle-seconds", type=int, help="Pre-load idle APM baseline duration in seconds")

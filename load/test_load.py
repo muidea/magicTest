@@ -357,6 +357,144 @@ class LoadSuiteTests(unittest.TestCase):
         self.assertIsNone(run_load._extract_biz_error(b"<html><body>ok</body></html>" + b" " * 20000, mode="fast"))
         self.assertIsNone(run_load._extract_biz_error(b"<html><body>ok</body></html>", mode="auto"))
 
+    def test_process_hybrid_mode_auto_explicit_and_validation(self):
+        with self.assertRaisesRegex(ValueError, "workerProcesses"):
+            run_load.main([
+                "--url", "https://panel.example.com/",
+                "--worker-mode", "process",
+                "--worker-processes", "-1",
+                "--dry-run",
+            ])
+
+        target = _MockTargetServer()
+        self.addCleanup(target.close)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            out_auto = root / "proc-auto"
+            rc = run_load.main([
+                "--url", target.url,
+                "--mode", "steady",
+                "--concurrency", "4",
+                "--duration", "0.25",
+                "--worker-mode", "process",
+                "--output", str(out_auto),
+            ])
+            self.assertEqual(rc, 0)
+            report_auto = json.loads((out_auto / "report.json").read_text(encoding="utf-8"))
+            self.assertEqual(report_auto["spec"]["workerMode"], "process")
+            self.assertEqual(report_auto["spec"]["workerProcesses"], 0)
+            stage_auto = report_auto["stages"][0]
+            self.assertEqual(stage_auto["concurrency"], 4)
+            self.assertGreater(stage_auto["successfulRequests"], 0)
+            self.assertEqual(stage_auto["failedRequests"], 0)
+            self.assertGreater(stage_auto["businessWindowSeconds"], 0.1)
+            self.assertLess(stage_auto["endTimestamp"] - stage_auto["startTimestamp"], 2.0)
+
+            out_explicit = root / "proc-explicit"
+            rc = run_load.main([
+                "--url", target.url,
+                "--mode", "steady",
+                "--concurrency", "5",
+                "--duration", "0.25",
+                "--worker-mode", "process",
+                "--worker-processes", "2",
+                "--output", str(out_explicit),
+            ])
+            self.assertEqual(rc, 0)
+            report_explicit = json.loads((out_explicit / "report.json").read_text(encoding="utf-8"))
+            self.assertEqual(report_explicit["spec"]["workerProcesses"], 2)
+            stage_explicit = report_explicit["stages"][0]
+            self.assertEqual(stage_explicit["concurrency"], 5)
+            self.assertGreater(stage_explicit["successfulRequests"], 0)
+            self.assertEqual(stage_explicit["failedRequests"], 0)
+            self.assertGreater(stage_explicit["businessWindowSeconds"], 0.1)
+
+            # workerProcesses > concurrency clamps safely + num_procs == 1 fallback + aging across procs
+            out_aging = root / "proc-aging"
+            rc = run_load.main([
+                "--url", target.url,
+                "--mode", "aging",
+                "--concurrency", "3",
+                "--duration", "0.25",
+                "--window-seconds", "0.1",
+                "--worker-mode", "process",
+                "--worker-processes", "8",
+                "--output", str(out_aging),
+            ])
+            self.assertEqual(rc, 0)
+            report_aging = json.loads((out_aging / "report.json").read_text(encoding="utf-8"))
+            self.assertGreaterEqual(len(report_aging["stages"][0].get("agingTimeline", [])), 1)
+            self.assertEqual(report_aging["stages"][0]["failedRequests"], 0)
+
+            out_single_proc = root / "proc-one"
+            rc = run_load.main([
+                "--url", target.url,
+                "--mode", "steady",
+                "--concurrency", "3",
+                "--duration", "0.15",
+                "--worker-mode", "process",
+                "--worker-processes", "1",
+                "--output", str(out_single_proc),
+            ])
+            self.assertEqual(rc, 0)
+
+    def test_worker_processes_config_validation_and_child_init_error(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            # workerMode=thread with workerProcesses > 0 rejected
+            with self.assertRaisesRegex(ValueError, "requires workerMode=process"):
+                run_load.main([
+                    "--url", "https://panel.example.com/",
+                    "--worker-mode", "thread",
+                    "--worker-processes", "4",
+                    "--dry-run",
+                ])
+
+            # null -> 0 allowed; bool / float rejected
+            cfg_null = root / "null.json"
+            cfg_null.write_text(json.dumps({"url": "https://panel.example.com/", "workerMode": "process", "workerProcesses": None}))
+            spec_null = run_load._build_spec(run_load.argparse.Namespace(
+                config=str(cfg_null), from_sim_state=None, sim_app=None, sim_scenario=None,
+                url=None, method=None, auth_mode=None, secret_file=None, mode=None,
+                concurrency=None, duration=None, window_seconds=None, connection_mode=None,
+                timeout=None, apm_url=None, apm_auth_file=None, apm_idle_seconds=None,
+                apm_settle_seconds=None, require_apm=False, body_file=None, body_check=None,
+                worker_mode=None, worker_processes=None, target_address=None, ca_file=None,
+                trust_leaf=False, insecure=False,
+            ))
+            self.assertEqual(spec_null["workerProcesses"], 0)
+
+            for bad_val in (True, 1.5, "abc"):
+                cfg_bad = root / "bad.json"
+                cfg_bad.write_text(json.dumps({"url": "https://panel.example.com/", "workerMode": "process", "workerProcesses": bad_val}))
+                with self.assertRaisesRegex(ValueError, "workerProcesses"):
+                    run_load.main(["--config", str(cfg_bad), "--dry-run"])
+
+            # Child init failure surfaces real error rather than empty BrokenBarrierError
+            missing_ca = root / "does-not-exist-ca.pem"
+            with self.assertRaisesRegex(RuntimeError, "Process worker init failed"):
+                run_load._run_stage(
+                    {
+                        "url": "https://127.0.0.1:44443/probe",
+                        "method": "GET",
+                        "targetAddress": None,
+                        "caFile": str(missing_ca),
+                        "trustLeaf": False,
+                        "insecure": False,
+                        "connectionMode": "keep-alive",
+                        "timeoutSeconds": 2.0,
+                        "bodyCheck": "auto",
+                        "workerMode": "process",
+                        "workerProcesses": 2,
+                        "bodyText": None,
+                    },
+                    workers=2,
+                    duration_seconds=0.2,
+                    auth_header=None,
+                    ssl_ctx=None,
+                    track_windows=False,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
