@@ -1,6 +1,6 @@
 # 平台条件专项用例
 
-由[唯一用例目录](~/codespace/magicTest/acceptance/platform-catalog.json)生成；完整步骤和预期见[用例表](~/codespace/magicTest/acceptance/platform-case-ledger.md)。不手工维护第二套用例正文。
+由[唯一用例目录](platform-catalog.json)生成；完整步骤和预期见[用例表](platform-case-ledger.md)。不手工维护第二套用例正文。
 
 共75条涉及专项，其中42条同时包含自动回归分项。专项缺条件不阻断常规正向或异常回归；混合用例必须全部分组都通过才算整条通过。
 

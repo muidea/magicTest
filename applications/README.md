@@ -1,6 +1,6 @@
 # 模拟应用验证与全生命周期管理套件
 
-本目录按**单应用自包含、公共引擎复用**结构组织平台 4 套标准模拟应用的完整验证资产；权威模型定义、当前设计说明与正式候选包统一维护于[模型应用资产目录](~/dataspace/magicPlatform/apps/models/README.md)。
+本目录按**单应用自包含、公共引擎复用**结构组织平台 4 套标准模拟应用的完整验证资产；权威模型定义、当前设计说明与正式候选包统一维护于模型应用资产目录（`magicPlatform/apps/models/README.md`）。
 
 ## 目录结构
 
@@ -24,10 +24,10 @@ applications/
 
 ## 四款模拟应用（单应用入口）
 
-- [设备管理套件](~/codespace/magicTest/applications/device-management/README.md)（`app_cli.py`）
-- [棋牌室预订套件](~/codespace/magicTest/applications/chess-room-booking/README.md)（`app_cli.py`）
-- [供应商库存与补货管理套件](~/codespace/magicTest/applications/vendor-managed-inventory/README.md)（`app_cli.py`）
-- [渠道会员积分中心套件](~/codespace/magicTest/applications/member-loyalty/README.md)（`app_cli.py`）
+- [设备管理套件](device-management/README.md)（`app_cli.py`）
+- [棋牌室预订套件](chess-room-booking/README.md)（`app_cli.py`）
+- [供应商库存与补货管理套件](vendor-managed-inventory/README.md)（`app_cli.py`）
+- [渠道会员积分中心套件](member-loyalty/README.md)（`app_cli.py`）
 
 ## 五阶段统一命令对照
 
@@ -41,4 +41,4 @@ applications/
 | 4. 配套数据模拟工具 | 执行单应用 HTTP 模拟接入与跨应用 MQTT 3.1.1/5.0 WSS 模拟 | `<app>/app_cli.py simulate ...` · `manage_apps.py mqtt plan` · `manage_apps.py mqtt replay ...` |
 | 5. E2E 验证 | 执行离线包摘要预检或全套 Live 联合验收并输出报告 | `manage_apps.py e2e dry-run` · `run_tests.py --target app-suite-e2e` |
 
-[返回测试项目首页](~/codespace/magicTest/README.md)
+[返回测试项目首页](../README.md)

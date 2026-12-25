@@ -214,7 +214,7 @@ def summarize(catalog, entries, suite='standard'):
 
 def render_ledger(catalog):
     lines = ['# 平台功能回归用例', '',
-             '本表由[唯一用例目录](~/codespace/magicTest/acceptance/platform-catalog.json)生成，只描述当前要求。执行结果由报告工具按当次候选另行汇总，不手改生成表。', '',
+             '本表由[唯一用例目录](platform-catalog.json)生成，只描述当前要求。执行结果由报告工具按当次候选另行汇总，不手改生成表。', '',
              f"共 {len(catalog['features'])} 类功能、{len(catalog['cases'])} 条用例，其中 {sum(c['required'] for c in catalog['cases'])} 条完整回归必需。稳定编号不可复用；用例定义不表示脚本就绪或业务验证通过。", '',
              '## 共同执行要求', '']
     lines.extend('- ' + value for value in catalog['executionRequirements'].values())
@@ -243,7 +243,7 @@ def render_special_cases(catalog):
     mixed = sum(len(c['execution']) > 1 for c in cases)
     owners = {f['id']: '、'.join(f['owners']) for f in catalog['features']}
     lines = ['# 平台条件专项用例', '',
-             '由[唯一用例目录](~/codespace/magicTest/acceptance/platform-catalog.json)生成；完整步骤和预期见[用例表](~/codespace/magicTest/acceptance/platform-case-ledger.md)。不手工维护第二套用例正文。', '',
+             '由[唯一用例目录](platform-catalog.json)生成；完整步骤和预期见[用例表](platform-case-ledger.md)。不手工维护第二套用例正文。', '',
              f'共{len(cases)}条涉及专项，其中{mixed}条同时包含自动回归分项。专项缺条件不阻断常规正向或异常回归；混合用例必须全部分组都通过才算整条通过。', '',
              '## 条件、准备与退出要求', '']
     for key, dep in catalog['specialPrerequisites'].items():
@@ -269,7 +269,7 @@ def render_abnormal_cases(catalog):
     owners = {f['id']: '、'.join(f['owners']) for f in catalog['features']}
     kind_labels = {'authorization': '故障/伪造边界', 'boundary': '破坏/超限/受损校验', 'recovery': '并发冲突与故障恢复'}
     lines = ['# 平台破坏性与异常故障验证清单', '',
-             '由[唯一用例目录](~/codespace/magicTest/acceptance/platform-catalog.json)生成；完整步骤和预期见[用例表](~/codespace/magicTest/acceptance/platform-case-ledger.md)。不手工维护第二套用例正文。', '',
+             '由[唯一用例目录](platform-catalog.json)生成；完整步骤和预期见[用例表](platform-case-ledger.md)。不手工维护第二套用例正文。', '',
              f"共{len(cases)}条破坏性及故障异常测试分项（权限故障类{counts.get('authorization', 0)}、破坏/超限类{counts.get('boundary', 0)}、并发/中断恢复类{counts.get('recovery', 0)}），其中{mixed}条同时包含条件专项分项。不产生破坏性的正向功能、只读权限隔离、正常输入拒绝与无副作用取消保留在默认常规正向验证（`standard`）；本表所列用例统一单列并通过 `platform-abnormal` 独立执行。", '',
              '## 分类与执行原则', '',
              '- 归入原则：仅包含故障注入、请求/清理中断、损坏制品/快照、进程重启、响应丢失模拟、并发写竞争、来源限流/锁定及全局边界冲突等产生破坏性或干扰性的测试。',

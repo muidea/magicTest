@@ -30,6 +30,7 @@ def resolve_platform_root(explicit: Path | str | None = None) -> Path:
         os.environ.get("MAGICPLATFORM_ROOT"),
         Path.home() / "dataspace/magicPlatform",
         MAGIC_TEST_ROOT.parent / "magicPlatform",
+        MAGIC_TEST_ROOT.parent / "magicplatform",
     ):
         found = _resolve_platform_candidate(candidate)
         if found is not None:

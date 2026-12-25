@@ -1,9 +1,9 @@
 # 渠道会员积分中心验证与生命周期套件（`member-loyalty`）
 
-本目录集中维护**渠道会员积分中心**模拟应用的离线校验与构包脚本、安装部署适配、HTTP/MQTT 模拟工具与 E2E 编排入口；权威模型定义、当前设计说明与候选包归档于 [渠道会员积分中心模型资产](~/dataspace/magicPlatform/apps/models/member-loyalty/README.md)。本应用与 `vendor-managed-inventory` 仅通过外部业务编码（`externalStoreCode`/`externalOrderNo`）松耦合联动。
+本目录集中维护**渠道会员积分中心**模拟应用的离线校验与构包脚本、安装部署适配、HTTP/MQTT 模拟工具与 E2E 编排入口；权威模型定义、当前设计说明与候选包归档于 渠道会员积分中心模型资产（`magicPlatform/apps/models/member-loyalty/README.md`）。本应用与 `vendor-managed-inventory` 仅通过外部业务编码（`externalStoreCode`/`externalOrderNo`）松耦合联动。
 
-- 统一入口：[app_cli.py](~/codespace/magicTest/applications/member-loyalty/app_cli.py) / 声明与适配：[app_spec.py](~/codespace/magicTest/applications/member-loyalty/app_spec.py) / MQTT 场景：[mqtt_scenario.py](~/codespace/magicTest/applications/member-loyalty/mqtt_scenario.py)
-- 底层工具：[tooling/package_tool.py](~/codespace/magicTest/applications/member-loyalty/tooling/package_tool.py) · [tooling/package_codec_test.go.txt](~/codespace/magicTest/applications/member-loyalty/tooling/package_codec_test.go.txt) · [tooling/simulation_tool.py](~/codespace/magicTest/applications/member-loyalty/tooling/simulation_tool.py)
+- 统一入口：[app_cli.py](app_cli.py) / 声明与适配：[app_spec.py](app_spec.py) / MQTT 场景：[mqtt_scenario.py](mqtt_scenario.py)
+- 底层工具：[tooling/package_tool.py](tooling/package_tool.py) · [tooling/package_codec_test.go.txt](tooling/package_codec_test.go.txt) · [tooling/simulation_tool.py](tooling/simulation_tool.py)
 
 ## 1. 应用资产与能力概览
 
@@ -52,4 +52,4 @@ python3 -B applications/member-loyalty/app_cli.py mqtt replay --namespace panel 
 python3 -B applications/member-loyalty/app_cli.py e2e dry-run
 ```
 
-[返回模拟应用总览](~/codespace/magicTest/applications/README.md)
+[返回模拟应用总览](../README.md)

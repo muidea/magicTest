@@ -1,6 +1,6 @@
 # 平台破坏性与异常故障验证清单
 
-由[唯一用例目录](~/codespace/magicTest/acceptance/platform-catalog.json)生成；完整步骤和预期见[用例表](~/codespace/magicTest/acceptance/platform-case-ledger.md)。不手工维护第二套用例正文。
+由[唯一用例目录](platform-catalog.json)生成；完整步骤和预期见[用例表](platform-case-ledger.md)。不手工维护第二套用例正文。
 
 共28条破坏性及故障异常测试分项（权限故障类1、破坏/超限类12、并发/中断恢复类15），其中20条同时包含条件专项分项。不产生破坏性的正向功能、只读权限隔离、正常输入拒绝与无副作用取消保留在默认常规正向验证（`standard`）；本表所列用例统一单列并通过 `platform-abnormal` 独立执行。
 

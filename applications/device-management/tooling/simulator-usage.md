@@ -2,7 +2,7 @@
 
 ## 最新 V3 闭环模式
 
-入口为 [simulator.py](~/codespace/magicTest/applications/device-management/tooling/simulator.py)，通过 Gateway 24 项标准开放能力与独立订阅 ApiKey 运行（并可附加 `--action-url` / `--action-token-file` 调用 Apps EntityAction 完成全业务闭环），**不直接创建 `alarm`（`alarm_create` 保持关闭），不经普通 `device_update` 改写 `lifecycleStatus`**，`maintenance` 工单不再手工传 `code`（由内置 `codeGenerator` 自动生成 `MNT-*`）：
+入口为 [simulator.py](simulator.py)，通过 Gateway 24 项标准开放能力与独立订阅 ApiKey 运行（并可附加 `--action-url` / `--action-token-file` 调用 Apps EntityAction 完成全业务闭环），**不直接创建 `alarm`（`alarm_create` 保持关闭），不经普通 `device_update` 改写 `lifecycleStatus`**，`maintenance` 工单不再手工传 `code`（由内置 `codeGenerator` 自动生成 `MNT-*`）：
 
 - **`live-stream-v1`（默认实时工况流）**：使用 `seed` 初始化 7 区域、3 分类、12 台初始 `standby` 设备（含 8 在线 / 2 离线 / 2 未知心跳与 6 项工业台账字段）与 4 条初始 `open` 维保工单；使用 `backfill` / `live-stream --cycles N` 生成近 24 小时 192 条基线监测及后续 4 场景轮替实时脉冲（平稳运行、`78.5°C / 94% / 5.1 mm/s` 渐变越界触发后端派生告警、`DEV-005` 失联断线制造 `connectNulls: false` 断点、重连恢复在线）。当配置 EntityAction 令牌时，自动执行 `activate`/`standby`/`enter-maintenance`/`retire`、告警 `acknowledge` → 关联 `alarm` 派发维保工单 → 工单 `open -> in_progress -> verified -> closed` 与取消 `canceled` → 设备恢复与告警 `resolve` 全业务闭环，并校验退役拒写、跨设备告警拒写、未填 `completedAt` 拒绝验收、陈旧版本冲突等负例。
 - **`replay-v3`（固定基线回归模式）**：使用 `--scenario replay-v3` 与 `replay` 子命令在固定 UTC 窗口 `[2026-10-24T00:00:00Z, 2026-10-24T04:00:00Z)` 执行 10 条门槛样本，等待异步 `CreateEffect` 完成后自动核对幂等重报不重复入库、同键改值拒绝（`HTTP 409` / 冲突码）以及后端派生 9 条 `DTA-*` 告警（逐条校验 `metric`/`observedValue`/`ruleKey`/`severity`/`occurredAt` 与 `major 3 / critical 2 / minor 4`）。
@@ -26,7 +26,7 @@ python3 -I ~/codespace/magicTest/applications/device-management/tooling/simulato
 
 ## 历史运行参考（2026-10-24 V2）
 
-原清空重部署后的运行配置与凭据说明保留于本机运行状态。入口为 [simulator.py](~/codespace/magicTest/applications/device-management/tooling/simulator.py)，使用Python 3标准库及支持partial-chain验证的本机OpenSSL。认证仅需订阅ApiKey，无需管理员账号、Cookie、安装ID或管理合同快照。默认服务为 `https://panel.local.vpc/api/v1/gateway/services/device_management_service`。
+原清空重部署后的运行配置与凭据说明保留于本机运行状态。入口为 [simulator.py](simulator.py)，使用Python 3标准库及支持partial-chain验证的本机OpenSSL。认证仅需订阅ApiKey，无需管理员账号、Cookie、安装ID或管理合同快照。默认服务为 `https://panel.local.vpc/api/v1/gateway/services/device_management_service`。
 
 ## 1. 继续现有运行
 
@@ -143,11 +143,11 @@ init生成的config与plan必须成对保留。需要定制时，优先用init�
 | run.qps | 默认串行2QPS，最大10QPS |
 | run.journalDirectory | 本run本机运行目录，不能与另一个run混用 |
 
-固定传输限制为单请求30秒、响应最大4MiB。完整字段约束见[配置实现](~/codespace/magicTest/applications/device-management/tooling/simulator/config.py)。不要把其他run的配置、plan或journal拼接使用。
+固定传输限制为单请求30秒、响应最大4MiB。完整字段约束见[配置实现](simulator/config.py)。不要把其他run的配置、plan或journal拼接使用。
 
 当前验收run历史T0为 `2026-10-24T11:00:00.000Z`，W0为 `[2026-10-23T11:00:00.000Z, 2026-10-24T11:00:00.000Z)`，上海时间对应前一日19:00至当日19:00。该窗随计划冻结，不随再次启动平移。页面“最近24小时”随查看时间移动，因此不能永远期待其显示492条历史记录；需要核对固定基准时，按W0筛选。后续collect使用实际UTC时间。fixed-history-v1固定T0为 `2026-10-14T12:00:00Z`，仅适合固定历史对照，不适合当前时间大屏。
 
-标准实体datetime回读采用ORM明确约定的UTC文本 `YYYY-MM-DD HH:mm:ss.SSS`；模拟器只对六个已知时间字段转为RFC3339 UTC。配置/生成输入仍须显式时区，不根据本机时区猜测，依据见[UTC序列化](~/codespace/magicOrm/internal/utils/datetime.go)。
+标准实体datetime回读采用ORM明确约定的UTC文本 `YYYY-MM-DD HH:mm:ss.SSS`；模拟器只对六个已知时间字段转为RFC3339 UTC。配置/生成输入仍须显式时区，不根据本机时区猜测，依据见UTC序列化（`magicOrm/internal/utils/datetime.go`）。
 
 | 运行目录文件 | 作用 |
 | --- | --- |
@@ -181,8 +181,8 @@ init生成的config与plan必须成对保留。需要定制时，优先用init�
 
 ## 7. 验证范围与材料
 
-当前重配的录入、1轮采集、双轮完整Gateway回读和独立公式核对见本轮证据（历史临时归档已清理）。以下更新/恢复及测试描述属于重置前证据：模拟器验收（历史临时归档已清理）。27项本机工具回归覆盖恢复、互斥、未知结果停写、大整数及HTTPS边界，测试入口见[工具目录](~/codespace/magicTest/applications/device-management/tooling/README.md)。
+当前重配的录入、1轮采集、双轮完整Gateway回读和独立公式核对见本轮证据（历史临时归档已清理）。以下更新/恢复及测试描述属于重置前证据：模拟器验收（历史临时归档已清理）。27项本机工具回归覆盖恢复、互斥、未知结果停写、大整数及HTTPS边界，测试入口见[工具目录](README.md)。
 
 后续带数据十页核对（历史临时归档已清理）与旧页面状态快照均保留于原资料仓 Git 历史。当前仍按最新实例与全功能回归口径验收。Gateway回读、独立Apps核对和浏览器验收分别记录，Apps/Bearer工具不属于模拟器认证前提。运行数据、密钥、日志、验收证据均不进入模型ZIP。
 
-[返回工具入口](~/codespace/magicTest/applications/device-management/tooling/README.md) · [返回设备管理](~/codespace/magicTest/applications/device-management/README.md)
+[返回工具入口](README.md) · [返回设备管理](../README.md)

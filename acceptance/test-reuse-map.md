@@ -1,8 +1,8 @@
 # 回归脚本复用要求
 
-用例定义、必要性、操作与预期唯一维护在[用例目录](~/codespace/magicTest/acceptance/platform-catalog.json)，可读表、[异常测试清单](~/codespace/magicTest/acceptance/platform-abnormal-cases.md)和[条件专项清单](~/codespace/magicTest/acceptance/platform-special-cases.md)均由[生成工具](~/codespace/magicTest/tools/platform_acceptance.py)生成，execution分组只维护在同一目录中。当前为71类功能、245条必需用例；两个模拟应用单列。
+用例定义、必要性、操作与预期唯一维护在[用例目录](platform-catalog.json)，可读表、[异常测试清单](platform-abnormal-cases.md)和[条件专项清单](platform-special-cases.md)均由[生成工具](../tools/platform_acceptance.py)生成，execution分组只维护在同一目录中。当前为71类功能、245条必需用例；两个模拟应用单列。
 
-具体候选文件、统一入口target及限制维护在[资产清单](~/codespace/magicTest/regression/inventory.json)，用[只读导航工具](~/codespace/magicTest/regression_inventory.py)查看。候选文件存在不表示本用例已有完整脚本；源码回归、隔离集成、浏览器及部署业务证据分别表达。
+具体候选文件、统一入口target及限制维护在[资产清单](../regression/inventory.json)，用[只读导航工具](../regression_inventory.py)查看。候选文件存在不表示本用例已有完整脚本；源码回归、隔离集成、浏览器及部署业务证据分别表达。
 
 | 用例范围 | 复用责任项目 | 脚本必须证明的独立边界 |
 | --- | --- | --- |
@@ -23,8 +23,8 @@
 
 未配套声明应按当前预检明确拒绝；真正运行的正例仍需正式保存／发布／安装后由真实生产者触发，并通过公开owner回读。缺脚本、配置、明确预算、自然期限或故障装置记受阻，不以mock、退出码0、健康200或新建成功样本填补。
 
-复用脚本前核对当前API／SDK、原主体、精确安装与数据归属、预算、断言和清理。历史业务脚本未经核对不能复用；平台常规使用[magicTest统一入口](~/codespace/magicTest/run_tests.py)的`platform-standard`，破坏性异常测试使用`platform-abnormal`独立入口，均由[编排工具](~/codespace/magicTest/regression/run_standard.py)自动采集基线、执行、清理和报告，配置见[工具说明](~/codespace/magicTest/README.md)。缺脚本／夹具／正式角色的常规项保留受阻，不转入专项；当前运行的缺口和证据归其登记目录，本表不累计现场通过数。
+复用脚本前核对当前API／SDK、原主体、精确安装与数据归属、预算、断言和清理。历史业务脚本未经核对不能复用；平台常规使用[magicTest统一入口](../run_tests.py)的`platform-standard`，破坏性异常测试使用`platform-abnormal`独立入口，均由[编排工具](../regression/run_standard.py)自动采集基线、执行、清理和报告，配置见[工具说明](../README.md)。缺脚本／夹具／正式角色的常规项保留受阻，不转入专项；当前运行的缺口和证据归其登记目录，本表不累计现场通过数。
 
-身份／模板分项复用[当前身份执行器](~/codespace/magicTest/regression/identity_cases.cjs)：正式首次改密和错误密码页面、同租户CAS会话目录、BFF原凭据精确退出、模板实际授权／上限／撤回。CAS OAuth会话查询须使用同租户审计主体，不能以平台跨租户治理身份替代；模板撤回须证明来源并集保留和独有权限消失。此映射不表示其他身份分项已完成。
+身份／模板分项复用[当前身份执行器](../regression/identity_cases.cjs)：正式首次改密和错误密码页面、同租户CAS会话目录、BFF原凭据精确退出、模板实际授权／上限／撤回。CAS OAuth会话查询须使用同租户审计主体，不能以平台跨租户治理身份替代；模板撤回须证明来源并集保留和独有权限消失。此映射不表示其他身份分项已完成。
 
-注册使用[匿名租户执行器](~/codespace/magicTest/regression/registration_cases.cjs)，会话策略使用[策略与BFF期限执行器](~/codespace/magicTest/regression/session_cases.cjs)，作者样例使用[脚本执行器](~/codespace/magicTest/regression/script_cases.cjs)，通知使用[owner与门户执行器](~/codespace/magicTest/regression/notification_cases.cjs)。同环境整组执行由编排工具本机排他锁串行协调；聚合退役回执可用于已审查的子资源清理核销，但必须关联原身份、保留原失败并独立确认目录不存在，不能将子查询403当作清理成功。
+注册使用[匿名租户执行器](../regression/registration_cases.cjs)，会话策略使用[策略与BFF期限执行器](../regression/session_cases.cjs)，作者样例使用[脚本执行器](../regression/script_cases.cjs)，通知使用[owner与门户执行器](../regression/notification_cases.cjs)。同环境整组执行由编排工具本机排他锁串行协调；聚合退役回执可用于已审查的子资源清理核销，但必须关联原身份、保留原失败并独立确认目录不存在，不能将子查询403当作清理成功。

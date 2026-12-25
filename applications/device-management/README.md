@@ -1,9 +1,9 @@
 # 设备管理验证与生命周期套件（`device-management`）
 
-本目录集中维护**设备管理**模拟应用的全部验证夹具、离线校验与构包脚本、安装部署适配、HTTP/MQTT 模拟工具与 E2E 编排入口；权威模型定义、当前设计说明与候选包归档于 [设备管理模型资产](~/dataspace/magicPlatform/apps/models/device-management/README.md)。
+本目录集中维护**设备管理**模拟应用的全部验证夹具、离线校验与构包脚本、安装部署适配、HTTP/MQTT 模拟工具与 E2E 编排入口；权威模型定义、当前设计说明与候选包归档于 设备管理模型资产（`magicPlatform/apps/models/device-management/README.md`）。
 
-- 统一入口：[app_cli.py](~/codespace/magicTest/applications/device-management/app_cli.py) / 声明与适配：[app_spec.py](~/codespace/magicTest/applications/device-management/app_spec.py) / MQTT 场景：[mqtt_scenario.py](~/codespace/magicTest/applications/device-management/mqtt_scenario.py)
-- 夹具与工具文档：[fixtures/README.md](~/codespace/magicTest/applications/device-management/fixtures/README.md) · [threshold-v3/README.md](~/codespace/magicTest/applications/device-management/fixtures/threshold-v3/README.md) · [tooling/README.md](~/codespace/magicTest/applications/device-management/tooling/README.md) · [simulator-usage.md](~/codespace/magicTest/applications/device-management/tooling/simulator-usage.md)
+- 统一入口：[app_cli.py](app_cli.py) / 声明与适配：[app_spec.py](app_spec.py) / MQTT 场景：[mqtt_scenario.py](mqtt_scenario.py)
+- 夹具与工具文档：[fixtures/README.md](fixtures/README.md) · [threshold-v3/README.md](fixtures/threshold-v3/README.md) · [tooling/README.md](tooling/README.md) · [simulator-usage.md](tooling/simulator-usage.md)
 
 ## 1. 应用资产与能力概览
 
@@ -52,4 +52,4 @@ python3 -B applications/device-management/app_cli.py mqtt replay --namespace pan
 python3 -B applications/device-management/app_cli.py e2e dry-run
 ```
 
-[返回模拟应用总览](~/codespace/magicTest/applications/README.md)
+[返回模拟应用总览](../README.md)

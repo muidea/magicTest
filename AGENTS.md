@@ -33,7 +33,8 @@
 - magicRunner — https://github.com/muidea/magicRunner.git：应用定义、部署、Apps／Gateway／BFF 接口。
 - magicCas — https://github.com/muidea/magicCas.git、magicBase — https://github.com/muidea/magicBase.git、magicFile — https://github.com/muidea/magicFile.git：各自事实的正式核验入口。
 - magicWebPortal — https://github.com/muidea/magicWebPortal.git：真实交互与响应式页面。
-- magicPlatform — https://github.com/muidea/magicPlatform.git：权威应用模型资产（`apps/models/`）、候选制品、部署入口、平台文档与仓库治理检查；本仓独立承载 `acceptance/`、`applications/`、`tools/`、`regression/` 与本地 `reports/`，跨环境仅需 `magicPlatform` 与 `magicTest` 即可完成部署后验证。
+- magicPlatform — https://github.com/muidea/magicPlatform.git：内部平台总控仓库，维护权威应用模型资产（`apps/models/`）、候选制品、开发态部署入口、平台内部文档与治理检查；本仓独立承载 `acceptance/`、`applications/`、`tools/`、`regression/` 与本地 `reports/`，跨环境仅需 `magicPlatform` 与 `magicTest` 即可完成部署后验证。
+- zhiweave-deploy — https://github.com/mulife-dev/zhiweave-deploy.git 与 zhiweave-examples — https://github.com/mulife-dev/zhiweave-examples.git：对外公开发布仓库（MIT，`master`），只承载公开说明文档与正式发布交付物，不作为内部测试输入或存放 `magicTest` 相关开发过程文件。
 
 ## 结构、编码与验证
 
