@@ -1,36 +1,38 @@
-const crypto = require('node:crypto');
 const { isDeepStrictEqual: same } = require('node:util');
 const provider = require('./native_provider_access_cases.cjs');
 const { packageContent } = require('./owner_transport.cjs');
 const { archive } = require('./native_package_cases.cjs');
 const packages = '/panel/application/deployment-packages/';
-async function build(h, builtinKind) {
+
+async function importProvider(h, kind) {
   await require('./delivery_cases.cjs').fixture(h);
-  const input = { builtinKind, applicationUuid: crypto.randomBytes(16).toString('hex'), releaseVersion: '1.0.0' };
-  const before = await h.directory(h.admin, packages), preview = (await h.ok(h.admin, 'POST', packages + 'builds/preview', input)).value;
-  h.check('Maintained provider preflight resolves exact current image/config and initial startup contract', provider.providerPreview(preview, builtinKind, input.applicationUuid), preview);
-  const r = { kind: 'native-provider-probe', phase: 'intent', origin: h.admin.origin, actorIdentity: structuredClone(h.admin.identity),
-    applicationUuid: input.applicationUuid, commands: [], preexistingIds: before.map(v => v.id) };
-  h.state.resources.push(r); h.persist();
-  const c = { method: 'POST', route: packages + 'builds/', body: { ...input, expectedBuildDigest: preview.buildDigest }, origin: h.admin.origin,
-    actorIdentity: structuredClone(h.admin.identity), outcome: 'unknown' };
-  r.commands.push(c); h.persist(); c.response = await h.api(h.admin, c.method, c.route, c.body); r.package = c.response.data?.value; h.persist();
-  await provider.reconcileBuild(h, r);
-  h.check('Built provider package is the exact new independently confirmed immutable owner resource', r.packageAcknowledged === true && c.outcome === 'confirmed');
-  r.phase = 'created'; h.persist();
+  const { r, built } = await provider.importProviderPackage(h, kind);
   const response = await packageContent(h.admin, packages + r.package.id + '/content', h.observe);
   h.check('Provider download is a real complete original ZIP', response.status === 200 && Buffer.isBuffer(response.data.bytes));
   const files = archive(response.data.bytes), runtime = files['deployment/native-runtime.json'];
-  const kind = builtinKind === 'magicBase' ? 'modelExecution' : 'modelGateway', component = builtinKind === 'magicBase' ? 'base' : 'gateway';
-  h.check('Frozen provider runtime consumes only maintained runtime startup, exact component image and owned data mount',
-    runtime.apiVersion === 'magic.native-runtime/v1' && runtime.applicationRef.uuid === input.applicationUuid &&
-    runtime.runtimeProvider?.kind === kind && runtime.runtimeProvider.componentRef === component && runtime.runtimeProvider.startupContract === 'magic.runtime-startup/v1' &&
-    runtime.components.length === 1 && runtime.components[0].key === component && runtime.components[0].image?.digest === preview.components[0].imageDigest, runtime);
+  const component = runtime.components?.[0];
+  const sectionIds = (runtime.install?.sections || []).map(s => s.id);
+  h.check('Imported provider runtime preserves fixed identity, non-root read-only baseline, tuning sections and exact image digest',
+    runtime.apiVersion === 'magic.native-runtime/v1' &&
+    runtime.applicationRef.uuid === built.applicationUuid &&
+    runtime.applicationRef.name === built.applicationName &&
+    runtime.runtimeProvider?.kind === built.providerKind &&
+    runtime.runtimeProvider.componentRef === built.componentKey &&
+    runtime.runtimeProvider.startupContract === 'magic.runtime-startup/v1' &&
+    runtime.components.length === 1 &&
+    component.key === built.componentKey &&
+    component.user === '65532:65532' &&
+    component.readOnly === true &&
+    Array.isArray(component.capDrop) && component.capDrop.includes('ALL') &&
+    component.environment?.MAGICENGINE_ENV?.literal === 'production' &&
+    sectionIds.includes('resources') && sectionIds.includes('observability') &&
+    component.image?.digest === built.imageDigest, runtime);
   return r;
 }
+
 async function builtins(h) {
   for (const kind of ['magicBase', 'magicGateway']) {
-    const r = await build(h, kind);
+    const r = await importProvider(h, kind);
     await provider.cleanup(h, r);
   }
   h.observe({
@@ -39,8 +41,9 @@ async function builtins(h) {
     excluded: 'Dynamic secondary provider deployment beyond the single-machine platform runtime remains excluded by confirmed single-machine v1 scope [B].',
   });
 }
+
 async function scopes(h) {
-  const r = await build(h, 'magicBase'), requests = '/panel/application/deployment-requests/';
+  const r = await importProvider(h, 'magicBase'), requests = '/panel/application/deployment-requests/';
   const commands = require('./scenario_commands.cjs');
   try {
     const body = { sourceKind: 'deployment-package', packageId: r.package.id, expectedDigest: r.package.packageDigest,
@@ -66,7 +69,8 @@ async function scopes(h) {
     excluded: 'Dynamic multi-host provider deployments and cross-host dispatch remain excluded by confirmed single-machine v1 scope [B].',
   });
 }
+
 const handlers = { 'F025-001': builtins, 'F025-003': scopes };
 for (const fn of Object.values(handlers)) fn.transport = 'owner-api';
 scopes.actors = ['tenantAdmin'];
-module.exports = { handlers, build };
+module.exports = { handlers, importProvider };
