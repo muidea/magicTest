@@ -133,7 +133,22 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--inventory", type=Path, default=DEFAULT_INVENTORY)
     parser.add_argument("--catalog", type=Path, help="显式指定原用例目录，不复制用例定义")
-    default_platform = Path(os.environ["MAGICPLATFORM_ROOT"]).expanduser() if os.environ.get("MAGICPLATFORM_ROOT") else (Path.home() / "dataspace/magicPlatform")
+    default_platform = (
+        Path(os.environ["MAGICPLATFORM_ROOT"]).expanduser()
+        if os.environ.get("MAGICPLATFORM_ROOT")
+        else next(
+            (
+                cand
+                for cand in (
+                    ROOT.parent / "magicPlatform",
+                    ROOT.parent / "magicplatform",
+                    Path.home() / "dataspace/magicPlatform",
+                )
+                if cand.is_dir()
+            ),
+            Path.home() / "dataspace/magicPlatform",
+        )
+    )
     parser.add_argument("--workspace", type=Path, default=ROOT.parent)
     parser.add_argument("--platform-root", type=Path, default=default_platform)
     parser.add_argument("--skip-missing-sibling-repos", action="store_true", help="跳过当前测试机未克隆的同级 codespace 仓库引用（仍严格校验 magicTest 与 magicPlatform）")

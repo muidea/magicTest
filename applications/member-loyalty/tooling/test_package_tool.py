@@ -35,12 +35,10 @@ class MemberLoyaltyPackageToolTests(unittest.TestCase):
 
             doc["pageCount"] = 15
             readiness_path.write_text(json.dumps(doc), encoding="utf-8")
-            pages_path = copied / "definition/application/pages/definition.json"
-            pages = json.loads(pages_path.read_text(encoding="utf-8"))
-            for pg in pages["pages"]:
-                if pg["key"] == "report-form":
-                    pg["components"][0]["properties"]["readonlyFields"] = ["version"]
-            pages_path.write_text(json.dumps(pages), encoding="utf-8")
+            page_path = copied / "definition/application/pages/pages/report-form.json"
+            page_doc = json.loads(page_path.read_text(encoding="utf-8"))
+            page_doc["components"][0]["properties"]["readonlyFields"] = ["version"]
+            page_path.write_text(json.dumps(page_doc), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "report-form missing readonlyFields"):
                 package_tool.validate_source(copied)
 

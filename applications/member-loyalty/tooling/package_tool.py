@@ -12,7 +12,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from common.platform_paths import resolve_app_model_root, resolve_workspace_root
+from common.platform_paths import load_application_pages, resolve_app_model_root, resolve_workspace_root
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL_ROOT = resolve_app_model_root("member-loyalty")
@@ -47,7 +47,7 @@ def validate_source(root: Path = MODEL_ROOT):
     catalog = str(app.get("catalog", "")).strip()
     if not catalog or catalog.lower() == "inner":
         raise ValueError("application catalog must be non-empty and not inner")
-    pages = read_json(base / "pages/definition.json")
+    pages, page_members = load_application_pages(base / "pages", read_json)
     blocks = read_json(base / "blocks/index.json")
     identity = (app["name"], app["uuid"], profile["modelRevision"])
     if identity != (profile["key"], profile["uuid"], pages["modelRevision"]):
@@ -63,7 +63,7 @@ def validate_source(root: Path = MODEL_ROOT):
     if {e["name"] for e in entities} != expected or len(entities) != len(expected):
         raise ValueError("expected 7 member-loyalty business entities")
 
-    expected_members = {"metadata.json", "pages/definition.json", "blocks/index.json"}
+    expected_members = {"metadata.json", "blocks/index.json"} | page_members
     expected_members.update(f"entities/{name}.json" for name in expected)
     refs = {item["key"]: item["definition"] for item in blocks["definitions"]}
     expected_blocks = {

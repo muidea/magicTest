@@ -8,7 +8,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import package_tool
-from common.platform_paths import resolve_app_model_root
+from common.platform_paths import load_application_pages, resolve_app_model_root
 
 
 def validate(definition_root, fixture_root=None):
@@ -76,7 +76,10 @@ def validate(definition_root, fixture_root=None):
         raise ValueError('maintenance must enforce alarm-matches-device assertion')
     if not {'completed-after-performed', 'completed-required-on-finish', 'completed-absent-when-open'} <= {c.get('key') for c in maint_rules.get('checks') or []}:
         raise ValueError('maintenance must enforce completedAt checks')
-    pages = read('definition/application/pages/definition.json')
+    pages, _ = load_application_pages(
+        definition_root / 'definition/application/pages',
+        lambda path: json.loads(path.read_text(encoding='utf-8')),
+    )
     if len(pages.get('pages') or []) != 12 or len(pages.get('dataSources') or []) != 15:
         raise ValueError('expected 12 pages and 15 dataSources')
     return {

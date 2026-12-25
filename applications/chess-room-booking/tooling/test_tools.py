@@ -226,7 +226,7 @@ class PackageSafetyTests(unittest.TestCase):
                 staff_path = root / 'definition/application/entities/staffAssignment.json'
                 intake_path = root / 'definition/application/entities/bookingIntake.json'
                 order_path = root / 'definition/application/entities/bookingOrder.json'
-                pages_path = root / 'definition/application/pages/definition.json'
+                pages_index_path = root / 'definition/application/pages/index.json'
                 if mutation == 'gate':
                     value = package.read_json(staff_path)
                     value['serviceExpose']['capabilities'][2]['enabled'] = False
@@ -256,22 +256,24 @@ class PackageSafetyTests(unittest.TestCase):
                 elif mutation == 'missingAsset':
                     (root / 'definition/assets/appearance-canvas.png').unlink()
                 elif mutation == 'nonTreeNav':
-                    pages = package.read_json(pages_path)
-                    pages['navigationMode'] = 'top'
-                    pages_path.write_text(json.dumps(pages))
+                    pages_idx = package.read_json(pages_index_path)
+                    pages_idx['navigationMode'] = 'top'
+                    pages_index_path.write_text(json.dumps(pages_idx))
                 elif mutation == 'maskedAgg':
-                    pages = package.read_json(pages_path)
-                    pages['dataSources'].append({
+                    pages_idx = package.read_json(pages_index_path)
+                    bad_ds_path = root / 'definition/application/pages/data-sources/A-bad-cust.json'
+                    bad_ds_path.write_text(json.dumps({
                         'key': 'A-bad-cust', 'entity': '/chessRoomBooking/customerProfile',
                         'mode': 'aggregate', 'fields': ['availability'],
                         'metrics': [{'key': 'cnt', 'operation': 'count'}],
-                    })
-                    pages_path.write_text(json.dumps(pages))
+                    }))
+                    pages_idx['dataSources'].append({'key': 'A-bad-cust', 'path': 'data-sources/A-bad-cust.json'})
+                    pages_index_path.write_text(json.dumps(pages_idx))
                 elif mutation == 'missingStoreDetailAction':
-                    pages = package.read_json(pages_path)
-                    sd = next(pg for pg in pages['pages'] if pg['key'] == 'store-detail')
+                    sd_path = root / 'definition/application/pages/pages/store-detail.json'
+                    sd = package.read_json(sd_path)
                     sd['components'][0]['properties']['actions'] = ['store.suspend']
-                    pages_path.write_text(json.dumps(pages))
+                    sd_path.write_text(json.dumps(sd))
                 else:
                     value = package.read_json(order_path)
                     value['writeRules']['actions'][0]['key'] = 'badCamelCase'

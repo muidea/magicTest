@@ -16,7 +16,12 @@ def resolve_platform_root(explicit=None):
     if env_root:
         candidates.append(Path(env_root))
     workspace = Path(__file__).resolve().parents[2]
-    candidates.extend([workspace / 'magicPlatform', workspace.parent / 'dataspace/magicPlatform'])
+    candidates.extend([
+        workspace / 'magicPlatform',
+        workspace / 'magicplatform',
+        workspace.parent / 'dataspace/magicPlatform',
+        Path.home() / 'dataspace/magicPlatform',
+    ])
     for candidate in candidates:
         resolved = candidate.expanduser().resolve()
         if (resolved / 'apps/models').is_dir():

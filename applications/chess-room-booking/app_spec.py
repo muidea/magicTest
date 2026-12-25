@@ -92,7 +92,7 @@ def e2e_preflight(model_root: Path) -> dict[str, Any]:
     return {
         "app": APP_KEY,
         "bundle": bundle,
-        "profileRevision": profile.get("modelRevision") or crb_package.read_json(model_root / "definition/application/pages/definition.json")["modelRevision"],
+        "profileRevision": profile.get("modelRevision") or crb_package.read_json(model_root / "definition/application/pages/index.json")["modelRevision"],
         "baselineRecords": baseline_result["totalRecords"],
         "planCheck": plan_check,
         "status": "offline-preflight-passed",

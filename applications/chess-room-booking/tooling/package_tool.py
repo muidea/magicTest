@@ -11,7 +11,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from common.platform_paths import resolve_app_model_root, resolve_workspace_root
+from common.platform_paths import load_application_pages, resolve_app_model_root, resolve_workspace_root
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL_ROOT = resolve_app_model_root('chess-room-booking')
@@ -84,7 +84,7 @@ def validate_source(root=MODEL_ROOT):
     catalog = meta.get('catalog')
     if not isinstance(catalog, str) or not catalog.strip() or catalog.strip().lower() in RESERVED_CATALOGS:
         raise ValueError('metadata.catalog must be a non-empty non-reserved display catalog')
-    pages = read_json(root / 'definition/application/pages/definition.json')
+    pages, _ = load_application_pages(root / 'definition/application/pages', read_json)
     if pages.get('schemaVersion') != 'magic.application-ui/v1' or pages.get('applicationUuid') != meta['uuid']:
         raise ValueError('page definition metadata mismatch')
     if not any(f.get('from') == 'route' for comp in pages.get('pages', []) for f in comp.get('parameters', {}).values()) and not any(

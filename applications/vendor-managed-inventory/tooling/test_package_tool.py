@@ -35,12 +35,10 @@ class VendorManagedInventoryPackageToolTests(unittest.TestCase):
 
             doc["pageCount"] = 24
             readiness_path.write_text(json.dumps(doc), encoding="utf-8")
-            pages_path = copied / "definition/application/pages/definition.json"
-            pages = json.loads(pages_path.read_text(encoding="utf-8"))
-            for pg in pages["pages"]:
-                if pg["key"] == "consignments":
-                    pg["components"][1]["properties"]["actions"] = ["consignmentNote.delete"]
-            pages_path.write_text(json.dumps(pages), encoding="utf-8")
+            page_path = copied / "definition/application/pages/pages/consignments.json"
+            page_doc = json.loads(page_path.read_text(encoding="utf-8"))
+            page_doc["components"][1]["properties"]["actions"] = ["consignmentNote.delete"]
+            page_path.write_text(json.dumps(page_doc), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "consignment-detail"):
                 package_tool.validate_source(copied)
 
