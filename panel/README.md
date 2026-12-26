@@ -2,10 +2,10 @@
 
 `magicTest/panel` 用于回归 `magicPanel` 当前公开的运行期对象入口。默认目标环境是 `https://panel.local.vpc/api/v1`，默认 namespace 是 `panel`。
 
-日常执行优先使用根入口 [magicTest/run_tests.py](/home/rangh/codespace/magicTest/run_tests.py)：
+日常执行优先使用根入口 [run_tests.py](../run_tests.py)：
 
 ```bash
-cd /home/rangh/codespace/magicTest
+# 在 magicTest 仓库根目录执行
 python3 run_tests.py --preset panel-smoke
 python3 run_tests.py --preset panel-full
 ```
@@ -74,8 +74,7 @@ python3 run_tests.py --preset panel-full
 ## 推荐命令
 
 ```bash
-cd /home/rangh/codespace/magicTest
-source ~/codespace/venv/bin/activate
+# 在 magicTest 仓库根目录执行（按需激活本地虚拟环境）
 python3 run_tests.py --preset panel-smoke
 python3 run_tests.py --preset panel-full
 ```

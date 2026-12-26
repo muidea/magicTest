@@ -4,7 +4,7 @@
 
 `Namespace` 类是一个用于管理 CAS (Central Authentication Service) 命名空间的 Python 客户端。它提供了命名空间的完整 CRUD 操作（创建、读取、更新、删除）以及过滤查询功能，通过 HTTP 请求与后端 CAS API 通信。
 
-**文件位置**: [`magicTest/cas/namespace/namespace.py`](magicTest/cas/namespace/namespace.py)
+**文件位置**: [`magicTest/cas/namespace/namespace.py`](namespace.py)
 
 ## 类定义
 
@@ -335,12 +335,12 @@ if new_ns:
 
 ## 相关文件
 
-- [`magicTest/cas/namespace/namespace.py`](magicTest/cas/namespace/namespace.py): 主实现文件
-- [`magicTest/cas/namespace/namespace_test.py`](magicTest/cas/namespace/namespace_test.py): 单元测试文件
-- [`magicTest/cas/namespace/test_cases.md`](magicTest/cas/namespace/test_cases.md): 测试用例文档
-- [`magicTest/session/session.py`](magicTest/session/session.py): HTTP 会话管理
-- [`magicTest/cas/cas/cas.py`](magicTest/cas/cas/cas.py): CAS 认证客户端
-- [`magicTest/mock/common.py`](magicTest/mock/common.py): 模拟数据生成工具
+- [`magicTest/cas/namespace/namespace.py`](namespace.py): 主实现文件
+- [`magicTest/cas/namespace/namespace_test.py`](namespace_test.py): 单元测试文件
+- [`magicTest/cas/namespace/test_cases.md`](test_cases.md): 测试用例文档
+- [`magicTest/session/session.py`](../../session/session.py): HTTP 会话管理
+- [`magicTest/cas/cas/cas.py`](../cas/cas.py): CAS 认证客户端
+- [`magicTest/mock/common.py`](../../mock/common.py): 模拟数据生成工具
 # 当前说明
 
 > 本文包含历史样例，当前以 [cas.md](../cas.md) 和 [integration_test_cases.md](../integration_test_cases.md) 为准。

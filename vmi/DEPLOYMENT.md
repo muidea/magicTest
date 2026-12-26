@@ -13,8 +13,7 @@
 准备：
 
 ```bash
-cd /home/rangh/codespace/magicTest
-source ~/codespace/venv/bin/activate
+# 在 magicTest 仓库根目录执行（按需激活本地虚拟环境）
 ```
 
 如果环境带有代理，建议先按实际目标域名清空，例如：
@@ -30,11 +29,10 @@ export no_proxy=autotest.local.vpc
 
 ## 2. 核对配置
 
-日常执行优先使用根入口 [../run_tests.py](/home/rangh/codespace/magicTest/run_tests.py)：
+日常执行优先使用根入口 [../run_tests.py](../run_tests.py)：
 
 ```bash
-cd /home/rangh/codespace/magicTest
-source ~/codespace/venv/bin/activate
+# 在 magicTest 仓库根目录执行（按需激活本地虚拟环境）
 python3 run_tests.py --preset business-smoke
 python3 run_tests.py --preset business-full
 python3 run_tests.py --preset load-hotspot
@@ -46,7 +44,7 @@ python3 run_tests.py --preset load-aging
 先检查 [test_config.json](test_config.json)：
 
 ```bash
-cd /home/rangh/codespace/magicTest/vmi
+cd vmi
 python3 run_tests.py --check-config
 ```
 
@@ -67,7 +65,7 @@ python3 run_tests.py --check-config
 最小验证顺序：
 
 ```bash
-cd /home/rangh/codespace/magicTest
+# 在 magicTest 仓库根目录执行
 python3 run_tests.py --preset business-smoke
 ```
 
@@ -83,14 +81,14 @@ python3 run_tests.py --preset business-smoke
 部署后建议先跑模块测试，再根据变更范围扩大：
 
 ```bash
-cd /home/rangh/codespace/magicTest
+# 在 magicTest 仓库根目录执行
 python3 run_tests.py --preset business-full
 ```
 
 如果只想先检查关键模块，可直接跑指定用例：
 
 ```bash
-cd /home/rangh/codespace/magicTest/vmi
+cd vmi
 python3 -m unittest warehouse.shelf_test order.order_test -v
 python3 -m unittest status.status_test partner.partner_test -v
 python3 -m unittest store.store_test -v
@@ -101,7 +99,7 @@ python3 -m unittest store.store_test -v
 完整验证建议直接使用根入口：
 
 ```bash
-cd /home/rangh/codespace/magicTest
+# 在 magicTest 仓库根目录执行
 python3 run_tests.py --preset business-full
 python3 run_tests.py --preset load-aging
 ```
@@ -111,21 +109,21 @@ python3 run_tests.py --preset load-aging
 并发回归：
 
 ```bash
-cd /home/rangh/codespace/magicTest
+# 在 magicTest 仓库根目录执行
 python3 run_tests.py --target vmi-concurrent
 ```
 
 场景回归：
 
 ```bash
-cd /home/rangh/codespace/magicTest
+# 在 magicTest 仓库根目录执行
 python3 run_tests.py --preset business-full
 ```
 
 老化回归：
 
 ```bash
-cd /home/rangh/codespace/magicTest
+# 在 magicTest 仓库根目录执行
 python3 run_tests.py --preset load-aging
 ```
 

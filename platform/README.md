@@ -2,10 +2,10 @@
 
 `magicTest/platform` 用于回归 `magicBase` 的核心平台接口。默认目标环境是 `https://autotest.local.vpc/api/v1`，可通过 `MAGICTEST_PLATFORM_BASE_URL` / `MAGICTEST_PLATFORM_NAMESPACE` 覆盖。
 
-日常执行优先使用根入口 [magicTest/run_tests.py](/home/rangh/codespace/magicTest/run_tests.py)：
+日常执行优先使用根入口 [run_tests.py](../run_tests.py)：
 
 ```bash
-cd /home/rangh/codespace/magicTest
+# 在 magicTest 仓库根目录执行
 python3 run_tests.py --preset platform-smoke
 ```
 
@@ -44,8 +44,7 @@ python3 run_tests.py --preset platform-smoke
 ### 日常执行
 
 ```bash
-cd /home/rangh/codespace/magicTest
-source ~/codespace/venv/bin/activate
+# 在 magicTest 仓库根目录执行（按需激活本地虚拟环境）
 python3 run_tests.py --preset platform-smoke
 ```
 
@@ -54,7 +53,7 @@ python3 run_tests.py --preset platform-smoke
 只有在需要缩到模块或场景时，才进入本目录：
 
 ```bash
-cd /home/rangh/codespace/magicTest/platform
+cd platform
 python3 run_tests.py --list
 python3 run_tests.py --module application
 python3 run_tests.py --module operation_log
@@ -93,15 +92,14 @@ python3 -m unittest platform_scenario_test -v
 ### 日常开发后
 
 ```bash
-cd /home/rangh/codespace/magicTest
-source ~/codespace/venv/bin/activate
+# 在 magicTest 仓库根目录执行（按需激活本地虚拟环境）
 python3 run_tests.py --preset platform-smoke
 ```
 
 ### 改动平台核心模块后
 
 ```bash
-cd /home/rangh/codespace/magicTest/platform
+cd platform
 python3 run_tests.py --module application
 python3 run_tests.py --module entity
 python3 run_tests.py --module value
@@ -112,7 +110,7 @@ python3 -m unittest platform_scenario_test -v
 ### 改动日志/总计器模块后
 
 ```bash
-cd /home/rangh/codespace/magicTest/platform
+cd platform
 python3 run_tests.py --module operation_log
 python3 run_tests.py --module totalizator
 ```
@@ -120,8 +118,7 @@ python3 run_tests.py --module totalizator
 ### 上线前完整回归
 
 ```bash
-cd /home/rangh/codespace/magicTest
-source ~/codespace/venv/bin/activate
+# 在 magicTest 仓库根目录执行（按需激活本地虚拟环境）
 python3 run_tests.py --preset platform-smoke
 ```
 

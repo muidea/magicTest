@@ -4,7 +4,7 @@
 
 `Role` 类是 `magicTest/cas` 中用于管理 CAS 角色的轻量客户端。它提供角色的 CRUD 与过滤查询，供 e2e 用例验证当前 `magicCas` 设计语义。
 
-**文件位置**: [`magicTest/cas/role/role.py`](magicTest/cas/role/role.py)
+**文件位置**: [`magicTest/cas/role/role.py`](role.py)
 
 ## 类定义
 
@@ -370,10 +370,10 @@ if new_role:
 
 ## 相关文件
 
-- [`magicTest/cas/role/role.py`](magicTest/cas/role/role.py): 主实现文件
-- [`magicTest/cas/role/role_test.py`](magicTest/cas/role/role_test.py): 单元测试文件
-- [`magicTest/cas/role/test_cases.md`](magicTest/cas/role/test_cases.md): 测试用例文档
-- [`magicTest/session/session.py`](magicTest/session/session.py): HTTP 会话管理
-- [`magicTest/cas/cas/cas.py`](magicTest/cas/cas/cas.py): CAS 认证客户端
-- [`magicTest/mock/common.py`](magicTest/mock/common.py): 模拟数据生成工具
-- [`magicTest/cas/namespace/namespace_documentation.md`](magicTest/cas/namespace/namespace_documentation.md): Namespace 模块文档
+- [`magicTest/cas/role/role.py`](role.py): 主实现文件
+- [`magicTest/cas/role/role_test.py`](role_test.py): 单元测试文件
+- [`magicTest/cas/role/test_cases.md`](test_cases.md): 测试用例文档
+- [`magicTest/session/session.py`](../../session/session.py): HTTP 会话管理
+- [`magicTest/cas/cas/cas.py`](../cas/cas.py): CAS 认证客户端
+- [`magicTest/mock/common.py`](../../mock/common.py): 模拟数据生成工具
+- [`magicTest/cas/namespace/namespace.md`](../namespace/namespace.md): Namespace 模块文档

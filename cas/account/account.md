@@ -4,7 +4,7 @@
 
 `Account` 类是一个用于管理 CAS (Central Authentication Service) 账户的 Python 客户端。它提供账户的 CRUD 操作（创建、读取、更新、删除）以及过滤查询功能，通过 HTTP 请求与后端 CAS API 通信。`Account` 是归属主体，必须绑定有效 `Role`。
 
-**文件位置**: [`magicTest/cas/account/account.py`](magicTest/cas/account/account.py)
+**文件位置**: [`magicTest/cas/account/account.py`](account.py)
 
 ## 类定义
 
@@ -354,15 +354,15 @@ if new_account:
 
 ## 相关文件
 
-- [`magicTest/cas/account/account.py`](magicTest/cas/account/account.py): 主实现文件
-- [`magicTest/cas/account/account_test.py`](magicTest/cas/account/account_test.py): 单元测试文件
-- [`magicTest/cas/account/test_cases.md`](magicTest/cas/account/test_cases.md): 测试用例文档
-- [`magicTest/session/session.py`](magicTest/session/session.py): HTTP 会话管理
-- [`magicTest/cas/cas/cas.py`](magicTest/cas/cas/cas.py): CAS 认证客户端
-- [`magicTest/mock/common.py`](magicTest/mock/common.py): 模拟数据生成工具
-- [`magicTest/cas/role/role.py`](magicTest/cas/role/role.py): Role 模块（账户可能关联角色）
-- [`magicTest/cas/namespace/namespace_documentation.md`](magicTest/cas/namespace/namespace_documentation.md): Namespace 模块文档
-- [`magicTest/cas/role/role_documentation.md`](magicTest/cas/role/role_documentation.md): Role 模块文档
+- [`magicTest/cas/account/account.py`](account.py): 主实现文件
+- [`magicTest/cas/account/account_test.py`](account_test.py): 单元测试文件
+- [`magicTest/cas/account/test_cases.md`](test_cases.md): 测试用例文档
+- [`magicTest/session/session.py`](../../session/session.py): HTTP 会话管理
+- [`magicTest/cas/cas/cas.py`](../cas/cas.py): CAS 认证客户端
+- [`magicTest/mock/common.py`](../../mock/common.py): 模拟数据生成工具
+- [`magicTest/cas/role/role.py`](../role/role.py): Role 模块（账户可能关联角色）
+- [`magicTest/cas/namespace/namespace.md`](../namespace/namespace.md): Namespace 模块文档
+- [`magicTest/cas/role/role.md`](../role/role.md): Role 模块文档
 # 当前说明
 
 > 本文包含历史样例，当前以 [cas.md](../cas.md) 和 [integration_test_cases.md](../integration_test_cases.md) 为准。

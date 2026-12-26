@@ -12,19 +12,17 @@
 准备命令：
 
 ```bash
-cd /home/rangh/codespace/magicTest
-source ~/codespace/venv/bin/activate
+# 在 magicTest 仓库根目录执行（按需激活本地虚拟环境）
 ```
 
 访问 `remote.vpc` 时要求临时禁用代理；本地 `*.local.vpc` 回归通常也建议按实际目标域名显式清空代理。
 
 ## 2. 入口说明
 
-日常执行优先使用根入口 [../run_tests.py](/home/rangh/codespace/magicTest/run_tests.py)：
+日常执行优先使用根入口 [../run_tests.py](../run_tests.py)：
 
 ```bash
-cd /home/rangh/codespace/magicTest
-source ~/codespace/venv/bin/activate
+# 在 magicTest 仓库根目录执行（按需激活本地虚拟环境）
 python3 run_tests.py --preset business-smoke
 python3 run_tests.py --preset business-full
 python3 run_tests.py --preset load-hotspot
@@ -45,7 +43,7 @@ python3 run_tests.py --preset load-aging
 VMI 子入口只保留给高级参数：
 
 ```bash
-cd /home/rangh/codespace/magicTest/vmi
+cd vmi
 python3 run_tests.py --check-config
 python3 run_tests.py --module
 python3 run_tests.py --hotspot --ignore-env-proxy --workers-per-tenant 12 --iterations-per-worker 20 --request-application perf-run-001 --report-file hotspot-report.json
@@ -212,14 +210,14 @@ python3 run_tests.py --aging 30
 日常开发后：
 
 ```bash
-cd /home/rangh/codespace/magicTest
+# 在 magicTest 仓库根目录执行
 python3 run_tests.py --preset business-smoke
 ```
 
 改动会话、多租户或基础设施后：
 
 ```bash
-cd /home/rangh/codespace/magicTest/vmi
+cd vmi
 python3 run_tests.py --validation
 python3 run_tests.py --multi-tenant
 python3 run_tests.py --module
@@ -228,7 +226,7 @@ python3 run_tests.py --module
 改动并发、性能或清理逻辑后：
 
 ```bash
-cd /home/rangh/codespace/magicTest
+# 在 magicTest 仓库根目录执行
 python3 run_tests.py --target vmi-concurrent
 python3 run_tests.py --preset business-full
 python3 run_tests.py --preset load-aging
@@ -237,7 +235,7 @@ python3 run_tests.py --preset load-aging
 上线前完整回归：
 
 ```bash
-cd /home/rangh/codespace/magicTest
+# 在 magicTest 仓库根目录执行
 python3 run_tests.py --preset business-full
 python3 run_tests.py --preset load-aging
 ```

@@ -2,10 +2,10 @@
 
 `magicTest/vmi` 是面向已部署 VMI 服务的 Python 集成测试套件。当前测试默认连接真实服务，通过 CAS 登录、实体 SDK 调用和多模块业务链路验证服务行为。
 
-日常执行优先使用根入口 [magicTest/run_tests.py](/home/rangh/codespace/magicTest/run_tests.py)：
+日常执行优先使用根入口 [run_tests.py](../run_tests.py)：
 
 ```bash
-cd /home/rangh/codespace/magicTest
+# 在 magicTest 仓库根目录执行
 python3 run_tests.py --preset business-smoke
 python3 run_tests.py --preset business-full
 python3 run_tests.py --preset business-prepare-users
@@ -21,8 +21,7 @@ python3 run_tests.py --preset business-prepare-users --env MAGICTEST_TENANT_TARG
 本目录内部推荐统一入口：
 
 ```bash
-cd /home/rangh/codespace/magicTest/vmi
-source ~/codespace/venv/bin/activate
+# 在 magicTest/vmi 目录执行（按需激活本地虚拟环境）
 python3 run_tests.py --quick
 python3 run_tests.py --all
 python3 run_tests.py --module
@@ -34,8 +33,7 @@ python3 run_tests.py --aging 30
 只有在定位单一问题时，才建议直接运行 `unittest`：
 
 ```bash
-cd /home/rangh/codespace/magicTest/vmi
-source ~/codespace/venv/bin/activate
+# 在 magicTest/vmi 目录执行（按需激活本地虚拟环境）
 python3 -m unittest discover -s . -p '*_test.py' -v
 ```
 
@@ -157,7 +155,7 @@ python3 -m unittest discover -s . -p '*_test.py' -v
 日常使用优先记住根入口：
 
 ```bash
-cd /home/rangh/codespace/magicTest
+# 在 magicTest 仓库根目录执行
 python3 run_tests.py --preset business-smoke
 python3 run_tests.py --preset business-full
 python3 run_tests.py --preset business-prepare-users
@@ -168,7 +166,7 @@ python3 run_tests.py --preset load-aging
 只有在需要 VMI 子入口高级参数时，才进入本目录：
 
 ```bash
-cd /home/rangh/codespace/magicTest/vmi
+cd vmi
 python3 run_tests.py --check-config
 python3 run_tests.py --module
 python3 run_tests.py --prepare-tenant-users --tenant-targets t001,t002

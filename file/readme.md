@@ -4,10 +4,10 @@
 
 本地验证默认目标服务是 `https://autotest.local.vpc`，如需切换环境，可通过 `MAGICTEST_FILE_BASE_URL` / `MAGICTEST_FILE_NAMESPACE` 覆盖。
 
-日常执行优先使用根入口 [magicTest/run_tests.py](/home/rangh/codespace/magicTest/run_tests.py)：
+日常执行优先使用根入口 [run_tests.py](../run_tests.py)：
 
 ```bash
-cd /home/rangh/codespace/magicTest
+# 在 magicTest 仓库根目录执行
 python3 run_tests.py --preset file-smoke
 ```
 
@@ -15,7 +15,7 @@ python3 run_tests.py --preset file-smoke
 
 ## 客户端接口
 
-Python 客户端 [`file/file/file.py`](file/file/file.py) 实现了与 Go 客户端完全相同的接口：
+Python 客户端 [`file/file.py`](file/file.py) 实现了与 Go 客户端完全相同的接口：
 
 ### Client 类方法
 
@@ -41,7 +41,7 @@ Python 客户端 [`file/file/file.py`](file/file/file.py) 实现了与 Go 客户
 
 为保持向后兼容，提供了 `File` 包装类，封装了 `Client` 的所有方法。
 其中构造参数里的 `path` 会作为默认 `filePath` 参与上传和浏览请求；显式传入请求参数时，以显式参数为准。
-顶层 [file.py](file.py) 现在仅保留为兼容 smoke 入口，实际实现统一复用 [file/file/file.py](file/file/file.py)。
+顶层 [file.py](file.py) 现在仅保留为兼容 smoke 入口，实际实现统一复用 [file/file.py](file/file.py)。
 
 ## API 参数说明
 
@@ -194,8 +194,7 @@ deleted = client.delete_file(file_id)
 日常执行：
 
 ```bash
-cd /home/rangh/codespace/magicTest
-source ~/codespace/venv/bin/activate
+# 在 magicTest 仓库根目录执行（按需激活本地虚拟环境）
 python3 run_tests.py --preset file-smoke
 ```
 
