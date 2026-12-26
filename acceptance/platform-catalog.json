@@ -8078,7 +8078,7 @@
       "featureId": "F005",
       "kind": "normal",
       "title": "扁平用户组、来源隔离、引用保护与默认空间模板",
-      "purpose": "覆盖扁平用户组（AccountGroup/AccountGroupMember）全生命周期、多来源隔离、引用保护、Endpoint 收缩及 4 类具体空间可编辑默认模板（app-usage-viewer/operator/manager、app-management-admin），确保不污染全局 system-profile（T06/T07/T12）",
+      "purpose": "标准 Live 覆盖 4 类具体空间可编辑默认模板（app-usage-viewer/operator/manager、app-management-admin）、扁平用户组全生命周期与批量操作、模板与用户组引用保护（T07）及 AuthorityRevision 推进；多来源共存隔离与 Endpoint 级联收缩由离线契约单测、CAS 单测及 endpoint_authority_cases 覆盖",
       "fixture": "business",
       "steps": [
         "核对具体租户内 4 类默认模板存在且均为 kind=delegation-template、systemManaged=false、namespace 等于目标具体空间（不进入 namespace=*）",
@@ -8098,7 +8098,7 @@
       "execution": [
         {
           "suite": "standard",
-          "scope": "全部步骤及预期；使用可重复创建、正式回收的受控夹具。",
+          "scope": "4 类默认空间模板、扁平用户组 CRUD/预览/批量成员操作、模板与受引用用户组删除冲突拦截（T07）、以及组移除后 AuthorityRevision 推进；多来源共存与 Endpoint 级联收缩由离线单测及专门用例覆盖。",
           "prerequisites": [],
           "fixture": "business"
         }
@@ -8140,7 +8140,7 @@
       "featureId": "F006",
       "kind": "authorization",
       "title": "S2 目录/标签动态选择器、实例元数据防篡改与双向批量分配",
-      "purpose": "覆盖实例 catalog/tags 元数据防篡改、模板 catalog/tag 动态选择器与跨租户隔离、以及应用侧 template-associations、access-operations/batch 与 access-subject-candidates（T04/T05）",
+      "purpose": "标准 Live 覆盖无 assignments.write 账号修改实例元数据 403 拒绝（T04）、catalog/tag 动态选择器生效与移除标签收敛、同空间未打标实例隔离及双向批量（template-associations/access-subject-candidates/access-operations/batch 与正式退役）；跨租户目录隔离由 CAS 单测与离线契约单测覆盖",
       "fixture": "business",
       "steps": [
         "验证无 magicrunner.management.application-assignments.write 的账号调用 PUT /panel/application/installations/:id/access-metadata 被拒绝且元数据未变更",
@@ -8160,7 +8160,7 @@
       "execution": [
         {
           "suite": "standard",
-          "scope": "全部步骤及预期；使用可重复创建、正式回收的受控夹具。",
+          "scope": "T04 防标签篡改、白名单 RoleTemplateParam 更新 catalog/tag 动态选择器、同空间未打标实例隔离、双向批量授权及 finally 正式退役清理；跨租户目录隔离由 CAS 单测与离线单测覆盖。",
           "prerequisites": [],
           "fixture": "business"
         }
@@ -8171,7 +8171,7 @@
       "featureId": "F006",
       "kind": "normal",
       "title": "S3 自动分派规则（Dry-Run/存量补授）与安装后置授权绑定",
-      "purpose": "覆盖租户级 ApplicationAutoGrantRule 规则防空校验、不溯及既往、Dry-Run 预览、存量显式委派补授、乐观锁及 PostInstallAuthorizations 冻结与 partial_failed 非阻塞回执契约（T10/T11）",
+      "purpose": "标准 Live 覆盖 S3 ApplicationAutoGrantRule 空维度拒绝、默认不溯及既往、Dry-Run 预览、expectedVersion 乐观锁冲突、apply-existing 显式委派补授及 CAS 模板独立回读（T11）；PostInstallAuthorizations 审批冻结与 partial_failed 非阻塞回执契约由离线契约单测及 Runner 单测覆盖（T10）",
       "fixture": "business",
       "steps": [
         "尝试创建全空匹配维度的自动分派规则确认被拒绝；创建合法规则后核对存量模板未被自动修改",
@@ -8191,7 +8191,7 @@
       "execution": [
         {
           "suite": "standard",
-          "scope": "全部步骤及预期；使用可重复创建、正式回收的受控夹具。",
+          "scope": "ApplicationAutoGrantRule 空维度拒绝、不溯及既往、Dry-Run、乐观锁冲突、apply-existing 与 CAS 模板独立回读（T11）；PostInstallAuthorizations 冻结与 partial_failed 回执契约由离线单测及 Runner 单测覆盖（T10）。",
           "prerequisites": [],
           "fixture": "business"
         }

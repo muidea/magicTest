@@ -4,9 +4,13 @@
 // and bidirectional batch assignment, and S3 auto-grant rules & post-install
 // authorization receipt contracts.
 const { isDeepStrictEqual: same } = require('node:util');
-const { fixture: deliveryFixture } = require('./delivery_cases.cjs');
-const business = require('./business_cases.cjs');
-const { PORTAL_BASIC_KEYS } = require('./platform_profiles.cjs');
+const delivery = require('./delivery_cases.cjs');
+const authority = require('./application_authority_cases.cjs');
+const {
+  portalBasicProfileSet,
+  PLATFORM_MGMT_CATALOG_KEY,
+  PLATFORM_MGMT_SUPPORT_KEY,
+} = require('./platform_profiles.cjs');
 
 const DEFAULT_APP_TEMPLATE_KEYS = Object.freeze([
   'app-usage-viewer',
@@ -22,21 +26,77 @@ const DEFAULT_APP_TEMPLATE_SCENES = Object.freeze({
   'app-management-admin': 'management',
 });
 
+const ROLE_TEMPLATE_PARAM_KEYS = Object.freeze([
+  'key',
+  'name',
+  'description',
+  'subjectType',
+  'scene',
+  'roleRefs',
+  'applicationAccess',
+  'status',
+  'autoSync',
+]);
+
 const casBase = ns => `/cas/namespaces/${encodeURIComponent(ns)}/`;
 const panelBase = '/panel/application/';
 
-function isRefused(response) {
-  if (!response) return false;
-  if ([400, 401, 403, 404, 409, 422].includes(response.status)) return true;
+function isValidationRefusal(response) {
+  if (!response || ![200, 400, 409, 422].includes(response.status)) return false;
   const code = response.data?.error?.code;
-  return typeof code === 'number' && code !== 0;
+  const message = response.data?.error?.message;
+  if (typeof code !== 'number' || ![3, 4, 19, 21].includes(code)) return false;
+  if (typeof message !== 'string' || !message.trim()) return false;
+  if (/invalid account group (id|route)/i.test(message)) return false;
+  return true;
+}
+
+function isReferenceConflictRefusal(response) {
+  if (!response || ![200, 400, 409].includes(response.status)) return false;
+  const code = response.data?.error?.code;
+  const message = response.data?.error?.message;
+  if (typeof code !== 'number' || ![3, 4, 19].includes(code)) return false;
+  if (typeof message !== 'string' || !message.trim()) return false;
+  return /referenced by|is bound by/i.test(message);
 }
 
 function isForbiddenOrUnauthorized(response) {
   if (!response) return false;
   if ([401, 403].includes(response.status)) return true;
+  if (response.status !== 200) return false;
   const code = response.data?.error?.code;
-  return code === 5 || code === 12 || code === 11;
+  return code === 5 || code === 11 || code === 12;
+}
+
+function buildRoleTemplateParam(template, overrides = {}) {
+  const merged = { ...(template || {}), ...(overrides || {}) };
+  const out = {};
+  for (const field of ROLE_TEMPLATE_PARAM_KEYS) {
+    if (merged[field] !== undefined && merged[field] !== null) {
+      out[field] = structuredClone(merged[field]);
+    }
+  }
+  return out;
+}
+
+function resolveUsageRoleRefs(h, templates) {
+  const ordinary = portalBasicProfileSet(templates || []);
+  h.check('Protected ordinary profiles supply non-empty usage roleRefs',
+    ordinary.complete && Array.isArray(ordinary.roleRefs) && ordinary.roleRefs.length > 0,
+    ordinary);
+  return structuredClone(ordinary.roleRefs);
+}
+
+function resolveManagementRoleRefs(h, templates) {
+  const list = templates || [];
+  const preferred = [PLATFORM_MGMT_CATALOG_KEY, PLATFORM_MGMT_SUPPORT_KEY]
+    .map(key => list.find(t => t && t.key === key && t.scene === 'management' && t.subjectType === 'account' && Array.isArray(t.roleRefs) && t.roleRefs.length > 0))
+    .find(Boolean);
+  const chosen = preferred || list.find(t => t && t.scene === 'management' && t.subjectType === 'account' && t.status === 2 && Array.isArray(t.roleRefs) && t.roleRefs.length > 0);
+  h.check('Namespace templates supply non-empty management roleRefs',
+    Boolean(chosen && Array.isArray(chosen.roleRefs) && chosen.roleRefs.length > 0),
+    chosen);
+  return structuredClone(chosen.roleRefs);
 }
 
 function isValidClaimPath(claimField) {
@@ -105,7 +165,17 @@ function assertPostInstallReceiptContract(h, receipt, expectedFrozenBindings) {
 }
 
 async function verifyAccountGroupLifecycle(h, ctx) {
-  const { namespace, admin, usageTemplate, accountIds, protectedGroupKey, onGroupCreated, onMembershipMutated } = ctx;
+  const {
+    namespace,
+    admin,
+    usageTemplate,
+    accountIds,
+    protectedGroupId,
+    onGroupCreated,
+    onMembershipMutated,
+    verifyAuthorityRevision,
+    expectAuthorityRevisionAdvance,
+  } = ctx;
   const base = casBase(namespace);
   const groupsRoute = base + 'account-groups/';
 
@@ -135,6 +205,12 @@ async function verifyAccountGroupLifecycle(h, ctx) {
     readRes.value.key === groupKey && same(readRes.value.templateKeys, [usageTemplate.key]) && readRes.value.version > 0,
     readRes.value);
 
+  let beforeRevision;
+  if (verifyAuthorityRevision || expectAuthorityRevisionAdvance) {
+    const beforeAcct = await h.ok(admin, 'GET', `${base}accounts/${accountIds[0]}`);
+    beforeRevision = beforeAcct.value?.authorityRevision;
+  }
+
   // Batch-add members via group endpoint.
   const addRes = await h.api(admin, 'POST', `${groupsRoute}${group.id}/members/batch-add`, {
     accountIds,
@@ -149,10 +225,10 @@ async function verifyAccountGroupLifecycle(h, ctx) {
     accountIds.every(id => members.some(m => m.accountId === id && (m.sources || []).some(s => s.sourceType === 'manual'))),
     members);
 
-  // Reference protection: deleting a template still referenced by this group must fail.
+  // Reference protection: deleting a template still referenced by this group must return reference conflict.
   const deleteTplWhileBound = await h.api(admin, 'DELETE', `${base}role-templates/${usageTemplate.id}`);
-  h.check('Deleting role template referenced by account group is refused (T07)',
-    isRefused(deleteTplWhileBound), deleteTplWhileBound);
+  h.check('Deleting role template referenced by account group returns reference conflict (T07)',
+    isReferenceConflictRefusal(deleteTplWhileBound), deleteTplWhileBound);
 
   // Batch-remove manual membership must NOT drop registration/federation sources (T06).
   const removeRes = await h.api(admin, 'POST', `${groupsRoute}${group.id}/members/batch-remove`, {
@@ -166,6 +242,19 @@ async function verifyAccountGroupLifecycle(h, ctx) {
       !(m.sources || []).some(s => s.sourceType === 'manual') &&
       (m.sources || []).every(s => s.sourceType === 'registration' || s.sourceType === 'federation'),
       m);
+  }
+
+  if (verifyAuthorityRevision || expectAuthorityRevisionAdvance) {
+    const afterAcct = await h.ok(admin, 'GET', `${base}accounts/${accountIds[0]}`);
+    const afterRevision = afterAcct.value?.authorityRevision;
+    if (expectAuthorityRevisionAdvance) {
+      h.check('Removing account group membership advances account authorityRevision (T12)',
+        Number.isSafeInteger(beforeRevision) && Number.isSafeInteger(afterRevision) && afterRevision > beforeRevision,
+        { beforeRevision, afterRevision });
+    }
+    if (verifyAuthorityRevision) {
+      await verifyAuthorityRevision(beforeRevision, afterRevision);
+    }
   }
 
   // Batch group apply from account perspective.
@@ -183,9 +272,13 @@ async function verifyAccountGroupLifecycle(h, ctx) {
   });
   h.check('Account batch group remove succeeds', h.good(batchRemoveAcct), batchRemoveAcct);
 
-  if (protectedGroupKey) {
-    const deleteProtected = await h.api(admin, 'DELETE', `${groupsRoute}${protectedGroupKey}`);
-    h.check('Deleting referenced account group is refused (T07)', isRefused(deleteProtected), deleteProtected);
+  if (protectedGroupId !== undefined) {
+    h.check('protectedGroupId must be a positive safe integer',
+      Number.isSafeInteger(protectedGroupId) && protectedGroupId > 0,
+      protectedGroupId);
+    const deleteProtected = await h.api(admin, 'DELETE', `${groupsRoute}${protectedGroupId}`);
+    h.check('Deleting referenced account group returns reference conflict (T07)',
+      isReferenceConflictRefusal(deleteProtected), deleteProtected);
   }
 
   // Authority revision / endpoint contraction verification hook (T12).
@@ -200,9 +293,9 @@ async function verifyRegistrationAndFederationS1(h, ctx) {
   const { namespace, admin, usageTemplate, safeUsageGroup, privilegedGroup, issuer, clientId, initialSecret, onCreated } = ctx;
   const base = casBase(namespace);
   const regProfilesRoute = base + 'registration/profiles/';
-  const fedInsertRoute = base + 'federation/provider/insert/';
-  const fedUpdateRoute = id => `${base}federation/provider/update/${id}`;
-  const fedDeleteRoute = id => `${base}federation/provider/delete/${id}`;
+  const fedCollectionRoute = base + 'federation/providers/';
+  const fedUpdateRoute = name => `${base}federation/providers/${encodeURIComponent(name)}`;
+  const fedDeleteRoute = name => `${base}federation/providers/${encodeURIComponent(name)}`;
 
   // T08 negative: registration profile must reject group containing operations/management templates.
   if (privilegedGroup) {
@@ -215,7 +308,7 @@ async function verifyRegistrationAndFederationS1(h, ctx) {
       status: 2,
     });
     h.check('Registration profile rejects account group with operations/management templates (T08)',
-      isRefused(badReg), badReg);
+      isValidationRefusal(badReg), badReg);
   }
 
   // T08 positive: registration profile accepts custom usage template + pure-usage group.
@@ -234,7 +327,7 @@ async function verifyRegistrationAndFederationS1(h, ctx) {
   if (onCreated) onCreated('registration-profile', regProfile);
 
   // T09 negative 1: deprecated single field defaultProfileKey must be rejected.
-  const legacyFed = await h.api(admin, 'POST', fedInsertRoute, {
+  const legacyFed = await h.api(admin, 'POST', fedCollectionRoute, {
     initialSecret,
     protocol: 'oidc',
     displayName: 'Legacy Field Test',
@@ -245,10 +338,10 @@ async function verifyRegistrationAndFederationS1(h, ctx) {
     defaultProfileKeys: [usageTemplate.key],
   });
   h.check('Federation provider rejects retired defaultProfileKey field (T09)',
-    isRefused(legacyFed), legacyFed);
+    isValidationRefusal(legacyFed), legacyFed);
 
   // T09 negative 2: regex operator in claimMappingRules must be rejected.
-  const regexFed = await h.api(admin, 'POST', fedInsertRoute, {
+  const regexFed = await h.api(admin, 'POST', fedCollectionRoute, {
     initialSecret,
     protocol: 'oidc',
     displayName: 'Regex Rule Test',
@@ -268,11 +361,11 @@ async function verifyRegistrationAndFederationS1(h, ctx) {
     syncClaimsOnLogin: true,
   });
   h.check('Federation provider rejects regex claim mapping operator (T09)',
-    isRefused(regexFed), regexFed);
+    isValidationRefusal(regexFed), regexFed);
 
   // T09 negative 3: nested claim path depth > 4 must be rejected client-side and server-side.
   h.check('Nested claim path helper rejects depth > 4', !isValidClaimPath('a.b.c.d.e'));
-  const deepPathFed = await h.api(admin, 'POST', fedInsertRoute, {
+  const deepPathFed = await h.api(admin, 'POST', fedCollectionRoute, {
     initialSecret,
     protocol: 'oidc',
     displayName: 'Deep Claim Path Test',
@@ -292,7 +385,7 @@ async function verifyRegistrationAndFederationS1(h, ctx) {
     syncClaimsOnLogin: true,
   });
   h.check('Federation provider rejects claim path deeper than 4 segments (T09)',
-    isRefused(deepPathFed), deepPathFed);
+    isValidationRefusal(deepPathFed), deepPathFed);
 
   // T09 positive: multi defaultProfileKeys + defaultGroupKeys + non-regex claimMappingRules + syncClaimsOnLogin.
   const fedPayload = {
@@ -316,7 +409,7 @@ async function verifyRegistrationAndFederationS1(h, ctx) {
     }],
     syncClaimsOnLogin: true,
   };
-  const fedRes = await h.api(admin, 'POST', fedInsertRoute, fedPayload);
+  const fedRes = await h.api(admin, 'POST', fedCollectionRoute, fedPayload);
   h.check('Federation provider accepts multi-default keys and non-regex claim rules (T09)',
     h.good(fedRes) && fedRes.data?.value?.name, fedRes);
   const provider = fedRes.data.value;
@@ -334,9 +427,11 @@ async function verifyRegistrationAndFederationS1(h, ctx) {
 
   // T07: referenced template & group cannot be deleted while federation provider references them.
   const delTpl = await h.api(admin, 'DELETE', `${base}role-templates/${usageTemplate.id}`);
-  h.check('Deleting role template referenced by federation provider is refused (T07)', isRefused(delTpl), delTpl);
+  h.check('Deleting role template referenced by federation provider returns reference conflict (T07)',
+    isReferenceConflictRefusal(delTpl), delTpl);
   const delGrp = await h.api(admin, 'DELETE', `${base}account-groups/${safeUsageGroup.id}`);
-  h.check('Deleting account group referenced by federation provider is refused (T07)', isRefused(delGrp), delGrp);
+  h.check('Deleting account group referenced by federation provider returns reference conflict (T07)',
+    isReferenceConflictRefusal(delGrp), delGrp);
 
   return { regProfile, provider, fedUpdateRoute, fedDeleteRoute };
 }
@@ -347,6 +442,7 @@ async function verifyCatalogTagS2AndBatch(h, ctx) {
     admin,
     unprivilegedActor,
     installation,
+    peerUntaggedInstallation,
     foreignTenantInstallation,
     member,
     usageTemplate,
@@ -354,12 +450,17 @@ async function verifyCatalogTagS2AndBatch(h, ctx) {
     tagKey,
     originalMeta,
     onMetadataChanged,
+    onDirectGrantCreated,
   } = ctx;
   const base = casBase(namespace);
   const metaRoute = `${panelBase}installations/${installation.id}/access-metadata`;
   const assocRoute = `${panelBase}installations/${installation.id}/template-associations`;
   const batchDirectRoute = `${panelBase}installations/${installation.id}/access-operations/batch`;
   const candidatesRoute = `${panelBase}access-subject-candidates?keyword=${encodeURIComponent(member.account || '')}&pageSize=20`;
+
+  h.check('Batch direct grant target must carry positive safe integer id',
+    Boolean(member && Number.isSafeInteger(member.id) && member.id > 0 && typeof member.account === 'string' && member.account.length > 0),
+    member);
 
   // T04: caller lacking application-assignments.write must be rejected without mutating metadata.
   if (unprivilegedActor) {
@@ -381,16 +482,17 @@ async function verifyCatalogTagS2AndBatch(h, ctx) {
     metaRes);
   if (onMetadataChanged) onMetadataChanged(originalMeta);
 
-  // Configure catalog/tag dynamic scopes on template (inherit mode).
-  const tplUpdateRes = await h.api(admin, 'PUT', `${base}role-templates/${usageTemplate.id}`, {
-    ...usageTemplate,
+  // Configure catalog/tag dynamic scopes on template using strict RoleTemplateParam allowlist.
+  const putBody = buildRoleTemplateParam(usageTemplate, {
     applicationAccess: [
       { targetType: 'catalog', catalogKey, accessLevel: 'viewer' },
       { targetType: 'tag', tag: tagKey, accessLevel: 'editor' },
     ],
     autoSync: true,
   });
-  h.check('Template accepts catalog and tag dynamic selectors', h.good(tplUpdateRes), tplUpdateRes);
+  const tplUpdateRes = await h.api(admin, 'PUT', `${base}role-templates/${usageTemplate.id}`, putBody);
+  h.check('Template accepts catalog and tag dynamic selectors via strict RoleTemplateParam',
+    h.good(tplUpdateRes), tplUpdateRes);
 
   // Query template-associations matrix and confirm catalog/tag matchSources.
   const assocListRes = await h.ok(admin, 'GET', assocRoute);
@@ -399,12 +501,21 @@ async function verifyCatalogTagS2AndBatch(h, ctx) {
     Boolean(entry && entry.matchSources?.includes('catalog') && entry.matchSources?.includes('tag')),
     entry);
 
+  // Same-namespace untagged peer installation must not pick up the tag selector.
+  if (peerUntaggedInstallation) {
+    const peerAssocRes = await h.ok(admin, 'GET', `${panelBase}installations/${peerUntaggedInstallation.id}/template-associations`);
+    const peerEntry = (peerAssocRes.values || []).find(v => v.templateKey === usageTemplate.key);
+    h.check('Untagged peer installation does not receive tag match source (T05)',
+      Boolean(!peerEntry || !(peerEntry.matchSources || []).includes('tag')),
+      peerEntry);
+  }
+
   // Cross-tenant isolation check (T05): foreign tenant installation must not match tenant A template.
   if (foreignTenantInstallation && ctx.assertForeignDenied) {
     await ctx.assertForeignDenied(member, foreignTenantInstallation);
   }
 
-  // Apply template association via delegated Bearer主路径.
+  // Apply template association via delegated Bearer main path.
   const applyAssocRes = await h.api(admin, 'POST', assocRoute, {
     items: [{
       templateKey: usageTemplate.key,
@@ -430,14 +541,20 @@ async function verifyCatalogTagS2AndBatch(h, ctx) {
     accessLevel: 'viewer',
     reason: 'Phase 2-4 regression batch direct grant',
   });
-  h.check('Batch direct access operations return per-account status and submissionId',
+  const firstResult = batchRes.data?.value?.results?.[0];
+  h.check('Batch direct access operations return per-account completed operation and submissionId',
     h.good(batchRes) &&
     Array.isArray(batchRes.data?.value?.results) &&
     batchRes.data.value.results.length === 1 &&
-    batchRes.data.value.results[0].accountId === member.id &&
-    typeof batchRes.data.value.results[0].submissionId === 'string' &&
-    batchRes.data.value.results[0].submissionId.length > 0,
+    firstResult?.accountId === member.id &&
+    firstResult?.status === 'completed' &&
+    typeof firstResult?.submissionId === 'string' &&
+    firstResult.submissionId.length > 0 &&
+    firstResult?.operation?.assignmentId > 0,
     batchRes);
+  if (onDirectGrantCreated && firstResult?.operation) {
+    onDirectGrantCreated(firstResult.operation);
+  }
 
   // Remove tag and confirm association matrix converges (drops tag matchSource).
   const clearTagRes = await h.api(admin, 'PUT', metaRoute, {
@@ -477,7 +594,7 @@ async function verifyAutoGrantAndPostInstallS3(h, ctx) {
   h.check('Helper detects empty match dimensions', !hasAnyAutoGrantMatchDimension(emptyRule));
   const emptyRes = await h.api(admin, 'POST', rulesRoute, emptyRule);
   h.check('Creating auto-grant rule with all-empty match dimensions is refused (T11)',
-    isRefused(emptyRes), emptyRes);
+    isValidationRefusal(emptyRes), emptyRes);
 
   const beforeTpl = readTemplateSnapshot ? await readTemplateSnapshot(usageTemplate) : null;
 
@@ -527,7 +644,7 @@ async function verifyAutoGrantAndPostInstallS3(h, ctx) {
     expectedVersion: rule.version + 99,
   });
   h.check('Auto-grant update rejects stale expectedVersion conflict',
-    isRefused(staleUpdateRes), staleUpdateRes);
+    isValidationRefusal(staleUpdateRes), staleUpdateRes);
 
   // Explicit apply-existing performs controlled delegated backfill.
   const applyRes = await h.ok(admin, 'POST', `${rulesRoute}${rule.id}/apply-existing`, {});
@@ -538,11 +655,25 @@ async function verifyAutoGrantAndPostInstallS3(h, ctx) {
     applyRes.value.results.some(item => item.installationId === installation.id && (item.succeeded || []).includes(usageTemplate.key)),
     applyRes.value);
 
+  // Independent CAS readback confirms the applied deployment access landed on the template.
+  let appliedTemplate = null;
+  if (readTemplateSnapshot) {
+    appliedTemplate = await readTemplateSnapshot(usageTemplate);
+    const scopes = appliedTemplate?.applicationAccess || [];
+    h.check('Independent CAS template readback confirms applied editor access for deploymentId (T11)',
+      scopes.some(s =>
+        s.targetType === 'application' &&
+        s.applicationUuid === installation.deploymentId &&
+        s.accessLevel === 'editor'
+      ),
+      { deploymentId: installation.deploymentId, scopes });
+  }
+
   if (ctx.postInstallReceipt) {
     assertPostInstallReceiptContract(h, ctx.postInstallReceipt, ctx.expectedFrozenBindings);
   }
 
-  return { rule, dryRun: dryRunRes.value, applyResult: applyRes.value };
+  return { rule, dryRun: dryRunRes.value, applyResult: applyRes.value, appliedTemplate };
 }
 
 async function handleF005005(h) {
@@ -550,34 +681,56 @@ async function handleF005005(h) {
   const base = casBase(ns);
   const templates = await h.directory(h.admin, base + 'role-templates/');
   verifyDefaultAppTemplates(h, templates, ns);
+  const usageRoleRefs = resolveUsageRoleRefs(h, templates);
 
-  const member = await h.create(base + 'accounts/', {
-    account: `${h.state.prefix}-grp-user`,
-    displayName: '用户组回归成员',
-    password: h.state.password,
-    status: 2,
-    roleTemplateKeys: PORTAL_BASIC_KEYS,
-  }, 'account');
+  const member = await authority.account(h, 'grp-user');
   const usageTemplate = await h.create(base + 'role-templates/', {
     key: `${h.state.prefix}-grp-usage-tpl`,
     name: '用户组回归模板',
+    description: 'Phase 2 flat account group regression usage template',
     scene: 'usage',
     subjectType: 'account',
     status: 2,
-    roleRefs: [],
+    roleRefs: usageRoleRefs,
     applicationAccess: [],
   }, 'role-template');
+  const protectedGroup = await h.create(base + 'account-groups/', {
+    key: `${h.state.prefix}-grp-protected`,
+    name: '受引用保护用户组',
+    description: 'Referenced by temporary registration profile for T07',
+    templateKeys: [usageTemplate.key],
+    status: 2,
+  }, 'account-group');
+
+  let regProfile = null;
   let createdGroup = null;
   try {
+    const regRes = await h.ok(h.admin, 'POST', `${base}registration/profiles/`, {
+      key: `${h.state.prefix}-grp-ref-reg`,
+      name: '用户组引用保护注册档案',
+      description: 'Temporary registration profile pinning protectedGroup',
+      accessProfileKeys: [usageTemplate.key],
+      groupKeys: [protectedGroup.key],
+      status: 2,
+    });
+    regProfile = regRes.value;
+    h.check('Temporary registration profile pins protectedGroup for T07',
+      Boolean(regProfile && regProfile.id > 0), regRes);
+
     createdGroup = await verifyAccountGroupLifecycle(h, {
       namespace: ns,
       admin: h.admin,
       usageTemplate,
-      accountIds: [member.id],
+      accountIds: [member.value.id],
+      protectedGroupId: protectedGroup.id,
+      expectAuthorityRevisionAdvance: true,
     });
   } finally {
+    if (regProfile?.id) {
+      await h.api(h.admin, 'DELETE', `${base}registration/profiles/${regProfile.id}`);
+    }
     if (createdGroup?.id) {
-      await h.api(h.admin, 'DELETE', `${base}account-groups/${createdGroup.id}`);
+      await h.api(h.admin, 'DELETE', `${base}account-groups/${createdGroup.id}?forceClearMembers=true`);
     }
   }
 }
@@ -586,13 +739,18 @@ handleF005005.transport = 'owner-api';
 async function handleF002005(h) {
   const ns = h.admin.identity.namespace || 'panel';
   const base = casBase(ns);
+  const templates = await h.directory(h.admin, base + 'role-templates/');
+  const usageRoleRefs = resolveUsageRoleRefs(h, templates);
+  const managementRoleRefs = resolveManagementRoleRefs(h, templates);
+
   const usageTemplate = await h.create(base + 'role-templates/', {
     key: `${h.state.prefix}-s1-usage-tpl`,
     name: 'S1回归自定义模板',
+    description: 'S1 registration and federation custom usage template',
     scene: 'usage',
     subjectType: 'account',
     status: 2,
-    roleRefs: [],
+    roleRefs: usageRoleRefs,
     applicationAccess: [],
   }, 'role-template');
   const safeUsageGroup = await h.create(base + 'account-groups/', {
@@ -605,10 +763,11 @@ async function handleF002005(h) {
   const mgmtTemplate = await h.create(base + 'role-templates/', {
     key: `${h.state.prefix}-s1-mgmt-tpl`,
     name: 'S1管理场景模板',
+    description: 'S1 management template rejected by self-registration',
     scene: 'management',
     subjectType: 'account',
     status: 2,
-    roleRefs: [],
+    roleRefs: managementRoleRefs,
     applicationAccess: [],
   }, 'role-template');
   const privilegedGroup = await h.create(base + 'account-groups/', {
@@ -634,7 +793,7 @@ async function handleF002005(h) {
   } finally {
     for (const entry of created.reverse()) {
       if (entry.kind === 'federation-provider') {
-        await h.api(h.admin, 'DELETE', `${base}federation/provider/delete/${encodeURIComponent(entry.item.name)}`);
+        await h.api(h.admin, 'DELETE', `${base}federation/providers/${encodeURIComponent(entry.item.name)}`);
       } else if (entry.kind === 'registration-profile') {
         await h.api(h.admin, 'DELETE', `${base}registration/profiles/${entry.item.id}`);
       }
@@ -644,50 +803,84 @@ async function handleF002005(h) {
 handleF002005.transport = 'owner-api';
 
 async function handleF006005(h) {
-  const f = await deliveryFixture(h);
+  const f = await delivery.fixture(h);
   const ns = h.admin.identity.namespace || 'panel';
   const base = casBase(ns);
   const installation = f.installations[0];
-  const member = await business.member(h, 'viewer');
+  const peerUntaggedInstallation = f.installations.length > 1 ? f.installations[1] : null;
+  const templates = await h.directory(h.admin, base + 'role-templates/');
+  const usageRoleRefs = resolveUsageRoleRefs(h, templates);
+
+  const unpriv = await authority.account(h, 's2-unpriv');
+  const batchTarget = await authority.account(h, 's2-batch-target');
   const usageTemplate = await h.create(base + 'role-templates/', {
     key: `${h.state.prefix}-s2-tpl`,
     name: 'S2目录标签回归模板',
+    description: 'S2 catalog and tag selector regression template',
     scene: 'usage',
     subjectType: 'account',
     status: 2,
-    roleRefs: [],
+    roleRefs: usageRoleRefs,
     applicationAccess: [],
   }, 'role-template');
   const originalMeta = { catalog: installation.catalog || '', tags: [...(installation.tags || [])] };
+  let directRecord = null;
   try {
     await verifyCatalogTagS2AndBatch(h, {
       namespace: ns,
       admin: h.admin,
+      unprivilegedActor: unpriv.actor,
       installation,
-      member: member.identity ? { id: member.identity.accountId, account: member.identity.account } : member,
+      peerUntaggedInstallation,
+      member: { id: batchTarget.value.id, account: batchTarget.value.account },
       usageTemplate,
       catalogKey: 'regression-catalog',
       tagKey: 'regression-tag',
       originalMeta,
+      onDirectGrantCreated(op) {
+        directRecord = {
+          kind: 'member-access-retirement',
+          phase: 'created',
+          accountId: batchTarget.value.id,
+          installation,
+          assignmentId: op.assignmentId,
+          active: true,
+          origin: h.admin.origin,
+          actorIdentity: structuredClone(h.admin.identity),
+          commands: [{ outcome: 'confirmed', completed: op }],
+        };
+        h.state.resources.push(directRecord);
+        h.persist();
+      },
     });
   } finally {
+    if (directRecord && directRecord.phase !== 'deleted') {
+      await authority.retireAccess(h, directRecord);
+    }
+    await h.api(h.admin, 'POST', `${panelBase}installations/${installation.id}/template-associations`, {
+      items: [{ templateKey: usageTemplate.key, mode: 'remove' }],
+      autoSync: true,
+    });
     await h.api(h.admin, 'PUT', `${panelBase}installations/${installation.id}/access-metadata`, originalMeta);
   }
 }
 handleF006005.transport = 'owner-api';
 
 async function handleF006006(h) {
-  const f = await deliveryFixture(h);
+  const f = await delivery.fixture(h);
   const ns = h.admin.identity.namespace || 'panel';
   const base = casBase(ns);
   const installation = f.installations[0];
+  const templates = await h.directory(h.admin, base + 'role-templates/');
+  const usageRoleRefs = resolveUsageRoleRefs(h, templates);
   const usageTemplate = await h.create(base + 'role-templates/', {
     key: `${h.state.prefix}-s3-tpl`,
     name: 'S3自动分派回归模板',
+    description: 'S3 auto-grant rule regression usage template',
     scene: 'usage',
     subjectType: 'account',
     status: 2,
-    roleRefs: [],
+    roleRefs: usageRoleRefs,
     applicationAccess: [],
   }, 'role-template');
   let createdRule = null;
@@ -712,6 +905,13 @@ handleF006006.transport = 'owner-api';
 module.exports = {
   DEFAULT_APP_TEMPLATE_KEYS,
   DEFAULT_APP_TEMPLATE_SCENES,
+  ROLE_TEMPLATE_PARAM_KEYS,
+  isValidationRefusal,
+  isReferenceConflictRefusal,
+  isForbiddenOrUnauthorized,
+  buildRoleTemplateParam,
+  resolveUsageRoleRefs,
+  resolveManagementRoleRefs,
   isValidClaimPath,
   hasAnyAutoGrantMatchDimension,
   verifyDefaultAppTemplates,
