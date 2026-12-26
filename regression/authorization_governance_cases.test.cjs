@@ -179,7 +179,7 @@ test('verifyDefaultAppTemplates accepts concrete-namespace editable templates an
   assert.throws(() => gov.verifyDefaultAppTemplates(makeHarness(async () => ({})), pollutedGlobal, 't001'), /delegation-template/);
 });
 
-test('handleF005005 passes strict CAS contract with non-empty roleRefs, integer protectedGroupId, authorityRevision advance, and forceClearMembers cleanup', async t => {
+test('handleF005005 passes strict CAS contract without deliveryFixtureConfig, with non-empty roleRefs, integer protectedGroupId, authorityRevision advance, and forceClearMembers cleanup', async () => {
   const templates = makeSampleTemplates('panel');
   const calls = [];
   let rev = 1;
@@ -188,16 +188,16 @@ test('handleF005005 passes strict CAS contract with non-empty roleRefs, integer 
   let regProfilePinned = false;
   const groups = new Map();
 
-  t.mock.method(authority, 'account', async (h, role) => {
-    const id = 500 + nextId++;
-    const value = { id, account: `${h.state.prefix}-${role}` };
-    const resource = { kind: 'account', id, phase: 'created', authorityCommands: [] };
-    h.state.resources.push(resource);
-    return { value, role, resource, actor: { identity: { namespace: 'panel', account: value.account }, origin: h.admin.origin } };
-  });
-
   const h = makeHarness(async (_actor, method, route, body) => {
     calls.push({ method, route, body });
+    if (method === 'POST' && route.endsWith('/accounts/')) {
+      assert.equal(body.account, 'regtest-grp-user');
+      assert.ok(body.displayName);
+      assert.ok(body.password);
+      assert.equal(body.status, 2);
+      assert.ok(Array.isArray(body.roleTemplateKeys) && body.roleTemplateKeys.length > 0);
+      return { status: 200, data: { value: { id: 701, ...body } } };
+    }
     if (method === 'POST' && route.endsWith('/role-templates/')) {
       const err = validateStrictRoleTemplateBody(body);
       if (err) return err;
@@ -269,15 +269,14 @@ test('handleF005005 passes strict CAS contract with non-empty roleRefs, integer 
     directory: async (_actor, route) => route.endsWith('/role-templates/') ? templates : [],
   });
 
-  try {
-    await standardHandlers['F005-005'](h);
-    assert.ok(calls.some(c => c.method === 'DELETE' && c.route.includes('forceClearMembers=true')));
-    assert.ok(calls.some(c => c.method === 'DELETE' && /\/account-groups\/\d+$/.test(c.route)));
-    assert.equal(members[0].sources[0].sourceType, 'registration');
-    assert.equal(rev, 2);
-  } finally {
-    t.mock.restoreAll();
-  }
+  assert.equal(h.deliveryFixtureConfig, undefined);
+  await standardHandlers['F005-005'](h);
+  assert.ok(calls.some(c => c.method === 'POST' && c.route === '/cas/namespaces/panel/accounts/'));
+  assert.ok(calls.some(c => c.method === 'POST' && c.route.endsWith('/members/batch-add') && Array.isArray(c.body?.accountIds) && c.body.accountIds.length === 1 && c.body.accountIds[0] === 701));
+  assert.ok(calls.some(c => c.method === 'DELETE' && c.route.includes('forceClearMembers=true')));
+  assert.ok(calls.some(c => c.method === 'DELETE' && /\/account-groups\/\d+$/.test(c.route)));
+  assert.equal(members[0].sources[0].sourceType, 'registration');
+  assert.equal(rev, 2);
 });
 
 test('handleF002005 uses normalized federation REST paths, non-empty usage/management roleRefs, and rejects legacy/regex inputs', async () => {
@@ -345,6 +344,7 @@ test('handleF006005 enforces strict RoleTemplateParam, T04 refusal, real batch a
   let meta = { catalog: '', tags: [] };
   let retired = false;
   let nextAcctId = 901;
+  const templateAssociationCalls = [];
 
   t.mock.method(delivery, 'fixture', async () => ({ installations: [instA, instB] }));
   t.mock.method(authority, 'account', async (h, role) => {
@@ -398,6 +398,14 @@ test('handleF006005 enforces strict RoleTemplateParam, T04 refusal, real batch a
       return { status: 200, data: { values: [{ templateKey: 'regtest-s2-tpl', matchSources: [] }] } };
     }
     if (method === 'POST' && route.endsWith('/installations/77/template-associations')) {
+      if (
+        !Array.isArray(body?.items) ||
+        body.items.length === 0 ||
+        body.items.some(i => !i?.accessLevel && !(Array.isArray(i?.roleKeys) && i.roleKeys.length > 0))
+      ) {
+        return { status: 400, data: { error: { code: 3, message: 'template association requires accessLevel or roleKeys' } } };
+      }
+      templateAssociationCalls.push(body);
       return { status: 200, data: { value: { succeeded: body.items.map(i => i.templateKey), failed: [] } } };
     }
     if (method === 'GET' && route.includes('/access-subject-candidates')) {
@@ -431,6 +439,10 @@ test('handleF006005 enforces strict RoleTemplateParam, T04 refusal, real batch a
     await standardHandlers['F006-005'](h);
     assert.equal(retired, true);
     assert.deepEqual(meta, { catalog: '', tags: [] });
+    assert.ok(templateAssociationCalls.some(call =>
+      call.items.some(i => i.templateKey === 'regtest-s2-tpl' && i.mode === 'add' && i.accessLevel === 'viewer')));
+    assert.ok(templateAssociationCalls.some(call =>
+      call.items.some(i => i.templateKey === 'regtest-s2-tpl' && i.mode === 'remove' && i.accessLevel === 'viewer')));
   } finally {
     t.mock.restoreAll();
   }

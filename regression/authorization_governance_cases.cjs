@@ -7,6 +7,7 @@ const { isDeepStrictEqual: same } = require('node:util');
 const delivery = require('./delivery_cases.cjs');
 const authority = require('./application_authority_cases.cjs');
 const {
+  PORTAL_BASIC_KEYS,
   portalBasicProfileSet,
   PLATFORM_MGMT_CATALOG_KEY,
   PLATFORM_MGMT_SUPPORT_KEY,
@@ -683,7 +684,13 @@ async function handleF005005(h) {
   verifyDefaultAppTemplates(h, templates, ns);
   const usageRoleRefs = resolveUsageRoleRefs(h, templates);
 
-  const member = await authority.account(h, 'grp-user');
+  const member = await h.create(base + 'accounts/', {
+    account: `${h.state.prefix}-grp-user`,
+    displayName: '用户组回归成员',
+    password: h.state.password,
+    status: 2,
+    roleTemplateKeys: PORTAL_BASIC_KEYS,
+  }, 'account');
   const usageTemplate = await h.create(base + 'role-templates/', {
     key: `${h.state.prefix}-grp-usage-tpl`,
     name: '用户组回归模板',
@@ -721,7 +728,7 @@ async function handleF005005(h) {
       namespace: ns,
       admin: h.admin,
       usageTemplate,
-      accountIds: [member.value.id],
+      accountIds: [member.id],
       protectedGroupId: protectedGroup.id,
       expectAuthorityRevisionAdvance: true,
     });
@@ -858,7 +865,7 @@ async function handleF006005(h) {
       await authority.retireAccess(h, directRecord);
     }
     await h.api(h.admin, 'POST', `${panelBase}installations/${installation.id}/template-associations`, {
-      items: [{ templateKey: usageTemplate.key, mode: 'remove' }],
+      items: [{ templateKey: usageTemplate.key, mode: 'remove', accessLevel: 'viewer' }],
       autoSync: true,
     });
     await h.api(h.admin, 'PUT', `${panelBase}installations/${installation.id}/access-metadata`, originalMeta);
