@@ -1075,24 +1075,38 @@ def _ensure_endpoint_role_binding(
         app_scopes: list[dict[str, Any]] = []
         seen_scope_keys: set[str] = set()
         for b in bindings:
-            if b.get("sourceType") == "template" and int(b.get("status") or 0) == 2 and b.get("applicationAccess"):
+            if b.get("sourceType") == "template" and int(b.get("status") or 0) == 2:
                 skey = str(b.get("sourceKey") or "")
-                if skey and skey in existing_keys and skey not in seen_scope_keys:
+                if not skey or skey not in existing_keys or skey in seen_scope_keys:
+                    continue
+                seen_scope_keys.add(skey)
+                tpl_obj = tpl_by_key.get(skey) or {}
+                if _is_system_profile_template(tpl_obj):
+                    continue
+                mode = str(b.get("applicationAccessMode") or "").strip()
+                if mode == "override" or (not mode and b.get("applicationAccess")):
                     app_scopes.append({
                         "templateKey": skey,
-                        "mode": str(b.get("applicationAccessMode") or "override"),
-                        "applicationAccess": b["applicationAccess"],
+                        "mode": "override",
+                        "applicationAccess": b.get("applicationAccess") or [],
                     })
-                    seen_scope_keys.add(skey)
+                elif mode == "inherit":
+                    app_scopes.append({
+                        "templateKey": skey,
+                        "mode": "inherit",
+                        "applicationAccess": [],
+                    })
         for key in existing_keys:
             if key in seen_scope_keys:
                 continue
             tpl_obj = tpl_by_key.get(key) or {}
+            if _is_system_profile_template(tpl_obj):
+                continue
             if tpl_obj.get("applicationAccess"):
                 app_scopes.append({
                     "templateKey": key,
-                    "mode": "override",
-                    "applicationAccess": [{"targetType": "application", "applicationUuid": deployment_id, "accessLevel": "manager"}],
+                    "mode": "inherit",
+                    "applicationAccess": [],
                 })
                 seen_scope_keys.add(key)
         session.proxy_json(
@@ -1107,6 +1121,10 @@ def _ensure_endpoint_role_binding(
         payload={"roleTemplateKeys": [ep_tpl_key]},
     )
     return ep_tpl_key
+
+
+def _is_system_profile_template(tpl_obj: dict[str, Any]) -> bool:
+    return bool(tpl_obj.get("systemManaged")) or str(tpl_obj.get("kind") or "") == "system-profile"
 
 
 def _capability_entity_name(cap: dict[str, Any]) -> str:
@@ -1536,11 +1554,11 @@ def ensure_app_operator_token(
     app_scopes = [
         {
             "templateKey": str(t["key"]),
-            "mode": "override",
-            "applicationAccess": [{"targetType": "application", "applicationUuid": deployment_id, "accessLevel": "manager"}],
+            "mode": "inherit",
+            "applicationAccess": [],
         }
         for t in chosen_templates
-        if t.get("applicationAccess")
+        if not _is_system_profile_template(t) and t.get("applicationAccess")
     ]
     session.proxy_json(
         "PUT",

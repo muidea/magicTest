@@ -1151,7 +1151,140 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
         self.assertEqual(acc_puts[0]["roleTemplateKeys"], [new_acc_tpl, new_obs_tpl])
         self.assertEqual(
             acc_puts[0]["applicationScopes"],
-            [{"templateKey": new_acc_tpl, "mode": "override", "applicationAccess": [{"targetType": "application", "applicationUuid": dep_id, "accessLevel": "manager"}]}],
+            [{"templateKey": new_acc_tpl, "mode": "inherit", "applicationAccess": []}],
+        )
+
+    def test_ensure_endpoint_role_binding_preserves_system_profile_and_inherit_without_override(self):
+        dep_id = "72e1936ee13b90f374fbfae5379656a4"
+        app_module = f"/applications/{dep_id}"
+        sys_profile = "platform-mgmt-all-apps-manager"
+        custom_inherit = "team-inherit-usage"
+        custom_override = "team-override-usage"
+        custom_empty_override = "team-empty-override"
+        new_usage = f"app-{dep_id}-operator"
+        calls: list[tuple[str, str, dict | None]] = []
+
+        class _FakeSession:
+            def proxy_json(self, method: str, path: str, payload=None):
+                calls.append((method, path, payload))
+                if method == "GET" and path.endswith("/endpoints/42"):
+                    return {"value": {"id": 42, "account": {"id": 7}}}
+                if method == "GET" and path.endswith("/accounts/7"):
+                    return {
+                        "value": {
+                            "id": 7,
+                            "effectiveRoles": [],
+                            "templateRefs": [
+                                {"key": sys_profile},
+                                {"key": custom_inherit},
+                                {"key": custom_override},
+                                {"key": custom_empty_override},
+                            ],
+                        }
+                    }
+                if method == "GET" and "/subject-role-bindings/" in path:
+                    return {
+                        "values": [
+                            {
+                                "sourceType": "template",
+                                "sourceKey": sys_profile,
+                                "status": 2,
+                                "applicationAccessMode": "inherit",
+                                "applicationAccess": [],
+                            },
+                            {
+                                "sourceType": "template",
+                                "sourceKey": custom_inherit,
+                                "status": 2,
+                                "applicationAccessMode": "inherit",
+                                "applicationAccess": [],
+                            },
+                            {
+                                "sourceType": "template",
+                                "sourceKey": custom_override,
+                                "status": 2,
+                                "applicationAccessMode": "override",
+                                "applicationAccess": [{"targetType": "application", "applicationUuid": "other", "accessLevel": "viewer"}],
+                            },
+                            {
+                                "sourceType": "template",
+                                "sourceKey": custom_empty_override,
+                                "status": 2,
+                                "applicationAccessMode": "override",
+                                "applicationAccess": [],
+                            },
+                        ],
+                        "pagination": {"total": 4},
+                    }
+                return {"value": {}}
+
+        templates = [
+            {
+                "key": sys_profile,
+                "status": 2,
+                "subjectType": "account",
+                "kind": "system-profile",
+                "systemManaged": True,
+                "applicationAccess": [{"targetType": "all", "accessLevel": "manager"}],
+                "roleRefs": [{"module": "panel", "key": "admin"}],
+            },
+            {
+                "key": custom_inherit,
+                "status": 2,
+                "subjectType": "account",
+                "applicationAccess": [{"targetType": "application", "applicationUuid": "other", "accessLevel": "editor"}],
+                "roleRefs": [{"module": "panel", "key": "portal-user"}],
+            },
+            {
+                "key": custom_override,
+                "status": 2,
+                "subjectType": "account",
+                "applicationAccess": [{"targetType": "application", "applicationUuid": "other", "accessLevel": "editor"}],
+                "roleRefs": [{"module": "panel", "key": "portal-user"}],
+            },
+            {
+                "key": custom_empty_override,
+                "status": 2,
+                "subjectType": "account",
+                "applicationAccess": [{"targetType": "application", "applicationUuid": "other", "accessLevel": "viewer"}],
+                "roleRefs": [{"module": "panel", "key": "portal-user"}],
+            },
+            {
+                "key": new_usage,
+                "status": 2,
+                "subjectType": "account",
+                "applicationAccess": [{"targetType": "application", "applicationUuid": dep_id, "accessLevel": "manager"}],
+                "roleRefs": [{"module": app_module, "key": "application-data-write"}],
+            },
+            {
+                "key": f"app-{dep_id}-collector",
+                "status": 2,
+                "subjectType": "endpoint",
+                "roleRefs": [{"module": app_module, "key": "application-data-write"}],
+            },
+        ]
+
+        bsa._ensure_endpoint_role_binding(
+            _FakeSession(),  # type: ignore[arg-type]
+            namespace="ns1",
+            deployment_id=dep_id,
+            endpoint_id=42,
+            templates=templates,
+        )
+        acc_puts = [p for m, path, p in calls if m == "PUT" and path.endswith("/accounts/7/role-templates")]
+        self.assertEqual(len(acc_puts), 1)
+        self.assertEqual(
+            acc_puts[0]["applicationScopes"],
+            [
+                {"templateKey": custom_inherit, "mode": "inherit", "applicationAccess": []},
+                {
+                    "templateKey": custom_override,
+                    "mode": "override",
+                    "applicationAccess": [{"targetType": "application", "applicationUuid": "other", "accessLevel": "viewer"}],
+                },
+                {"templateKey": custom_empty_override, "mode": "override", "applicationAccess": []},
+                {"templateKey": new_usage, "mode": "inherit", "applicationAccess": []},
+            ],
         )
 
     def test_ensure_definitions_imports_validates_preview_and_enforces_reuse_guard(self):
@@ -1377,14 +1510,91 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
                 [
                     {
                         "templateKey": "app-dm-operator",
-                        "mode": "override",
-                        "applicationAccess": [{"targetType": "application", "applicationUuid": dep_dm, "accessLevel": "manager"}],
+                        "mode": "inherit",
+                        "applicationAccess": [],
                     },
                     {
                         "templateKey": "app-dm-master-data",
-                        "mode": "override",
-                        "applicationAccess": [{"targetType": "application", "applicationUuid": dep_dm, "accessLevel": "manager"}],
+                        "mode": "inherit",
+                        "applicationAccess": [],
                     },
+                ],
+            )
+
+    def test_ensure_app_operator_token_skips_system_profile_and_uses_inherit(self):
+        dep_dm = "dep-dm-2"
+        calls: list[tuple[str, str, dict | None]] = []
+
+        class FakeSess:
+            base_url = "https://panel.example.com"
+            timeout = 10
+
+            def proxy_json(self, method, path, payload=None):
+                calls.append((method, path, payload))
+                if method == "GET" and "/role-templates/" in path:
+                    return {
+                        "values": [
+                            {
+                                "key": f"sys-usage-{dep_dm}",
+                                "subjectType": "account",
+                                "kind": "system-profile",
+                                "systemManaged": True,
+                                "status": 2,
+                                "roleRefs": [{"module": f"/applications/{dep_dm}", "key": "device.read"}],
+                                "applicationAccess": [{"targetType": "all", "accessLevel": "editor"}],
+                            },
+                            {
+                                "key": "app-dm-operator",
+                                "subjectType": "account",
+                                "status": 2,
+                                "roleRefs": [{"module": f"/applications/{dep_dm}", "key": "device.activate"}],
+                                "applicationAccess": [{"targetType": "application", "applicationUuid": dep_dm, "accessLevel": "manager"}],
+                            },
+                        ],
+                        "pagination": {"total": 2},
+                    }
+                if method == "GET" and path.endswith("/accounts/"):
+                    return {"values": [], "pagination": {"total": 0}}
+                if method == "POST" and path.endswith("/accounts/"):
+                    return {"value": {"id": 322, "account": "dm-sim-operator"}}
+                if method == "GET" and path.endswith("/oauth/clients/"):
+                    return {"values": [], "pagination": {"total": 0}}
+                if method == "POST" and path.endswith("/oauth/clients/"):
+                    return {"value": {"clientId": "pkce-dm-2"}}
+                return {"value": {}}
+
+        with tempfile.TemporaryDirectory(prefix="bsa-dm-sys-") as tmp:
+            secrets_dir = bsa.ensure_private_dir(Path(tmp) / "secrets")
+            orig_acquire = bsa.acquire_pkce_access_token
+            bsa.acquire_pkce_access_token = lambda *args, **kwargs: "tok-dm-2"  # type: ignore[assignment]
+            try:
+                bsa.ensure_app_operator_token(
+                    FakeSess(),  # type: ignore[arg-type]
+                    secrets_dir,
+                    app_key="device-management",
+                    namespace="panel",
+                    deployment_id=dep_dm,
+                    operator_account="dm-sim-operator",
+                    operator_password="SimOp!password",
+                    ssl_context=ssl.create_default_context(),
+                    preferred_template_keys=("operator",),
+                    required_template_keys=(f"sys-usage-{dep_dm}", "app-dm-operator"),
+                    pkce_client_name="dm-sim-pkce-client",
+                    token_filename="dm-operator.token",
+                )
+            finally:
+                bsa.acquire_pkce_access_token = orig_acquire  # type: ignore[assignment]
+
+            acc_puts = [p for m, path, p in calls if m == "PUT" and path.endswith("/accounts/322/role-templates")]
+            self.assertEqual(len(acc_puts), 1)
+            self.assertEqual(
+                acc_puts[0]["applicationScopes"],
+                [
+                    {
+                        "templateKey": "app-dm-operator",
+                        "mode": "inherit",
+                        "applicationAccess": [],
+                    }
                 ],
             )
 
