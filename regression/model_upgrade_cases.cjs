@@ -165,7 +165,7 @@ async function upgrade(h) {
     await generated.mutation(h, svc, 'PUT', generated.publications + pub0.id, { service: { id: svc.serviceId }, status: 1, visibleScope: 'panel', allowSubscription: true, requireApproval: false, maxSubscriptions: 2, maxQPS: 0, dailyQuota: 0 }, async r => h.check('Publication allows upgrade-test subscription', h.good(r)));
     await generated.publish(h, svc);
     const ordinary = portalBasicProfileSet(await h.directory(h.admin, '/cas/namespaces/panel/role-templates/'));
-    const access = [{ applicationUuid: source.installation.deploymentId, accessLevel: 'manager' }];
+    const access = [{ targetType: 'application', applicationUuid: source.installation.deploymentId, accessLevel: 'manager' }];
     const group = await h.create('/cas/namespaces/panel/role-templates/', { key: h.state.prefix + '-upgrade-svc', name: '升级服务账号范围', scene: 'usage', subjectType: 'account', status: 2, roleRefs: ordinary.roleRefs, applicationAccess: access }, 'role-template');
     const m = await authority.account(h, 'upgrade-svc');
     await authority.assign(h, m, group, access);

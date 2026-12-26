@@ -127,7 +127,7 @@ async function measuredTokenAndCookieBoundary(h) {
     .sort();
   const ordinary = portalBasicProfileSet(templates);
   h.check('Panel namespace supplies complete account system profiles and portal baseline', allAccountProfiles.length >= 20 && ordinary.complete, allAccountProfiles);
-  const instScopes = f.installations.map(i => ({ applicationUuid: i.deploymentId, accessLevel: 'manager' }));
+  const instScopes = f.installations.map(i => ({ targetType: 'application', applicationUuid: i.deploymentId, accessLevel: 'manager' }));
   const usageTpl = await h.create('/cas/namespaces/panel/role-templates/', {
     key: h.state.prefix + '-cap-usage', name: '容量全量实例上限模板', scene: 'usage', subjectType: 'account',
     status: 2, roleRefs: structuredClone(ordinary.roleRefs), applicationAccess: instScopes,
@@ -139,7 +139,7 @@ async function measuredTokenAndCookieBoundary(h) {
   }, 'account');
   await h.ok(h.admin, 'PUT', '/cas/namespaces/panel/accounts/' + capAccount.id + '/role-templates', {
     roleTemplateKeys: assignedKeys,
-    applicationScopes: [{ templateKey: usageTpl.key, applicationAccess: instScopes }],
+    applicationScopes: [{ templateKey: usageTpl.key, mode: 'override', applicationAccess: instScopes }],
   });
   const capDetail = (await h.ok(h.admin, 'GET', '/cas/namespaces/panel/accounts/' + capAccount.id)).value;
   h.check('All assigned profiles and roles persisted without silent truncation',

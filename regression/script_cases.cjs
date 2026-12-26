@@ -122,7 +122,7 @@ async function instanceReadOnly(h) {
     h.check('Author fixture selects existing system functional role: ' + key, !!ref);
     if (!mgmtRefs.some(r => equal(r, ref))) mgmtRefs.push(ref);
   }
-  const scope = [{ applicationUuid: f.installations[0].deploymentId, accessLevel: 'viewer' }];
+  const scope = [{ targetType: 'application', applicationUuid: f.installations[0].deploymentId, accessLevel: 'viewer' }];
   const authorGroup = await h.create(base + 'role-templates/', { key: h.state.prefix + '-readonly-author-mgmt', name: '脚本作者管理权限', scene: 'management', subjectType: 'account', status: 2, roleRefs: mgmtRefs, applicationAccess: [] }, 'role-template');
   const group = await h.create(base + 'role-templates/', { key: h.state.prefix + '-readonly-author', name: '仅实例A查看的脚本作者', scene: 'usage', subjectType: 'account', status: 2, roleRefs: ordinary.roleRefs, applicationAccess: scope }, 'role-template');
   const m = await authority.account(h, 'debug-author'); await authority.assign(h, m, group, scope, { extraTemplates: [authorGroup], expectedRoles: [...ordinary.roleRefs, ...mgmtRefs] });

@@ -269,7 +269,7 @@ async function readAuthority(h) {
   const authority = require('./application_authority_cases.cjs');
   const ordinary = portalBasicProfileSet(await h.directory(h.admin, '/cas/namespaces/panel/role-templates/'));
   h.check('Page source test starts from ordinary functional roles only', ordinary.complete && ordinary.roleRefs.length > 0);
-  const access = [{ applicationUuid: context.identity.deploymentId, accessLevel: 'viewer' }];
+  const access = [{ targetType: 'application', applicationUuid: context.identity.deploymentId, accessLevel: 'viewer' }];
   const group = await h.create('/cas/namespaces/panel/role-templates/', { key: h.state.prefix + '-page-source-reader', name: '冻结页面读取范围', scene: 'usage', subjectType: 'account', status: 2, roleRefs: ordinary.roleRefs, applicationAccess: access }, 'role-template');
   const member = await authority.account(h, 'page-source-reader'), actor = member.actor;
   let row, primary;

@@ -71,10 +71,10 @@ test('matrix refusal disposition requires original receipt absence and unchanged
 });
 test('empty member scope uses the current omitted wire field without accepting unexpected retained scopes', async () => {
   for (const mode of ['empty-omitted', 'unexpected-scope', 'nonempty-missing', 'nonempty-exact']) {
-    const access = mode.startsWith('nonempty') ? [{ applicationUuid: 'a'.repeat(32), accessLevel: 'viewer' }] : [];
+    const access = mode.startsWith('nonempty') ? [{ targetType: 'application', applicationUuid: 'a'.repeat(32), accessLevel: 'viewer' }] : [];
     const group = { key: 'exact-template', roleRefs: [{ module: '/app', key: 'read' }] }, member = { value: { id: 42 }, resource: {} };
-    const binding = { subjectType: 'account', subjectId: 42, sourceType: 'template', sourceKey: group.key, status: 2 };
-    if (mode === 'unexpected-scope') binding.applicationAccess = [{ applicationUuid: 'b'.repeat(32), accessLevel: 'manager' }];
+    const binding = { subjectType: 'account', subjectId: 42, sourceType: 'template', sourceKey: group.key, applicationAccessMode: 'override', status: 2 };
+    if (mode === 'unexpected-scope') binding.applicationAccess = [{ targetType: 'application', applicationUuid: 'b'.repeat(32), accessLevel: 'manager' }];
     if (mode === 'nonempty-exact') binding.applicationAccess = access;
     const h = { admin: {}, Blocked: Error, persist() {}, check: (label, valid) => assert.ok(valid, label), good: r => r.status === 200 && !r.data.error,
       async api() { return { status: 200, data: {} }; }, async directory() { return [binding]; }, async ok() { return { value: { effectiveRoles: group.roleRefs } }; } };
@@ -111,10 +111,11 @@ test('data role matrix never marks authority refusal confirmed when owner change
   }
 });
 test('member scope response loss preserves exact original command and forbids a second replacement', async () => {
-  const member = { value: { id: 42 }, resource: {} }, group = { key: 'controlled' }, access = [{ applicationUuid: 'a'.repeat(32), accessLevel: 'editor' }];
+  const member = { value: { id: 42 }, resource: {} }, group = { key: 'controlled' }, access = [{ targetType: 'application', applicationUuid: 'a'.repeat(32), accessLevel: 'editor' }];
   let dispatched = 0;
   const h = { admin: {}, Blocked: Error, persist() {}, async api() { dispatched++; throw Error('response lost'); } };
   await assert.rejects(assign(h, member, group, access), /response lost/);
+  assert.equal(member.resource.authorityCommands[0].body.applicationScopes[0].mode, 'override');
   assert.deepEqual(member.resource.authorityCommands[0].body.applicationScopes[0].applicationAccess, access);
   assert.equal(member.resource.authorityCommands[0].outcome, 'unknown');
   await assert.rejects(assign(h, member, group, access), /no role replacement replay/); assert.equal(dispatched, 1);

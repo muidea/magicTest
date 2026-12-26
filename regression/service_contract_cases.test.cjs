@@ -25,7 +25,7 @@ test('documented subscriber declares its exact read role with ordinary functiona
   const member = { actor, value: { id: 7 }, resource: { kind: 'account' } };
   t.mock.method(authority, 'account', async (_, suffix) => { assert.equal(suffix, 'documented-reader'); events.push('account'); return member; });
   t.mock.method(authority, 'assign', async (_, value, group, access) => {
-    assert.equal(value, member); assert.equal(group, created); assert.deepEqual(access, [{ applicationUuid: deploymentId, accessLevel: 'viewer' }]); events.push('assign');
+    assert.equal(value, member); assert.equal(group, created); assert.deepEqual(access, [{ targetType: 'application', applicationUuid: deploymentId, accessLevel: 'viewer' }]); events.push('assign');
   });
   const h = { admin: {}, state: { prefix: 'original' }, check(label, condition) { assert.ok(condition, label); },
     async directory(_, route) { assert.equal(route, '/cas/namespaces/panel/role-templates/'); return ordinary; },

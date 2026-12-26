@@ -63,7 +63,7 @@ const CORE_PLATFORM_PROFILE_SPECS = [
     scene: 'management',
     namespaceClass: 'all',
     subjectType: 'account',
-    applicationAccess: [{ applicationUuid: '*', accessLevel: 'manager' }],
+    applicationAccess: [{ targetType: 'all', accessLevel: 'manager' }],
   },
   { key: PLATFORM_MGMT_SERVICES_KEY, scene: 'management', namespaceClass: 'all', subjectType: 'account', applicationAccess: [] },
   { key: PLATFORM_MGMT_SUPPORT_KEY, scene: 'management', namespaceClass: 'all', subjectType: 'account', applicationAccess: [] },
@@ -74,7 +74,7 @@ const CORE_PLATFORM_PROFILE_SPECS = [
     scene: 'usage',
     namespaceClass: 'tenant',
     subjectType: 'account',
-    applicationAccess: [{ applicationUuid: '*', accessLevel: 'editor' }],
+    applicationAccess: [{ targetType: 'all', accessLevel: 'editor' }],
   },
   { key: PORTAL_SERVICES_KEY, scene: 'usage', namespaceClass: 'all', subjectType: 'account', applicationAccess: [] },
   { key: PORTAL_SERVICE_ENDPOINT_KEY, scene: 'usage', namespaceClass: 'all', subjectType: 'endpoint', applicationAccess: [] },
@@ -104,9 +104,19 @@ function dedupRoleRefs(refs = []) {
 
 function normalizeApplicationAccess(items = []) {
   return [...(items || [])]
-    .filter(x => x && x.applicationUuid)
-    .map(x => ({ applicationUuid: x.applicationUuid, accessLevel: x.accessLevel }))
-    .sort((a, b) => a.applicationUuid.localeCompare(b.applicationUuid));
+    .filter(x => x && x.targetType)
+    .map(x => {
+      const item = { targetType: x.targetType, accessLevel: x.accessLevel };
+      if (x.applicationUuid) item.applicationUuid = x.applicationUuid;
+      if (x.catalogKey) item.catalogKey = x.catalogKey;
+      if (x.tag) item.tag = x.tag;
+      return item;
+    })
+    .sort((a, b) => {
+      const keyA = `${a.targetType}\0${a.applicationUuid || a.catalogKey || a.tag || ''}`;
+      const keyB = `${b.targetType}\0${b.applicationUuid || b.catalogKey || b.tag || ''}`;
+      return keyA.localeCompare(keyB);
+    });
 }
 
 function expectedPlatformProfiles(templates = [], { namespaceClass = 'tenant', requireMagicFile } = {}) {

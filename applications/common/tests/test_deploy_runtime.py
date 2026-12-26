@@ -563,7 +563,7 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
 
             def proxy_json(self, method, path, payload=None):
                 if "/role-templates/" in path:
-                    return {"values": [{"key": "store-manager", "subjectType": "account", "status": 2, "applicationAccess": [{"applicationUuid": bsa.APP_SPECS["chess-room-booking"]["uuid"]}]}], "pagination": {"total": 1}}
+                    return {"values": [{"key": "store-manager", "subjectType": "account", "status": 2, "applicationAccess": [{"targetType": "application", "applicationUuid": bsa.APP_SPECS["chess-room-booking"]["uuid"], "accessLevel": "manager"}]}], "pagination": {"total": 1}}
                 if "/accounts/" in path:
                     return {"values": [{"id": 99, "account": "crb-sim-operator"}], "pagination": {"total": 1}}
                 raise AssertionError(f"unexpected call: {method} {path}")
@@ -1029,7 +1029,7 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
                                 "sourceType": "template",
                                 "sourceKey": enabled_other,
                                 "status": 2,
-                                "applicationAccess": [{"applicationUuid": "other", "accessLevel": "manager"}],
+                                "applicationAccess": [{"targetType": "application", "applicationUuid": "other", "accessLevel": "manager"}],
                             }
                         ],
                         "pagination": {"total": 1},
@@ -1053,7 +1053,7 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
                 "key": new_acc_tpl,
                 "status": 2,
                 "subjectType": "account",
-                "applicationAccess": [{"applicationUuid": dep_id, "accessLevel": "manager"}],
+                "applicationAccess": [{"targetType": "application", "applicationUuid": dep_id, "accessLevel": "manager"}],
                 "roleRefs": [{"module": app_module, "key": "application-data-write"}],
             },
             {
@@ -1113,7 +1113,7 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
                 "status": 2,
                 "scene": "usage",
                 "subjectType": "account",
-                "applicationAccess": [{"applicationUuid": dep_id, "accessLevel": "manager"}],
+                "applicationAccess": [{"targetType": "application", "applicationUuid": dep_id, "accessLevel": "manager"}],
                 "roleRefs": [{"module": app_module, "key": "application-data-write"}],
             },
             {
@@ -1151,7 +1151,7 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
         self.assertEqual(acc_puts[0]["roleTemplateKeys"], [new_acc_tpl, new_obs_tpl])
         self.assertEqual(
             acc_puts[0]["applicationScopes"],
-            [{"templateKey": new_acc_tpl, "applicationAccess": [{"applicationUuid": dep_id, "accessLevel": "manager"}]}],
+            [{"templateKey": new_acc_tpl, "mode": "override", "applicationAccess": [{"targetType": "application", "applicationUuid": dep_id, "accessLevel": "manager"}]}],
         )
 
     def test_ensure_definitions_imports_validates_preview_and_enforces_reuse_guard(self):
@@ -1320,14 +1320,14 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
                                 "subjectType": "account",
                                 "status": 2,
                                 "roleRefs": [{"module": f"/applications/{dep_dm}", "key": "device.activate"}],
-                                "applicationAccess": [{"applicationUuid": dep_dm, "accessLevel": "read"}],
+                                "applicationAccess": [{"targetType": "application", "applicationUuid": dep_dm, "accessLevel": "read"}],
                             },
                             {
                                 "key": "app-dm-master-data",
                                 "subjectType": "account",
                                 "status": 2,
                                 "roleRefs": [{"module": f"/applications/{dep_dm}", "key": "device.retire"}],
-                                "applicationAccess": [{"applicationUuid": dep_dm, "accessLevel": "manager"}],
+                                "applicationAccess": [{"targetType": "application", "applicationUuid": dep_dm, "accessLevel": "manager"}],
                             },
                         ],
                         "pagination": {"total": 2},
@@ -1377,11 +1377,13 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
                 [
                     {
                         "templateKey": "app-dm-operator",
-                        "applicationAccess": [{"applicationUuid": dep_dm, "accessLevel": "manager"}],
+                        "mode": "override",
+                        "applicationAccess": [{"targetType": "application", "applicationUuid": dep_dm, "accessLevel": "manager"}],
                     },
                     {
                         "templateKey": "app-dm-master-data",
-                        "applicationAccess": [{"applicationUuid": dep_dm, "accessLevel": "manager"}],
+                        "mode": "override",
+                        "applicationAccess": [{"targetType": "application", "applicationUuid": dep_dm, "accessLevel": "manager"}],
                     },
                 ],
             )

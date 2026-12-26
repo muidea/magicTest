@@ -109,8 +109,8 @@ handlers['F005-001'] = async h => {
     ['missing scene', 'POST', base + 'role-templates/', { key: h.state.prefix + '-missing-scene', name: '缺场景', subjectType: 'account', roleRefs: [editedRole], applicationAccess: [], status: 2 }],
     ['invalid scene value', 'POST', base + 'role-templates/', { key: h.state.prefix + '-bad-scene', name: '非法场景', scene: 'invalid', subjectType: 'account', roleRefs: [editedRole], applicationAccess: [], status: 2 }],
     ['mixed-scene roles', 'POST', base + 'role-templates/', { key: h.state.prefix + '-mixed-scene', name: '混场景', scene: 'management', subjectType: 'account', roleRefs: [ref(authorization, 'role-template-manager'), editedRole], applicationAccess: [], status: 2 }],
-    ['non-usage applicationAccess', 'POST', base + 'role-templates/', { key: h.state.prefix + '-mgmt-app-access', name: '管理模板禁应用范围', scene: 'management', subjectType: 'account', roleRefs: [editedRole], applicationAccess: [{ applicationUuid: '*', accessLevel: 'viewer' }], status: 2 }],
-    ['endpoint applicationAccess', 'POST', base + 'role-templates/', { key: h.state.prefix + '-ep-app-access', name: '端点禁应用范围', scene: 'usage', subjectType: 'endpoint', roleRefs: [runnerRef('portal-service-invoker')], applicationAccess: [{ applicationUuid: '*', accessLevel: 'viewer' }], status: 2 }],
+    ['non-usage applicationAccess', 'POST', base + 'role-templates/', { key: h.state.prefix + '-mgmt-app-access', name: '管理模板禁应用范围', scene: 'management', subjectType: 'account', roleRefs: [editedRole], applicationAccess: [{ targetType: 'all', accessLevel: 'viewer' }], status: 2 }],
+    ['endpoint applicationAccess', 'POST', base + 'role-templates/', { key: h.state.prefix + '-ep-app-access', name: '端点禁应用范围', scene: 'usage', subjectType: 'endpoint', roleRefs: [runnerRef('portal-service-invoker')], applicationAccess: [{ targetType: 'all', accessLevel: 'viewer' }], status: 2 }],
     ['immutable scene update', 'PUT', route, { ...updated, scene: 'operations' }],
   ]) {
     const res = await h.api(h.admin, method, targetRoute, badPayload);

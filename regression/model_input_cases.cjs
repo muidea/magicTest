@@ -342,7 +342,7 @@ async function tenantIsolationCheck(h, f, actor, host, target, peer, targetKey) 
     h.check('Tenant namespace exposes built-in user role-templates', basicTpl.complete);
     tTemplate = await h.createAs('tenantAdmin', tplPrefix + 'role-templates/', {
       key: h.state.prefix + '-isotenant-mgr', name: '跨租户隔离成员', scene: 'usage', subjectType: 'account', status: 2,
-      roleRefs: structuredClone(basicTpl.roleRefs), applicationAccess: [{ applicationUuid: tInstall.deploymentId, accessLevel: 'manager' }],
+      roleRefs: structuredClone(basicTpl.roleRefs), applicationAccess: [{ targetType: 'application', applicationUuid: tInstall.deploymentId, accessLevel: 'manager' }],
     }, 'role-template');
     tAccount = await h.createAs('tenantAdmin', tplPrefix + 'accounts/', {
       account: h.state.prefix + '-iso-member', displayName: '跨租户成员', password: h.state.password,
@@ -350,7 +350,7 @@ async function tenantIsolationCheck(h, f, actor, host, target, peer, targetKey) 
     }, 'account');
     await h.ok(h.tenantAdmin, 'PUT', tplPrefix + 'accounts/' + tAccount.id + '/role-templates', {
       roleTemplateKeys: [...PORTAL_BASIC_KEYS, tTemplate.key],
-      applicationScopes: [{ templateKey: tTemplate.key, applicationAccess: [{ applicationUuid: tInstall.deploymentId, accessLevel: 'manager' }] }],
+      applicationScopes: [{ templateKey: tTemplate.key, mode: 'override', applicationAccess: [{ targetType: 'application', applicationUuid: tInstall.deploymentId, accessLevel: 'manager' }] }],
     });
     tMember = await h.login(tAccount.account, h.state.password, ns, h.state.password + '-tm');
     const tSession = (await h.ok(tMember, 'GET', '/api/v1/web/session/')).value;

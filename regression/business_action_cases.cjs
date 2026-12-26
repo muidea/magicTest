@@ -220,11 +220,11 @@ async function dataCommand(h, actor, r, operation, allowed) {
 }
 async function dataMatrix(h, f, context, ordinary, tag, rows) {
   const group = await h.create('/cas/namespaces/panel/role-templates/', { key: h.state.prefix + '-' + tag + '-data', name: '数据权限不隐含动作', scene: 'usage', subjectType: 'account', status: 2,
-    roleRefs: structuredClone(ordinary.roleRefs), applicationAccess: [{ applicationUuid: context.identity.deploymentId, accessLevel: 'manager' }] }, 'role-template');
+    roleRefs: structuredClone(ordinary.roleRefs), applicationAccess: [{ targetType: 'application', applicationUuid: context.identity.deploymentId, accessLevel: 'manager' }] }, 'role-template');
   const member = await authority.account(h, tag + '-data'), row = await create(h, context, f.application.id); rows.push(row); row.actionTemplateIds = [group.id]; h.persist();
   const denied = { code: 5, message: '当前用户角色未授予此实例的业务动作权限', queryRefused: true };
   for (const level of ['viewer', 'editor', 'manager']) {
-    await authority.assign(h, member, group, [{ applicationUuid: context.identity.deploymentId, accessLevel: level }]);
+    await authority.assign(h, member, group, [{ targetType: 'application', applicationUuid: context.identity.deploymentId, accessLevel: level }]);
     const current = await business.runtime(h, f, 0, member.actor);
     h.check('Current data-level capabilities and denied action projection agree with explicit CAS scope', current.ui.capabilities.get === true && current.ui.capabilities.update === (level !== 'viewer') && current.ui.capabilities.delete === (level === 'manager') && current.ui.businessActionStatus === 'denied' && !current.ui.businessActions, current.ui);
     const actual = await business.record(h, member.actor, row), independent = await business.record(h, await business.member(h, 'manager'), row);
@@ -350,7 +350,7 @@ async function actions(h, tag) {
     await command(h, member.actor, r, request(r, { action: 'resolve' }), denied);
     h.check('Peer installation complete original row survives all original instance operations', same((await business.record(h, manager, peer)).data.value, peer.created));
     const uiGroup = await h.create('/cas/namespaces/panel/role-templates/', { key: h.state.prefix + '-' + tag + '-ui', name: '动作及精确实例查看', scene: 'usage', subjectType: 'account', status: 2,
-      roleRefs: structuredClone(group.roleRefs), applicationAccess: [{ applicationUuid: r.identity.deploymentId, accessLevel: 'viewer' }] }, 'role-template');
+      roleRefs: structuredClone(group.roleRefs), applicationAccess: [{ targetType: 'application', applicationUuid: r.identity.deploymentId, accessLevel: 'viewer' }] }, 'role-template');
     const uiRow = await create(h, contexts[0], f.application.id); rows.push(uiRow);
     for (const row of rows) { (row.actionTemplateIds ||= []).push(group.id, uiGroup.id); } h.persist();
     await authority.assign(h, member, uiGroup, uiGroup.applicationAccess);

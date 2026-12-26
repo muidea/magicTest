@@ -125,7 +125,7 @@ async function switches(h) {
     h.check('Capability switch caller uses built-in portal-usage functional profiles', ordinary.complete && ordinary.roleRefs.length > 0);
     const dataRoles = ['read', 'write', 'delete'].map(k => ({ module: '/applications/' + r.installation.deploymentId, key: 'application-data-' + k }));
     const accountRefs = [...new Map([...ordinary.roleRefs, ...dataRoles].map(ref => [JSON.stringify([ref.module, ref.key]), structuredClone(ref)])).values()];
-    const access1 = [{ applicationUuid: r.installation.deploymentId, accessLevel: 'manager' }];
+    const access1 = [{ targetType: 'application', applicationUuid: r.installation.deploymentId, accessLevel: 'manager' }];
     const callerGroup = await h.create(casBase + 'role-templates/', { key: h.state.prefix + '-capswitch-caller', name: '能力开关实调账号角色', scene: 'usage', subjectType: 'account', status: 2, roleRefs: accountRefs, applicationAccess: access1 }, 'role-template');
     const caller = await authority.account(h, 'capswitch-caller');
     await authority.assign(h, caller, callerGroup, access1);
@@ -200,7 +200,7 @@ async function switches(h) {
       catalogueMatches(next, r2.installation, owned2, h.admin.identity.namespace) && [...prevPairs].every(p => !nextPairs.has(p)) && owned2.length > 0, owned2);
 
     const epTpl2 = await h.create(casBase + 'role-templates/', { key: h.state.prefix + '-capswitch-ep2', name: '翻转载荷接口端点权限', scene: 'usage', subjectType: 'endpoint', status: 2, applicationAccess: [], roleRefs: ['read', 'write', 'delete'].map(k => ({ module: '/applications/' + r2.installation.deploymentId, key: 'application-data-' + k })) }, 'role-template');
-    const access2 = [{ applicationUuid: r2.installation.deploymentId, accessLevel: 'manager' }];
+    const access2 = [{ targetType: 'application', applicationUuid: r2.installation.deploymentId, accessLevel: 'manager' }];
     const callerGroup2 = await h.create(casBase + 'role-templates/', { key: h.state.prefix + '-capswitch-caller2', name: '翻转载荷账号角色', scene: 'usage', subjectType: 'account', status: 2, roleRefs: [...new Map([...ordinary.roleRefs, ...['read', 'write', 'delete'].map(k => ({ module: '/applications/' + r2.installation.deploymentId, key: 'application-data-' + k }))].map(ref => [JSON.stringify([ref.module, ref.key]), structuredClone(ref)])).values()], applicationAccess: access2 }, 'role-template');
     const caller2 = await authority.account(h, 'capswitch-caller2');
     await authority.assign(h, caller2, callerGroup2, access2);

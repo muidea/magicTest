@@ -84,7 +84,7 @@ test('account contraction needs exact acknowledged impacted set, independent dis
   for (const mode of ['exact', 'missing-impact', 'foreign-impact', 'enabled', 'same-revision', 'replaced-template', 'unknown-command']) {
     const credentials = [7, 8].map(id => ({ value: { endpointId: id, clientId: 'client-' + id, credentialId: id + 10 }, resource: { phase: 'created', outcome: 'accepted' } }));
     const before = credentials.map(c => ({ id: c.value.endpointId, account: { id: 43 }, status: 2, scope: 'magicrunner.usage.gateway.read', authorityRevision: 2, templateRefs: [{ key: 'owned-read' }], effectiveRoles: [{ module: '/applications/owned', key: 'application-data-read' }] }));
-    const command = { outcome: mode === 'unknown-command' ? 'unknown' : 'confirmed', body: { applicationScopes: [{ applicationAccess: [] }] }, response: { data: { value: { affectedEndpoints: mode === 'missing-impact' ? [] : [{ id: 7 }, { id: mode === 'foreign-impact' ? 99 : 8 }] } } } };
+    const command = { outcome: mode === 'unknown-command' ? 'unknown' : 'confirmed', body: { applicationScopes: [{ mode: 'override', applicationAccess: [] }] }, response: { data: { value: { affectedEndpoints: mode === 'missing-impact' ? [] : [{ id: 7 }, { id: mode === 'foreign-impact' ? 99 : 8 }] } } } };
     const member = { value: { id: 43 }, actor: { origin: 'https://panel.test' }, resource: { authorityCommands: [command] } };
     const h = { admin: {}, persist() {}, check(label, valid) { assert.ok(valid, label); }, async ok(_, method, route) {
       assert.equal(method, 'GET');

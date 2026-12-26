@@ -1078,7 +1078,11 @@ def _ensure_endpoint_role_binding(
             if b.get("sourceType") == "template" and int(b.get("status") or 0) == 2 and b.get("applicationAccess"):
                 skey = str(b.get("sourceKey") or "")
                 if skey and skey in existing_keys and skey not in seen_scope_keys:
-                    app_scopes.append({"templateKey": skey, "applicationAccess": b["applicationAccess"]})
+                    app_scopes.append({
+                        "templateKey": skey,
+                        "mode": str(b.get("applicationAccessMode") or "override"),
+                        "applicationAccess": b["applicationAccess"],
+                    })
                     seen_scope_keys.add(skey)
         for key in existing_keys:
             if key in seen_scope_keys:
@@ -1087,7 +1091,8 @@ def _ensure_endpoint_role_binding(
             if tpl_obj.get("applicationAccess"):
                 app_scopes.append({
                     "templateKey": key,
-                    "applicationAccess": [{"applicationUuid": deployment_id, "accessLevel": "manager"}],
+                    "mode": "override",
+                    "applicationAccess": [{"targetType": "application", "applicationUuid": deployment_id, "accessLevel": "manager"}],
                 })
                 seen_scope_keys.add(key)
         session.proxy_json(
@@ -1531,7 +1536,8 @@ def ensure_app_operator_token(
     app_scopes = [
         {
             "templateKey": str(t["key"]),
-            "applicationAccess": [{"applicationUuid": deployment_id, "accessLevel": "manager"}],
+            "mode": "override",
+            "applicationAccess": [{"targetType": "application", "applicationUuid": deployment_id, "accessLevel": "manager"}],
         }
         for t in chosen_templates
         if t.get("applicationAccess")

@@ -89,7 +89,7 @@ async function endpoints(h) {
   const f = await fixture(h), manager = await business.member(h, 'manager'), context = await business.runtime(h, f, 0, manager);
   const common = portalBasicProfileSet(await h.directory(h.admin, base + 'role-templates/'));
   h.check('Dedicated subscriber uses the protected ordinary functional profiles', common.complete && common.roleRefs.length > 0);
-  const access = [{ applicationUuid: context.identity.deploymentId, accessLevel: 'manager' }];
+  const access = [{ targetType: 'application', applicationUuid: context.identity.deploymentId, accessLevel: 'manager' }];
   const group = await h.create(base + 'role-templates/', { key: h.state.prefix + '-endpoint-ceiling', name: '独立机器账号上限', scene: 'usage', subjectType: 'account', status: 2, roleRefs: common.roleRefs, applicationAccess: access }, 'role-template');
   const m = await authority.account(h, 'endpoint-ceiling'); link(h, m.resource, f, m.value.id);
   await authority.assign(h, m, group, access);

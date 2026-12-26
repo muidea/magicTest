@@ -154,7 +154,7 @@ async function documentedReader(h, context, suffix = 'documented-reader') {
   h.check('Documented subscriber uses existing ordinary functional profiles', ordinary.complete && ordinary.roleRefs.length > 0);
   const role = { module: '/applications/' + context.identity.deploymentId, key: 'application-data-read' };
   const refs = [...new Map([...ordinary.roleRefs, role].map(ref => [JSON.stringify([ref.module, ref.key]), structuredClone(ref)])).values()];
-  const access = [{ applicationUuid: context.identity.deploymentId, accessLevel: 'viewer' }];
+  const access = [{ targetType: 'application', applicationUuid: context.identity.deploymentId, accessLevel: 'viewer' }];
   const group = await h.create(base + 'role-templates/', { key: h.state.prefix + '-' + suffix, name: '接口文档普通读取账号',
     scene: 'usage', subjectType: 'account', status: 2, roleRefs: refs, applicationAccess: access }, 'role-template');
   const member = await authority.account(h, suffix);

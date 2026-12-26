@@ -17,7 +17,7 @@ async function assign(h, member, group, access, options = {}) {
   const r = member.resource, route = base + 'accounts/' + member.value.id + '/role-templates';
   if (r.authorityCommands?.some(c => c.outcome === 'unknown')) throw new h.Blocked('Original member scope command unresolved; no role replacement replay');
   const extraKeys = (options.extraTemplates || []).map(t => t.key);
-  const body = { roleTemplateKeys: [...PORTAL_BASIC_KEYS, ...extraKeys, group.key], applicationScopes: [{ templateKey: group.key, applicationAccess: access }] };
+  const body = { roleTemplateKeys: [...PORTAL_BASIC_KEYS, ...extraKeys, group.key], applicationScopes: [{ templateKey: group.key, mode: 'override', applicationAccess: access }] };
   const c = { method: 'PUT', route, body, outcome: 'unknown' }; (r.authorityCommands ||= []).push(c); h.persist();
   c.response = await h.api(h.admin, 'PUT', route, body); h.persist();
   await confirmAssignment(h, member, group, access, c, options);
@@ -27,7 +27,7 @@ async function confirmAssignment(h, member, group, access, c, options = {}) {
   const query = new URLSearchParams({ subjectId: member.value.id + '|=', subjectType: 'account|=' });
   const bindings = await h.directory(h.admin, base + 'subject-role-bindings/?' + query);
   const bound = bindings.filter(b => b.sourceType === 'template' && b.sourceKey === group.key && b.status === 2);
-  h.check('Independent CAS binding retains exact member-selected scopes rather than the group ceiling', bound.length > 0 && bound.every(b => b.subjectId === member.value.id && b.subjectType === 'account' && (access.length ? same(b.applicationAccess, access) : !Object.hasOwn(b, 'applicationAccess'))), bound);
+  h.check('Independent CAS binding retains exact member-selected scopes rather than the group ceiling', bound.length > 0 && bound.every(b => b.subjectId === member.value.id && b.subjectType === 'account' && b.applicationAccessMode === 'override' && (access.length ? same(b.applicationAccess, access) : (!Object.hasOwn(b, 'applicationAccess') || (Array.isArray(b.applicationAccess) && b.applicationAccess.length === 0)))), bound);
   const detail = (await h.ok(h.admin, 'GET', base + 'accounts/' + member.value.id)).value;
   // Account detail projects binding roleRefs. Member application scopes are
   // expanded by CAS during authorization, then checked on the real runtime.
@@ -76,9 +76,9 @@ async function memberScopes(h) {
   h.check('Existing protected ordinary profiles supply the common functional roles without additional management authority', ordinary.complete && ordinary.roleRefs.length > 0, ordinary);
   const group = await h.create(base + 'role-templates/', { key: h.state.prefix + '-instance-group', name: '同组不同实例范围', scene: 'usage', subjectType: 'account',
     description: 'Only existing installed instance levels; member subsets decided by CAS', roleRefs: structuredClone(ordinary.roleRefs), status: 2,
-    applicationAccess: f.installations.map(i => ({ applicationUuid: i.deploymentId, accessLevel: 'manager' })) }, 'role-template');
+    applicationAccess: f.installations.map(i => ({ targetType: 'application', applicationUuid: i.deploymentId, accessLevel: 'manager' })) }, 'role-template');
   const members = [await account(h, 'scoped-editor'), await account(h, 'scoped-viewer')];
-  for (const [i, member] of members.entries()) await assign(h, member, group, [{ applicationUuid: f.installations[i].deploymentId, accessLevel: i ? 'viewer' : 'editor' }]);
+  for (const [i, member] of members.entries()) await assign(h, member, group, [{ targetType: 'application', applicationUuid: f.installations[i].deploymentId, accessLevel: i ? 'viewer' : 'editor' }]);
   const contexts = await Promise.all([business.runtime(h, f, 0, manager), business.runtime(h, f, 1, manager)]), records = [];
   let primary;
   try {
@@ -100,13 +100,13 @@ async function groupScope(h, m, group, enabled) {
   if (m.resource.authorityCommands?.some(c => c.outcome === 'unknown')) throw new h.Blocked('Original group command unresolved; no replacement');
   const c = { method: 'PUT', route: base + 'accounts/' + m.value.id + '/role-templates', outcome: 'unknown', body: {
     roleTemplateKeys: [...PORTAL_BASIC_KEYS, ...(enabled ? [group.key] : [])],
-    applicationScopes: enabled ? [{ templateKey: group.key, applicationAccess: group.applicationAccess }] : [] } };
+    applicationScopes: enabled ? [{ templateKey: group.key, mode: 'override', applicationAccess: group.applicationAccess }] : [] } };
   (m.resource.authorityCommands ||= []).push(c); h.persist();
   c.response = await h.api(h.admin, c.method, c.route, c.body); h.persist();
   h.check('Exact original group replacement acknowledged without rewriting independent direct grant', h.good(c.response), c.response);
   const bindings = await h.directory(h.admin, base + 'subject-role-bindings/?' + new URLSearchParams({ subjectId: m.value.id + '|=', subjectType: 'account|=' }));
   const own = bindings.filter(b => b.sourceType === 'template' && b.sourceKey === group.key && b.status === 2);
-  h.check('Independent CAS directory confirms exact current group binding scope or its removal', enabled ? own.length > 0 && own.every(b => same(b.applicationAccess, group.applicationAccess)) : own.length === 0, bindings);
+  h.check('Independent CAS directory confirms exact current group binding scope or its removal', enabled ? own.length > 0 && own.every(b => b.applicationAccessMode === 'override' && same(b.applicationAccess, group.applicationAccess)) : own.length === 0, bindings);
   c.outcome = 'confirmed'; h.persist();
 }
 async function accessCommand(h, r, accessLevel, assignmentId) {
@@ -216,7 +216,7 @@ async function union(h) {
   const ordinary = portalBasicProfileSet(await h.directory(h.admin, base + 'role-templates/'));
   h.check('Existing ordinary functional profiles are present', ordinary.complete && ordinary.roleRefs.length > 0);
   const group = await h.create(base + 'role-templates/', { key: h.state.prefix + '-union-group', name: '直接与组授权并集', scene: 'usage', subjectType: 'account', roleRefs: ordinary.roleRefs, status: 2,
-    applicationAccess: [{ applicationUuid: f.installations[0].deploymentId, accessLevel: 'viewer' }] }, 'role-template');
+    applicationAccess: [{ targetType: 'application', applicationUuid: f.installations[0].deploymentId, accessLevel: 'viewer' }] }, 'role-template');
   const m = await account(h, 'union-member'), context = await business.runtime(h, f, 0, manager), rows = [];
   const r = { kind: 'member-access-retirement', phase: 'created', accountId: m.value.id, installation: f.installations[0], commands: [], active: false,
     origin: h.admin.origin, actorIdentity: structuredClone(h.admin.identity) };
@@ -276,7 +276,7 @@ async function independentDataRoles(h) {
   const ordinary = portalBasicProfileSet(await h.directory(h.admin, base + 'role-templates/'));
   h.check('Independent data-role matrix uses existing ordinary functional roles', ordinary.complete && ordinary.roleRefs.length > 0);
   const contexts = [await business.runtime(h, f, 0, manager), await business.runtime(h, f, 1, manager)];
-  const access = contexts.map((c, i) => ({ applicationUuid: c.identity.deploymentId, accessLevel: i ? 'viewer' : 'manager' }));
+  const access = contexts.map((c, i) => ({ targetType: 'application', applicationUuid: c.identity.deploymentId, accessLevel: i ? 'viewer' : 'manager' }));
   const group = await h.create(base + 'role-templates/', { key: h.state.prefix + '-matrix-levels', name: '双实例不同数据级别', scene: 'usage', subjectType: 'account', status: 2, roleRefs: ordinary.roleRefs, applicationAccess: access }, 'role-template');
   const member = await account(h, 'data-role-matrix'), rows = [];
   let primary;
@@ -321,8 +321,8 @@ async function independentDataRoles(h) {
         { name: 'name', value: 'open' }, { name: 'description', value: null }, { name: 'sortOrder', value: 0 },
       ]));
       await assign(h, member, group, [
-        { applicationUuid: contexts[0].identity.deploymentId, accessLevel: 'manager' },
-        { applicationUuid: contexts[1].identity.deploymentId, accessLevel: 'viewer' },
+        { targetType: 'application', applicationUuid: contexts[0].identity.deploymentId, accessLevel: 'manager' },
+        { targetType: 'application', applicationUuid: contexts[1].identity.deploymentId, accessLevel: 'viewer' },
       ]);
       h.denied(await business.record(h, member.actor, rowC), 'Same account with manager on A and viewer on B cannot read unassigned third installation C');
       await matrixWrite(h, member, rowC, 'update', false);
@@ -334,9 +334,9 @@ async function independentDataRoles(h) {
         subjectType: 'account',
         status: 2,
         roleRefs: ordinary.roleRefs,
-        applicationAccess: [{ applicationUuid: fx.installations[0].deploymentId, accessLevel: 'manager' }],
+        applicationAccess: [{ targetType: 'application', applicationUuid: fx.installations[0].deploymentId, accessLevel: 'manager' }],
       }, 'role-template');
-      await assign(h, member, groupC, [{ applicationUuid: fx.installations[0].deploymentId, accessLevel: 'manager' }]);
+      await assign(h, member, groupC, [{ targetType: 'application', applicationUuid: fx.installations[0].deploymentId, accessLevel: 'manager' }]);
       h.check('Granted manager level on third installation allows exact ordinary business read',
         same(await business.record(h, member.actor, rowC), await business.record(h, manager, rowC)));
       const memUpdateBody = business.request(rowC, 'update', [{ name: 'sortOrder', value: 7 }]);
