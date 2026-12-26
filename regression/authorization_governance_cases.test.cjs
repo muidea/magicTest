@@ -611,3 +611,30 @@ test('hasAnyAutoGrantMatchDimension requires at least one non-empty match select
   assert.equal(gov.hasAnyAutoGrantMatchDimension({ matchCatalogs: ['bi'] }), true);
   assert.equal(gov.hasAnyAutoGrantMatchDimension({ matchApplicationUuids: ['u1'] }), true);
 });
+
+test('declared-tiers auto-grant rule payload contract binds packaged runtime to built-in usage tiers without explicit role keys', () => {
+  const payload = {
+    key: 'native-declared-tiers-usage',
+    name: '原生应用按声明档位自动授权（普通使用档）',
+    enabled: true,
+    matchRuntimeType: 'packaged-runtime',
+    matchCatalogs: [],
+    matchTags: [],
+    matchApplicationUuids: [],
+    targetTemplateKeys: ['app-usage-viewer', 'app-usage-operator', 'app-usage-manager'],
+    grantMode: 'declared-tiers',
+    grantAccessLevel: '',
+    grantRoleKeys: [],
+    autoSync: true,
+  };
+  assert.equal(gov.hasAnyAutoGrantMatchDimension(payload), true);
+  assert.equal(payload.grantMode, 'declared-tiers');
+  assert.equal(payload.matchRuntimeType, 'packaged-runtime');
+  assert.deepEqual(payload.grantRoleKeys, []);
+  assert.equal(payload.grantAccessLevel, '');
+  assert.deepEqual(payload.targetTemplateKeys, [
+    'app-usage-viewer',
+    'app-usage-operator',
+    'app-usage-manager',
+  ]);
+});
