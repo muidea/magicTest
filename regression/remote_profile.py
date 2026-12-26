@@ -82,6 +82,8 @@ DELIVERY_FIXTURE_STANDARD_CASES = frozenset({
     'F006-002',
     'F006-003',
     'F006-004',
+    'F006-005',
+    'F006-006',
     'F011-001',
     'F013-001',
     'F013-002',

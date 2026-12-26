@@ -1588,6 +1588,19 @@
       "layer": "tool",
       "target": "platform-standard",
       "limitation": "离线单元测试default/tenant命名空间分类、条件magicFile四档齐备或部分缺档拒绝、applicationAccess漂移与旧Key排除；不连接Live平台。"
+    },
+    {
+      "id": "authorization-governance-cases",
+      "path": "~/codespace/magicTest/regression/authorization_governance_cases.cjs",
+      "layer": "api",
+      "target": "platform-standard",
+      "limitation": "覆盖 Phase 2–4 扁平用户组、4 类默认空间模板、S1 注册/联邦 Claim 映射、S2 catalog/tag 与双向批量、S3 自动分派规则与后置授权回执；目前仅完成源码与离线契约单测，Live 执行待配套候选环境部署。"
+    },
+    {
+      "id": "authorization-governance-cases-unit",
+      "path": "~/codespace/magicTest/regression/authorization_governance_cases.test.cjs",
+      "layer": "source",
+      "limitation": "离线 Node 单元测试（T04–T12 契约、负例拒绝、多来源隔离与乐观锁/回执校验）；不替代真实多服务 Live 环境验收。"
     }
   ],
   "scenarios": [
@@ -1618,7 +1631,9 @@
         "platform-standard-identity",
         "platform-standard-registration",
         "platform-standard-session",
-        "platform-standard-cas-identity"
+        "platform-standard-cas-identity",
+        "authorization-governance-cases",
+        "authorization-governance-cases-unit"
       ]
     },
     {
@@ -1650,7 +1665,9 @@
         "platform-authority-retry",
         "platform-authority-retry-tests",
         "platform-profiles",
-        "platform-profiles-tests"
+        "platform-profiles-tests",
+        "authorization-governance-cases",
+        "authorization-governance-cases-unit"
       ]
     },
     {

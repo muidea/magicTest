@@ -486,4 +486,5 @@ Object.assign(handlers, require('./audit_source_cases.cjs').handlers);
 Object.assign(handlers, require('./runtime_control_cases.cjs').handlers);
 Object.assign(handlers, require('./bound_reference_cases.cjs').handlers);
 Object.assign(handlers, require('./audit_admission_cases.cjs').handlers);
+Object.assign(handlers, require('./authorization_governance_cases.cjs').handlers);
 module.exports = { handlers };

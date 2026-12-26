@@ -156,7 +156,7 @@ class ReportGatesTest(unittest.TestCase):
         report = self.run_report()
         self.assertTrue(report['complete'])
         self.assertEqual(report['suite'], 'standard')
-        self.assertEqual(report['requiredChecks'], 184)
+        self.assertEqual(report['requiredChecks'], 188)
         abnormal = self.run_report(suite='abnormal')
         self.assertTrue(abnormal['complete'])
         self.assertEqual(abnormal['suite'], 'abnormal')
