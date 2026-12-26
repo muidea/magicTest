@@ -909,6 +909,125 @@ async function handleF006006(h) {
 }
 handleF006006.transport = 'owner-api';
 
+function validateDeclaredTiersAutoGrantRule(rule) {
+  if (!rule || rule.grantMode !== 'declared-tiers') {
+    return { ok: false, reason: 'grantMode must be declared-tiers' };
+  }
+  if (rule.matchRuntimeType !== 'packaged-runtime') {
+    return { ok: false, reason: 'declared-tiers requires matchRuntimeType=packaged-runtime' };
+  }
+  if (String(rule.grantAccessLevel || '').trim() !== '') {
+    return { ok: false, reason: 'declared-tiers must not set grantAccessLevel' };
+  }
+  if (Array.isArray(rule.grantRoleKeys) && rule.grantRoleKeys.length > 0) {
+    return { ok: false, reason: 'declared-tiers must not set grantRoleKeys' };
+  }
+  if (
+    !Array.isArray(rule.targetTemplateKeys) ||
+    rule.targetTemplateKeys.length === 0 ||
+    rule.targetTemplateKeys.some(k => !DEFAULT_APP_TEMPLATE_KEYS.includes(k))
+  ) {
+    return { ok: false, reason: 'declared-tiers targetTemplateKeys must be built-in default template tiers' };
+  }
+  if (!hasAnyAutoGrantMatchDimension(rule)) {
+    return { ok: false, reason: 'at least one match dimension is required' };
+  }
+  return { ok: true, reason: '' };
+}
+
+async function verifyDeclaredTiersAutoGrantS3(h, ctx) {
+  const {
+    admin,
+    installation,
+    targetTemplateKeys = ['app-usage-viewer', 'app-usage-operator', 'app-usage-manager'],
+    expectedBindings = null,
+    forbiddenRoleKeys = ['license-admin', 'license-auditor'],
+    applyExisting = true,
+    onRuleCreated,
+  } = ctx;
+  const rulesRoute = panelBase + 'auto-grant-rules/';
+  const baseValid = {
+    key: `${h.state.prefix}-declared-tiers`,
+    name: '原生应用按声明档位自动授权回归规则',
+    description: 'declared-tiers S3 regression',
+    enabled: true,
+    matchRuntimeType: 'packaged-runtime',
+    matchCatalogs: [],
+    matchTags: [],
+    matchApplicationUuids: [],
+    targetTemplateKeys,
+    grantMode: 'declared-tiers',
+    grantAccessLevel: '',
+    grantRoleKeys: [],
+    autoSync: true,
+  };
+  const validCheck = validateDeclaredTiersAutoGrantRule(baseValid);
+  h.check('Helper accepts valid declared-tiers rule payload', validCheck.ok, validCheck);
+
+  const negativeCases = [
+    ['non-packaged runtime', { ...baseValid, key: `${h.state.prefix}-dt-model`, matchRuntimeType: 'model-driven' }],
+    ['non-empty grantRoleKeys', { ...baseValid, key: `${h.state.prefix}-dt-roles`, grantRoleKeys: ['license-customer'] }],
+    ['non-empty grantAccessLevel', { ...baseValid, key: `${h.state.prefix}-dt-level`, grantAccessLevel: 'viewer' }],
+    ['non-tier targetTemplateKey', { ...baseValid, key: `${h.state.prefix}-dt-custom`, targetTemplateKeys: ['custom-usage'] }],
+  ];
+  for (const [label, invalidPayload] of negativeCases) {
+    h.check(`Helper rejects declared-tiers ${label}`, !validateDeclaredTiersAutoGrantRule(invalidPayload).ok, invalidPayload);
+    const res = await h.api(admin, 'POST', rulesRoute, invalidPayload);
+    h.check(`Server rejects declared-tiers ${label}`, isValidationRefusal(res), res);
+  }
+
+  const createdRes = await h.api(admin, 'POST', rulesRoute, baseValid);
+  h.check('Valid declared-tiers rule creation succeeds',
+    h.good(createdRes) && createdRes.data?.value?.id > 0 && createdRes.data?.value?.grantMode === 'declared-tiers',
+    createdRes);
+  const rule = createdRes.data.value;
+  if (onRuleCreated) onRuleCreated(rule);
+
+  const dryRunRes = await h.ok(admin, 'POST', `${rulesRoute}dry-run`, baseValid);
+  h.check('declared-tiers dry-run returns matchedInstallations and affectedTemplates',
+    Array.isArray(dryRunRes.value?.matchedInstallations) &&
+    Array.isArray(dryRunRes.value?.affectedTemplates) &&
+    targetTemplateKeys.every(tk => dryRunRes.value.affectedTemplates.some(t => t.templateKey === tk)),
+    dryRunRes.value);
+
+  if (installation) {
+    const matched = (dryRunRes.value?.matchedInstallations || []).find(i => i.installationId === installation.id);
+    h.check('declared-tiers dry-run matches target packaged installation', Boolean(matched), dryRunRes.value);
+    const planned = Array.isArray(matched?.plannedBindings) ? matched.plannedBindings : [];
+    const leaked = [];
+    for (const pb of planned) {
+      for (const rk of pb.roleKeys || []) {
+        if (forbiddenRoleKeys.includes(rk)) leaked.push(`${pb.templateKey}:${rk}`);
+      }
+    }
+    h.check('declared-tiers dry-run excludes forbidden platform roles', leaked.length === 0, { leaked, planned });
+    if (expectedBindings) {
+      const actualMap = {};
+      for (const pb of planned) {
+        actualMap[pb.templateKey] = [...(pb.roleKeys || [])].sort();
+      }
+      const expectedMap = {};
+      for (const [tk, rks] of Object.entries(expectedBindings)) {
+        expectedMap[tk] = [...rks].sort();
+      }
+      h.check('declared-tiers dry-run plannedBindings match expected role tiers',
+        same(actualMap, expectedMap), { actualMap, expectedMap });
+    }
+
+    if (applyExisting) {
+      const applyRes = await h.ok(admin, 'POST', `${rulesRoute}${rule.id}/apply-existing`, {});
+      const item = (applyRes.value?.results || []).find(r => r.installationId === installation.id);
+      const expectedSucceeded = expectedBindings ? Object.keys(expectedBindings) : targetTemplateKeys;
+      h.check('declared-tiers apply-existing succeeds for matched installation tiers',
+        Boolean(item) &&
+        (!Array.isArray(item.failed) || item.failed.length === 0) &&
+        expectedSucceeded.every(tk => (item.succeeded || []).includes(tk)),
+        applyRes.value);
+    }
+  }
+  return { rule, dryRun: dryRunRes.value };
+}
+
 module.exports = {
   DEFAULT_APP_TEMPLATE_KEYS,
   DEFAULT_APP_TEMPLATE_SCENES,
@@ -921,12 +1040,14 @@ module.exports = {
   resolveManagementRoleRefs,
   isValidClaimPath,
   hasAnyAutoGrantMatchDimension,
+  validateDeclaredTiersAutoGrantRule,
   verifyDefaultAppTemplates,
   assertPostInstallReceiptContract,
   verifyAccountGroupLifecycle,
   verifyRegistrationAndFederationS1,
   verifyCatalogTagS2AndBatch,
   verifyAutoGrantAndPostInstallS3,
+  verifyDeclaredTiersAutoGrantS3,
   handlers: {
     'F005-005': handleF005005,
     'F002-005': handleF002005,
