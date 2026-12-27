@@ -3,11 +3,10 @@ const crypto = require('node:crypto');
 const { isDeepStrictEqual: same } = require('node:util');
 const { fileTransfer } = require('./owner_transport.cjs');
 const {
-  PORTAL_CORE_KEY,
-  PORTAL_SELF_FILES_KEY,
-  PLATFORM_MGMT_FILES_VIEWER_KEY,
-  PLATFORM_MGMT_FILES_EDITOR_KEY,
-  PLATFORM_MGMT_FILES_MANAGER_KEY,
+  BUILTIN_PORTAL_BASE_KEY,
+  BUILTIN_PORTAL_SELF_FILES_KEY,
+  BUILTIN_MGMT_FILES_VIEWER_KEY,
+  BUILTIN_MGMT_FILES_MANAGER_KEY,
   validatePlatformSystemProfiles,
 } = require('./platform_profiles.cjs');
 const handlers = {}, self = '/files/self/files/', managed = '/files/';
@@ -125,12 +124,25 @@ handlers['F049-001'] = async h => {
   const ns = h.tenantAdmin.identity.namespace;
   const templates = await h.directory(h.tenantAdmin, '/cas/namespaces/' + ns + '/role-templates/');
   const profileCheck = validatePlatformSystemProfiles(templates, { namespaceClass: 'tenant', requireMagicFile: true });
-  h.check('Namespace projects all four magicFile fine-grained system-profiles alongside platform core profiles', profileCheck.ok, profileCheck);
+  h.check('Namespace projects all three magicFile fine-grained system-profiles alongside platform core profiles', profileCheck.ok, profileCheck);
 
   const seed = await createFile(h, 'tenantAdmin', 'private');
-  const viewerAcc = await h.createAs('tenantAdmin', '/cas/namespaces/' + ns + '/accounts/', { account: h.state.prefix + '-file-viewer', displayName: '文件只读', password: h.state.password, status: 2, roleTemplateKeys: [PORTAL_CORE_KEY, PLATFORM_MGMT_FILES_VIEWER_KEY] }, 'account');
-  const editorAcc = await h.createAs('tenantAdmin', '/cas/namespaces/' + ns + '/accounts/', { account: h.state.prefix + '-file-editor', displayName: '文件编辑', password: h.state.password, status: 2, roleTemplateKeys: [PORTAL_CORE_KEY, PLATFORM_MGMT_FILES_EDITOR_KEY] }, 'account');
-  const managerAcc = await h.createAs('tenantAdmin', '/cas/namespaces/' + ns + '/accounts/', { account: h.state.prefix + '-file-manager', displayName: '文件管理', password: h.state.password, status: 2, roleTemplateKeys: [PORTAL_CORE_KEY, PLATFORM_MGMT_FILES_MANAGER_KEY] }, 'account');
+  const fileMgrProfile = templates.find(t => t.key === BUILTIN_MGMT_FILES_MANAGER_KEY);
+  const fileEditorRef = (fileMgrProfile?.roleRefs || []).find(r => r.key === 'file-editor');
+  h.check('builtin-mgmt-files-manager includes file-editor role ref', Boolean(fileEditorRef), fileMgrProfile);
+  const editorTemplate = await h.createAs('tenantAdmin', '/cas/namespaces/' + ns + '/role-templates/', {
+    key: h.state.prefix + '-file-editor-tpl',
+    name: '文件编辑回归模板',
+    description: 'v2.0 custom management template wrapping file-editor',
+    scene: 'management',
+    subjectType: 'account',
+    status: 2,
+    roleRefs: [fileEditorRef],
+    applicationAccess: [],
+  }, 'role-template');
+  const viewerAcc = await h.createAs('tenantAdmin', '/cas/namespaces/' + ns + '/accounts/', { account: h.state.prefix + '-file-viewer', displayName: '文件只读', password: h.state.password, status: 2, roleTemplateKeys: [BUILTIN_PORTAL_BASE_KEY, BUILTIN_MGMT_FILES_VIEWER_KEY] }, 'account');
+  const editorAcc = await h.createAs('tenantAdmin', '/cas/namespaces/' + ns + '/accounts/', { account: h.state.prefix + '-file-editor', displayName: '文件编辑', password: h.state.password, status: 2, roleTemplateKeys: [BUILTIN_PORTAL_BASE_KEY, editorTemplate.key] }, 'account');
+  const managerAcc = await h.createAs('tenantAdmin', '/cas/namespaces/' + ns + '/accounts/', { account: h.state.prefix + '-file-manager', displayName: '文件管理', password: h.state.password, status: 2, roleTemplateKeys: [BUILTIN_PORTAL_BASE_KEY, BUILTIN_MGMT_FILES_MANAGER_KEY] }, 'account');
   const viewer = await h.login(viewerAcc.account, h.state.password, ns, h.state.password + 'V');
   const editor = await h.login(editorAcc.account, h.state.password, ns, h.state.password + 'E');
   const manager = await h.login(managerAcc.account, h.state.password, ns, h.state.password + 'M');
@@ -172,7 +184,7 @@ handlers['F049-001'] = async h => {
 handlers['F049-002'] = async h => {
   const r = await createFile(h, 'user', 'self');
   const ns = h.user.identity.namespace;
-  const account = await h.create('/cas/namespaces/' + ns + '/accounts/', { account: h.state.prefix + '-file-peer-' + crypto.randomBytes(4).toString('hex'), displayName: '个人文件同租户对照', password: h.state.password, status: 2, roleTemplateKeys: [PORTAL_CORE_KEY, PORTAL_SELF_FILES_KEY] }, 'account');
+  const account = await h.create('/cas/namespaces/' + ns + '/accounts/', { account: h.state.prefix + '-file-peer-' + crypto.randomBytes(4).toString('hex'), displayName: '个人文件同租户对照', password: h.state.password, status: 2, roleTemplateKeys: [BUILTIN_PORTAL_BASE_KEY, BUILTIN_PORTAL_SELF_FILES_KEY] }, 'account');
   const peer = await h.login(account.account, h.state.password, ns, h.state.password + 'F');
   for (const actor of [peer, h.otherTenantAdmin]) {
     const session = (await h.ok(actor, 'GET', '/api/v1/web/session/')).value;

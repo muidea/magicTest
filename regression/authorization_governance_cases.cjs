@@ -1,16 +1,16 @@
-// Phase 2-4 application authorization governance regression cases (T04-T12).
+// Phase 2-4 + v2.0 converged application authorization governance regression cases.
 // Covers flat account groups, 4 editable namespace default templates,
 // S1 registration & federation claim mapping, S2 catalog/tag dynamic scopes
-// and bidirectional batch assignment, and S3 auto-grant rules & post-install
-// authorization receipt contracts.
+// (incl. runtimeType) and bidirectional batch assignment, removal of legacy
+// auto-grant rules, tierRoleBindings validation, and post-install receipt contracts.
 const { isDeepStrictEqual: same } = require('node:util');
 const delivery = require('./delivery_cases.cjs');
 const authority = require('./application_authority_cases.cjs');
 const {
   PORTAL_BASIC_KEYS,
   portalBasicProfileSet,
-  PLATFORM_MGMT_CATALOG_KEY,
-  PLATFORM_MGMT_SUPPORT_KEY,
+  BUILTIN_MGMT_CATALOG_KEY,
+  BUILTIN_MGMT_SUPPORT_KEY,
 } = require('./platform_profiles.cjs');
 
 const DEFAULT_APP_TEMPLATE_KEYS = Object.freeze([
@@ -90,7 +90,7 @@ function resolveUsageRoleRefs(h, templates) {
 
 function resolveManagementRoleRefs(h, templates) {
   const list = templates || [];
-  const preferred = [PLATFORM_MGMT_CATALOG_KEY, PLATFORM_MGMT_SUPPORT_KEY]
+  const preferred = [BUILTIN_MGMT_CATALOG_KEY, BUILTIN_MGMT_SUPPORT_KEY]
     .map(key => list.find(t => t && t.key === key && t.scene === 'management' && t.subjectType === 'account' && Array.isArray(t.roleRefs) && t.roleRefs.length > 0))
     .find(Boolean);
   const chosen = preferred || list.find(t => t && t.scene === 'management' && t.subjectType === 'account' && t.status === 2 && Array.isArray(t.roleRefs) && t.roleRefs.length > 0);
@@ -108,14 +108,44 @@ function isValidClaimPath(claimField) {
   return segments.length >= 1 && segments.length <= 4 && segments.every(s => /^[A-Za-z0-9_-]+$/.test(s));
 }
 
-function hasAnyAutoGrantMatchDimension(rule) {
-  if (!rule || typeof rule !== 'object') return false;
-  return Boolean(
-    (typeof rule.matchRuntimeType === 'string' && rule.matchRuntimeType.trim()) ||
-    (Array.isArray(rule.matchCatalogs) && rule.matchCatalogs.length > 0) ||
-    (Array.isArray(rule.matchTags) && rule.matchTags.length > 0) ||
-    (Array.isArray(rule.matchApplicationUuids) && rule.matchApplicationUuids.length > 0)
-  );
+const VALID_TIER_KEYS = Object.freeze(['viewer', 'editor', 'manager']);
+
+function validateTierRoleBindings(tierRoleBindings, roles = [], options = {}) {
+  const { hasPortalEntry = true } = options;
+  if (!tierRoleBindings || typeof tierRoleBindings !== 'object' || Array.isArray(tierRoleBindings)) {
+    return { ok: false, reason: 'tierRoleBindings must be an object' };
+  }
+  const entries = Object.entries(tierRoleBindings);
+  if (!hasPortalEntry && entries.length > 0) {
+    return { ok: false, reason: 'non-portal package must not declare tierRoleBindings' };
+  }
+  const roleByKey = new Map((roles || []).filter(Boolean).map(r => [r.key, r]));
+  for (const [tier, roleKey] of entries) {
+    if (!VALID_TIER_KEYS.includes(tier)) {
+      return { ok: false, reason: `unsupported tier key: ${tier}` };
+    }
+    if (typeof roleKey !== 'string' || !roleKey.trim()) {
+      return { ok: false, reason: `tier ${tier} requires non-empty roleKey` };
+    }
+    if (roleByKey.size > 0) {
+      const role = roleByKey.get(roleKey);
+      if (!role) return { ok: false, reason: `unknown roleKey: ${roleKey}` };
+      if (role.scene !== 'usage') return { ok: false, reason: `role ${roleKey} must have scene=usage` };
+      if (role.humanAssignable !== true) return { ok: false, reason: `role ${roleKey} must be humanAssignable` };
+      if (role.namespaceMode !== 'namespace') return { ok: false, reason: `role ${roleKey} must have namespaceMode=namespace` };
+      if (Array.isArray(role.subjectKinds) && !role.subjectKinds.includes('human')) {
+        return { ok: false, reason: `role ${roleKey} must support human subjectKind` };
+      }
+    }
+  }
+  return { ok: true, reason: '' };
+}
+
+function isRouteRemovedResponse(response) {
+  if (!response) return false;
+  if ([404, 405, 410].includes(response.status)) return true;
+  if (response.status === 200 && response.data?.error?.code === 2) return true;
+  return false;
 }
 
 function verifyDefaultAppTemplates(h, templates, namespace) {
@@ -573,108 +603,38 @@ async function verifyCatalogTagS2AndBatch(h, ctx) {
   return { entry, batchResult: batchRes.data.value, candidates };
 }
 
-async function verifyAutoGrantAndPostInstallS3(h, ctx) {
-  const { admin, installation, usageTemplate, catalogKey, tagKey, onRuleCreated, readTemplateSnapshot } = ctx;
-  const rulesRoute = panelBase + 'auto-grant-rules/';
-
-  // Negative: empty match dimensions must be rejected.
-  const emptyRule = {
-    key: `${h.state.prefix}-empty-rule`,
-    name: '空匹配规则',
-    description: 'must be refused',
+async function verifyAutoGrantRemovedAndTierBindings(h, ctx = {}) {
+  const { admin = h.admin } = ctx;
+  const legacyRoute = panelBase + 'auto-grant-rules/';
+  const getRes = await h.api(admin, 'GET', legacyRoute);
+  h.check('Legacy auto-grant-rules GET route is removed in v2.0',
+    isRouteRemovedResponse(getRes), getRes);
+  const postRes = await h.api(admin, 'POST', legacyRoute, {
+    key: `${h.state.prefix}-legacy-auto-grant`,
+    name: 'legacy probe',
     enabled: true,
-    matchRuntimeType: '',
-    matchCatalogs: [],
-    matchTags: [],
-    matchApplicationUuids: [],
-    targetTemplateKeys: [usageTemplate.key],
-    grantAccessLevel: 'viewer',
-    grantRoleKeys: [],
-    autoSync: true,
-  };
-  h.check('Helper detects empty match dimensions', !hasAnyAutoGrantMatchDimension(emptyRule));
-  const emptyRes = await h.api(admin, 'POST', rulesRoute, emptyRule);
-  h.check('Creating auto-grant rule with all-empty match dimensions is refused (T11)',
-    isValidationRefusal(emptyRes), emptyRes);
-
-  const beforeTpl = readTemplateSnapshot ? await readTemplateSnapshot(usageTemplate) : null;
-
-  // Create valid rule (default must NOT retroactively mutate existing templates).
-  const ruleKey = `${h.state.prefix}-auto-rule`;
-  const rulePayload = {
-    key: ruleKey,
-    name: '回归自动分派规则',
-    description: 'S3 auto-grant rule regression',
-    enabled: true,
-    matchRuntimeType: 'model-driven',
-    matchCatalogs: catalogKey ? [catalogKey] : [],
-    matchTags: tagKey ? [tagKey] : [],
-    matchApplicationUuids: installation?.applicationUuid ? [installation.applicationUuid] : [],
-    targetTemplateKeys: [usageTemplate.key],
-    grantAccessLevel: 'editor',
-    grantRoleKeys: [],
-    autoSync: true,
-  };
-  const createdRes = await h.api(admin, 'POST', rulesRoute, rulePayload);
-  h.check('Valid auto-grant rule creation succeeds',
-    h.good(createdRes) && createdRes.data?.value?.id > 0 && createdRes.data?.value?.version > 0,
-    createdRes);
-  const rule = createdRes.data.value;
-  if (onRuleCreated) onRuleCreated(rule);
-
-  if (readTemplateSnapshot && beforeTpl) {
-    const afterCreateTpl = await readTemplateSnapshot(usageTemplate);
-    h.check('Creating auto-grant rule does NOT retroactively mutate existing templates (T11)',
-      same(afterCreateTpl.applicationAccess, beforeTpl.applicationAccess),
-      { before: beforeTpl.applicationAccess, after: afterCreateTpl.applicationAccess });
-  }
-
-  // Dry-run preview must list matched installation and affected template.
-  const dryRunRes = await h.ok(admin, 'POST', `${rulesRoute}dry-run`, rulePayload);
-  h.check('Auto-grant dry-run returns matchedInstallations and affectedTemplates (T11)',
-    Array.isArray(dryRunRes.value?.matchedInstallations) &&
-    dryRunRes.value.matchedInstallations.some(i => i.installationId === installation.id) &&
-    Array.isArray(dryRunRes.value?.affectedTemplates) &&
-    dryRunRes.value.affectedTemplates.some(t => t.templateKey === usageTemplate.key),
-    dryRunRes.value);
-
-  // Optimistic lock mismatch must be rejected on PUT.
-  const staleUpdateRes = await h.api(admin, 'PUT', `${rulesRoute}${rule.id}`, {
-    ...rulePayload,
-    description: 'stale update must fail',
-    expectedVersion: rule.version + 99,
+    matchRuntimeType: 'packaged-runtime',
+    targetTemplateKeys: ['app-usage-viewer'],
   });
-  h.check('Auto-grant update rejects stale expectedVersion conflict',
-    isValidationRefusal(staleUpdateRes), staleUpdateRes);
+  h.check('Legacy auto-grant-rules POST route is removed in v2.0',
+    isRouteRemovedResponse(postRes), postRes);
 
-  // Explicit apply-existing performs controlled delegated backfill.
-  const applyRes = await h.ok(admin, 'POST', `${rulesRoute}${rule.id}/apply-existing`, {});
-  h.check('Auto-grant apply-existing succeeds for matched installation (T11)',
-    applyRes.value?.ruleId === rule.id &&
-    applyRes.value?.ruleKey === ruleKey &&
-    Array.isArray(applyRes.value?.results) &&
-    applyRes.value.results.some(item => item.installationId === installation.id && (item.succeeded || []).includes(usageTemplate.key)),
-    applyRes.value);
-
-  // Independent CAS readback confirms the applied deployment access landed on the template.
-  let appliedTemplate = null;
-  if (readTemplateSnapshot) {
-    appliedTemplate = await readTemplateSnapshot(usageTemplate);
-    const scopes = appliedTemplate?.applicationAccess || [];
-    h.check('Independent CAS template readback confirms applied editor access for deploymentId (T11)',
-      scopes.some(s =>
-        s.targetType === 'application' &&
-        s.applicationUuid === installation.deploymentId &&
-        s.accessLevel === 'editor'
-      ),
-      { deploymentId: installation.deploymentId, scopes });
-  }
+  const sampleRoles = [
+    { key: 'license-viewer', scene: 'usage', humanAssignable: true, namespaceMode: 'namespace', subjectKinds: ['human'] },
+    { key: 'license-customer', scene: 'usage', humanAssignable: true, namespaceMode: 'namespace', subjectKinds: ['human'] },
+    { key: 'license-admin', scene: 'operations', humanAssignable: true, namespaceMode: 'platform', subjectKinds: ['human'] },
+  ];
+  h.check('tierRoleBindings accepts valid usage+human+namespace bindings',
+    validateTierRoleBindings({ viewer: 'license-viewer', editor: 'license-customer', manager: 'license-customer' }, sampleRoles).ok);
+  h.check('tierRoleBindings rejects platform/operations roles',
+    !validateTierRoleBindings({ manager: 'license-admin' }, sampleRoles).ok);
+  h.check('tierRoleBindings rejects non-portal packages',
+    !validateTierRoleBindings({ viewer: 'license-viewer' }, sampleRoles, { hasPortalEntry: false }).ok);
 
   if (ctx.postInstallReceipt) {
     assertPostInstallReceiptContract(h, ctx.postInstallReceipt, ctx.expectedFrozenBindings);
   }
-
-  return { rule, dryRun: dryRunRes.value, applyResult: applyRes.value, appliedTemplate };
+  return { removed: true };
 }
 
 async function handleF005005(h) {
@@ -874,180 +834,30 @@ async function handleF006005(h) {
 handleF006005.transport = 'owner-api';
 
 async function handleF006006(h) {
-  const f = await delivery.fixture(h);
-  const ns = h.admin.identity.namespace || 'panel';
-  const base = casBase(ns);
-  const installation = f.installations[0];
-  const templates = await h.directory(h.admin, base + 'role-templates/');
-  const usageRoleRefs = resolveUsageRoleRefs(h, templates);
-  const usageTemplate = await h.create(base + 'role-templates/', {
-    key: `${h.state.prefix}-s3-tpl`,
-    name: 'S3自动分派回归模板',
-    description: 'S3 auto-grant rule regression usage template',
-    scene: 'usage',
-    subjectType: 'account',
-    status: 2,
-    roleRefs: usageRoleRefs,
-    applicationAccess: [],
-  }, 'role-template');
-  let createdRule = null;
-  try {
-    await verifyAutoGrantAndPostInstallS3(h, {
-      admin: h.admin,
-      installation,
-      usageTemplate,
-      catalogKey: installation.catalog || '',
-      tagKey: (installation.tags || [])[0] || '',
-      readTemplateSnapshot: async tpl => (await h.ok(h.admin, 'GET', `${base}role-templates/${tpl.id}`)).value,
-      onRuleCreated: rule => { createdRule = rule; },
-    });
-  } finally {
-    if (createdRule?.id) {
-      await h.api(h.admin, 'DELETE', `${panelBase}auto-grant-rules/${createdRule.id}`);
-    }
-  }
+  await verifyAutoGrantRemovedAndTierBindings(h, { admin: h.admin });
 }
 handleF006006.transport = 'owner-api';
-
-function validateDeclaredTiersAutoGrantRule(rule) {
-  if (!rule || rule.grantMode !== 'declared-tiers') {
-    return { ok: false, reason: 'grantMode must be declared-tiers' };
-  }
-  if (rule.matchRuntimeType !== 'packaged-runtime') {
-    return { ok: false, reason: 'declared-tiers requires matchRuntimeType=packaged-runtime' };
-  }
-  if (String(rule.grantAccessLevel || '').trim() !== '') {
-    return { ok: false, reason: 'declared-tiers must not set grantAccessLevel' };
-  }
-  if (Array.isArray(rule.grantRoleKeys) && rule.grantRoleKeys.length > 0) {
-    return { ok: false, reason: 'declared-tiers must not set grantRoleKeys' };
-  }
-  if (
-    !Array.isArray(rule.targetTemplateKeys) ||
-    rule.targetTemplateKeys.length === 0 ||
-    rule.targetTemplateKeys.some(k => !DEFAULT_APP_TEMPLATE_KEYS.includes(k))
-  ) {
-    return { ok: false, reason: 'declared-tiers targetTemplateKeys must be built-in default template tiers' };
-  }
-  if (!hasAnyAutoGrantMatchDimension(rule)) {
-    return { ok: false, reason: 'at least one match dimension is required' };
-  }
-  return { ok: true, reason: '' };
-}
-
-async function verifyDeclaredTiersAutoGrantS3(h, ctx) {
-  const {
-    admin,
-    installation,
-    targetTemplateKeys = ['app-usage-viewer', 'app-usage-operator', 'app-usage-manager'],
-    expectedBindings = null,
-    forbiddenRoleKeys = ['license-admin', 'license-auditor'],
-    applyExisting = true,
-    onRuleCreated,
-  } = ctx;
-  const rulesRoute = panelBase + 'auto-grant-rules/';
-  const baseValid = {
-    key: `${h.state.prefix}-declared-tiers`,
-    name: '原生应用按声明档位自动授权回归规则',
-    description: 'declared-tiers S3 regression',
-    enabled: true,
-    matchRuntimeType: 'packaged-runtime',
-    matchCatalogs: [],
-    matchTags: [],
-    matchApplicationUuids: [],
-    targetTemplateKeys,
-    grantMode: 'declared-tiers',
-    grantAccessLevel: '',
-    grantRoleKeys: [],
-    autoSync: true,
-  };
-  const validCheck = validateDeclaredTiersAutoGrantRule(baseValid);
-  h.check('Helper accepts valid declared-tiers rule payload', validCheck.ok, validCheck);
-
-  const negativeCases = [
-    ['non-packaged runtime', { ...baseValid, key: `${h.state.prefix}-dt-model`, matchRuntimeType: 'model-driven' }],
-    ['non-empty grantRoleKeys', { ...baseValid, key: `${h.state.prefix}-dt-roles`, grantRoleKeys: ['license-customer'] }],
-    ['non-empty grantAccessLevel', { ...baseValid, key: `${h.state.prefix}-dt-level`, grantAccessLevel: 'viewer' }],
-    ['non-tier targetTemplateKey', { ...baseValid, key: `${h.state.prefix}-dt-custom`, targetTemplateKeys: ['custom-usage'] }],
-  ];
-  for (const [label, invalidPayload] of negativeCases) {
-    h.check(`Helper rejects declared-tiers ${label}`, !validateDeclaredTiersAutoGrantRule(invalidPayload).ok, invalidPayload);
-    const res = await h.api(admin, 'POST', rulesRoute, invalidPayload);
-    h.check(`Server rejects declared-tiers ${label}`, isValidationRefusal(res), res);
-  }
-
-  const createdRes = await h.api(admin, 'POST', rulesRoute, baseValid);
-  h.check('Valid declared-tiers rule creation succeeds',
-    h.good(createdRes) && createdRes.data?.value?.id > 0 && createdRes.data?.value?.grantMode === 'declared-tiers',
-    createdRes);
-  const rule = createdRes.data.value;
-  if (onRuleCreated) onRuleCreated(rule);
-
-  const dryRunRes = await h.ok(admin, 'POST', `${rulesRoute}dry-run`, baseValid);
-  h.check('declared-tiers dry-run returns matchedInstallations and affectedTemplates',
-    Array.isArray(dryRunRes.value?.matchedInstallations) &&
-    Array.isArray(dryRunRes.value?.affectedTemplates) &&
-    targetTemplateKeys.every(tk => dryRunRes.value.affectedTemplates.some(t => t.templateKey === tk)),
-    dryRunRes.value);
-
-  if (installation) {
-    const matched = (dryRunRes.value?.matchedInstallations || []).find(i => i.installationId === installation.id);
-    h.check('declared-tiers dry-run matches target packaged installation', Boolean(matched), dryRunRes.value);
-    const planned = Array.isArray(matched?.plannedBindings) ? matched.plannedBindings : [];
-    const leaked = [];
-    for (const pb of planned) {
-      for (const rk of pb.roleKeys || []) {
-        if (forbiddenRoleKeys.includes(rk)) leaked.push(`${pb.templateKey}:${rk}`);
-      }
-    }
-    h.check('declared-tiers dry-run excludes forbidden platform roles', leaked.length === 0, { leaked, planned });
-    if (expectedBindings) {
-      const actualMap = {};
-      for (const pb of planned) {
-        actualMap[pb.templateKey] = [...(pb.roleKeys || [])].sort();
-      }
-      const expectedMap = {};
-      for (const [tk, rks] of Object.entries(expectedBindings)) {
-        expectedMap[tk] = [...rks].sort();
-      }
-      h.check('declared-tiers dry-run plannedBindings match expected role tiers',
-        same(actualMap, expectedMap), { actualMap, expectedMap });
-    }
-
-    if (applyExisting) {
-      const applyRes = await h.ok(admin, 'POST', `${rulesRoute}${rule.id}/apply-existing`, {});
-      const item = (applyRes.value?.results || []).find(r => r.installationId === installation.id);
-      const expectedSucceeded = expectedBindings ? Object.keys(expectedBindings) : targetTemplateKeys;
-      h.check('declared-tiers apply-existing succeeds for matched installation tiers',
-        Boolean(item) &&
-        (!Array.isArray(item.failed) || item.failed.length === 0) &&
-        expectedSucceeded.every(tk => (item.succeeded || []).includes(tk)),
-        applyRes.value);
-    }
-  }
-  return { rule, dryRun: dryRunRes.value };
-}
 
 module.exports = {
   DEFAULT_APP_TEMPLATE_KEYS,
   DEFAULT_APP_TEMPLATE_SCENES,
   ROLE_TEMPLATE_PARAM_KEYS,
+  VALID_TIER_KEYS,
   isValidationRefusal,
   isReferenceConflictRefusal,
   isForbiddenOrUnauthorized,
+  isRouteRemovedResponse,
   buildRoleTemplateParam,
   resolveUsageRoleRefs,
   resolveManagementRoleRefs,
   isValidClaimPath,
-  hasAnyAutoGrantMatchDimension,
-  validateDeclaredTiersAutoGrantRule,
+  validateTierRoleBindings,
   verifyDefaultAppTemplates,
   assertPostInstallReceiptContract,
   verifyAccountGroupLifecycle,
   verifyRegistrationAndFederationS1,
   verifyCatalogTagS2AndBatch,
-  verifyAutoGrantAndPostInstallS3,
-  verifyDeclaredTiersAutoGrantS3,
+  verifyAutoGrantRemovedAndTierBindings,
   handlers: {
     'F005-005': handleF005005,
     'F002-005': handleF002005,

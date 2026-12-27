@@ -3,7 +3,7 @@
 const crypto = require('node:crypto');
 const { isDeepStrictEqual: same } = require('node:util');
 const graph = require('./service_graph.cjs');
-const { PORTAL_CORE_KEY, PLATFORM_MGMT_SERVICES_KEY, TENANT_OPS_ACCOUNTS_KEY } = require('./platform_profiles.cjs');
+const { BUILTIN_PORTAL_BASE_KEY, BUILTIN_MGMT_SERVICES_KEY, BUILTIN_OPS_IDENTITY_KEY } = require('./platform_profiles.cjs');
 const challenge = 'X-Magic-Gateway-Authority-Challenge';
 const rejected = 'X-Magic-Gateway-Authority-Rejected';
 const contract = { version: '1', operations: [
@@ -89,7 +89,7 @@ async function boundedRetry(h) {
       const ns = actor.identity.namespace;
       const acct = await h.createAs('tenantAdmin', '/cas/namespaces/' + ns + '/accounts/', {
         account: h.state.prefix + '-retry-member', displayName: '权威修订有界重试成员',
-        password: h.state.password, status: 2, roleTemplateKeys: [PORTAL_CORE_KEY, PLATFORM_MGMT_SERVICES_KEY],
+        password: h.state.password, status: 2, roleTemplateKeys: [BUILTIN_PORTAL_BASE_KEY, BUILTIN_MGMT_SERVICES_KEY],
       }, 'account');
       const retryActor = await h.login(acct.account, h.state.password, ns, h.state.password + 'R');
       const evalOnce = async (method, path, bodyObj) => {
@@ -104,7 +104,7 @@ async function boundedRetry(h) {
         baseRead.resp.status === 200 && baseRead.received.length === 1 && !baseRead.resp.headers.challenge && !baseRead.resp.headers.rejected, baseRead);
       // 1) Authority revision change preserving service permission -> bodyless GET refreshes and retries once cleanly.
       await h.ok(h.tenantAdmin, 'PUT', '/cas/namespaces/' + ns + '/accounts/' + acct.id + '/role-templates',
-        { roleTemplateKeys: [PORTAL_CORE_KEY, PLATFORM_MGMT_SERVICES_KEY, TENANT_OPS_ACCOUNTS_KEY] });
+        { roleTemplateKeys: [BUILTIN_PORTAL_BASE_KEY, BUILTIN_MGMT_SERVICES_KEY, BUILTIN_OPS_IDENTITY_KEY] });
       const a1 = (await h.ok(h.tenantAdmin, 'GET', '/cas/namespaces/' + ns + '/accounts/' + acct.id)).value;
       h.check('CAS authority revision advances on role expansion', a1.authorityRevision > acct.authorityRevision, a1);
       const getAfterRev = await evalOnce('GET', '/probe');
@@ -114,7 +114,7 @@ async function boundedRetry(h) {
         !getAfterRev.received[0].authorityChallengePresent && !getAfterRev.received[0].authorityRejectedPresent, getAfterRev);
       // 2) Authority revision change with POST+body: BFF Web.sessionContext proactively refreshes before dispatch; upstream executes once (never duplicated).
       await h.ok(h.tenantAdmin, 'PUT', '/cas/namespaces/' + ns + '/accounts/' + acct.id + '/role-templates',
-        { roleTemplateKeys: [PORTAL_CORE_KEY, PLATFORM_MGMT_SERVICES_KEY] });
+        { roleTemplateKeys: [BUILTIN_PORTAL_BASE_KEY, BUILTIN_MGMT_SERVICES_KEY] });
       const a2 = (await h.ok(h.tenantAdmin, 'GET', '/cas/namespaces/' + ns + '/accounts/' + acct.id)).value;
       h.check('CAS authority revision advances on second role change', a2.authorityRevision > a1.authorityRevision, a2);
       const postBodyMarker = crypto.randomBytes(12).toString('hex');
@@ -126,7 +126,7 @@ async function boundedRetry(h) {
         !postAfterRev.received[0].authorityChallengePresent && !postAfterRev.received[0].authorityRejectedPresent, postAfterRev);
       // 3) Revoke service permission -> next GET refreshes to current authority revision and rejects without reaching upstream.
       await h.ok(h.tenantAdmin, 'PUT', '/cas/namespaces/' + ns + '/accounts/' + acct.id + '/role-templates',
-        { roleTemplateKeys: [PORTAL_CORE_KEY] });
+        { roleTemplateKeys: [BUILTIN_PORTAL_BASE_KEY] });
       const a3 = (await h.ok(h.tenantAdmin, 'GET', '/cas/namespaces/' + ns + '/accounts/' + acct.id)).value;
       h.check('CAS authority revision advances on permission revocation', a3.authorityRevision > a2.authorityRevision, a3);
       const revokedGet = await evalOnce('GET', '/probe');

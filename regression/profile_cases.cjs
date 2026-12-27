@@ -5,7 +5,7 @@ const accountModule = '/internal/modules/blocks/account';
 const metricsModule = '/internal/modules/blocks/totalizator';
 const base = n => '/cas/namespaces/' + n + '/';
 const role = (module, key) => ({ module, key });
-const { PORTAL_CORE_KEY } = require('./platform_profiles.cjs');
+const { BUILTIN_PORTAL_BASE_KEY } = require('./platform_profiles.cjs');
 const profile = role(runner, 'usage-panel-profile-viewer');
 const directory = role(accountModule, 'account-viewer');
 const metrics = role(metricsModule, 'metrics-viewer');
@@ -65,7 +65,7 @@ async function roleMatrix(h) {
       applicationAccess: [],
       status: 2,
     }, 'role-template');
-    const keys = [PORTAL_CORE_KEY, t.key];
+    const keys = [BUILTIN_PORTAL_BASE_KEY, t.key];
     const member = await h.create(base(namespace) + 'accounts/', { account: h.state.prefix + '-profile-' + index, displayName: '概览权限成员' + index, password: h.state.password, email: '', description: '', roleTemplateKeys: keys, status: 2 }, 'account');
     fixtures.push({ refs, t, member, keys });
   }
@@ -88,7 +88,7 @@ async function roleMatrix(h) {
   for (const missing of [directory, metrics]) {
     const retained = missing === directory ? metrics : directory;
     const replacement = fixtures[missing === directory ? 2 : 1];
-    const keys = [PORTAL_CORE_KEY, replacement.t.key];
+    const keys = [BUILTIN_PORTAL_BASE_KEY, replacement.t.key];
     await h.ok(h.admin, 'PUT', base(namespace) + 'accounts/' + f.member.id + '/role-templates', { roleTemplateKeys: keys });
     await currentAuthority(h, namespace, f.member, [retained], keys);
     const session = (await h.ok(f.actor, 'GET', '/api/v1/web/session/')).value;

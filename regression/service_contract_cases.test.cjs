@@ -8,11 +8,12 @@ test('documented subscriber declares its exact read role with ordinary functiona
   const deploymentId = 'a'.repeat(32), actor = { identity: { account: 'ordinary-reader', namespace: 'panel' } }, events = [];
   const role = { module: '/applications/' + deploymentId, key: 'application-data-read' };
   const ordinary = [
-    { key: 'portal-usage-core', systemManaged: true, subjectType: 'account', scene: 'usage', status: 2,
-      roleRefs: [{ module: '/modules/kernel/runner', key: 'portal-self-profile-viewer' }] },
-    { key: 'portal-usage-apps', systemManaged: true, subjectType: 'account', scene: 'usage', status: 2,
-      roleRefs: [{ module: '/modules/kernel/runner', key: 'portal-app-catalog-viewer' }] },
-    { key: 'portal-usage-services', systemManaged: true, subjectType: 'account', scene: 'usage', status: 2,
+    { key: 'builtin-portal-base', systemManaged: true, subjectType: 'account', scene: 'usage', status: 2,
+      roleRefs: [
+        { module: '/modules/kernel/runner', key: 'portal-self-profile-viewer' },
+        { module: '/modules/kernel/runner', key: 'portal-app-catalog-viewer' },
+      ] },
+    { key: 'builtin-portal-services', systemManaged: true, subjectType: 'account', scene: 'usage', status: 2,
       roleRefs: [{ module: '/modules/kernel/runner', key: 'portal-service-invoker' }, role] },
   ];
   const expectedRefs = [

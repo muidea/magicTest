@@ -2,7 +2,7 @@
 const handlers = {};
 const {
   PORTAL_BASIC_KEYS,
-  PORTAL_SERVICE_ENDPOINT_KEY,
+  BUILTIN_SERVICE_ENDPOINT_KEY,
   portalBasicProfileSet,
 } = require('./platform_profiles.cjs');
 const { sameAuthority, sameAccounts } = require('./authority_snapshot.cjs');
@@ -210,7 +210,7 @@ handlers['F002-004'] = async h => {
   })).value;
   h.namespaceDependent(f.ns.id, f.base + 'role-templates/', customTpl.id, 'registration-probe-template');
   for (const [label, badKeys, expectedMessage] of [
-    ['endpoint system-profile', [PORTAL_SERVICE_ENDPOINT_KEY], 'role template ' + PORTAL_SERVICE_ENDPOINT_KEY + ' is not a account template'],
+    ['endpoint system-profile', [BUILTIN_SERVICE_ENDPOINT_KEY], 'role template ' + BUILTIN_SERVICE_ENDPOINT_KEY + ' is not a account template'],
     ['custom non-system-profile template', [customTpl.key], 'registration requires protected system access profiles'],
   ]) {
     const rejected = await h.api(h.admin, 'POST', f.reg + 'profiles/', { key: h.state.prefix + '-bad-' + badKeys[0], name: '非法注册档案', description: '拒绝受限模板用于公开注册', accessProfileKeys: badKeys, status: 2 });

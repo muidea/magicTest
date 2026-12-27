@@ -54,8 +54,8 @@ test('missing or incomplete registration identity rows never become an empty dir
 });
 
 test('sameLists treats CAS templateRefs as unordered sets while rejecting state or membership drift', () => {
-  const refA = { id: 1, key: 'portal-usage-core' };
-  const refB = { id: 2, key: 'portal-usage-apps' };
+  const refA = { id: 1, key: 'builtin-portal-base' };
+  const refB = { id: 2, key: 'builtin-portal-services' };
   const before = {
     accounts: [{ id: 10, account: 'member', updateTime: 100, templateRefs: [refA, refB], effectiveRoles: [{ module: 'm', key: 'r1' }] }],
     registrations: [{ id: 20, status: 'pending' }],

@@ -448,78 +448,20 @@ test('handleF006005 enforces strict RoleTemplateParam, T04 refusal, real batch a
   }
 });
 
-test('handleF006006 uses non-empty roleRefs and independently reads back applied CAS template scopes (T11)', async t => {
-  const templates = makeSampleTemplates('panel');
-  const inst = { id: 77, deploymentId: 'dep-77', applicationUuid: 'app-a', catalog: 'analytics', tags: ['finance'] };
-  let tplScopes = [];
-  let rule = null;
-  let readBackAfterApply = false;
-
-  t.mock.method(delivery, 'fixture', async () => ({ installations: [inst] }));
-
-  const h = makeHarness(async (_actor, method, route, body) => {
-    if (method === 'POST' && route.endsWith('/role-templates/')) {
-      const err = validateStrictRoleTemplateBody(body);
-      if (err) return err;
-      tplScopes = body.applicationAccess || [];
-      return { status: 200, data: { value: { id: 51, ...body, namespace: 'panel', kind: 'delegation-template', systemManaged: false, version: 1 } } };
-    }
-    if (method === 'GET' && route.endsWith('/role-templates/51')) {
-      if (rule && tplScopes.length > 0) readBackAfterApply = true;
-      return { status: 200, data: { value: { id: 51, key: 'regtest-s3-tpl', applicationAccess: tplScopes } } };
-    }
-    if (method === 'POST' && route.endsWith('/auto-grant-rules/')) {
-      if (!gov.hasAnyAutoGrantMatchDimension(body)) {
-        return { status: 400, data: { error: { code: 3, message: 'at least one match dimension is required' } } };
-      }
-      rule = { id: 61, ...body, version: 1 };
-      return { status: 200, data: { value: rule } };
-    }
-    if (method === 'POST' && route.endsWith('/auto-grant-rules/dry-run')) {
-      return {
-        status: 200,
-        data: {
-          value: {
-            matchedInstallations: [{ installationId: 77, deploymentId: 'dep-77' }],
-            affectedTemplates: [{ templateKey: 'regtest-s3-tpl', name: 'S3', scene: 'usage', subjectCount: 1 }],
-          },
-        },
-      };
-    }
-    if (method === 'PUT' && route.endsWith('/auto-grant-rules/61')) {
-      if (body.expectedVersion !== rule.version) {
-        return { status: 409, data: { error: { code: 19, message: 'version conflict' } } };
-      }
-      return { status: 200, data: { value: rule } };
-    }
-    if (method === 'POST' && route.endsWith('/auto-grant-rules/61/apply-existing')) {
-      tplScopes = [{ targetType: 'application', applicationUuid: 'dep-77', accessLevel: 'editor' }];
-      return {
-        status: 200,
-        data: {
-          value: {
-            ruleId: 61,
-            ruleKey: rule.key,
-            results: [{ installationId: 77, deploymentId: 'dep-77', succeeded: ['regtest-s3-tpl'], failed: [] }],
-          },
-        },
-      };
-    }
-    if (method === 'DELETE' && route.endsWith('/auto-grant-rules/61')) {
-      return { status: 200, data: { value: rule } };
+test('handleF006006 verifies legacy auto-grant-rules routes are removed and validates tierRoleBindings', async () => {
+  const seen = [];
+  const h = makeHarness(async (_actor, method, route) => {
+    seen.push(`${method} ${route}`);
+    if (route.endsWith('/auto-grant-rules/')) {
+      return { status: 404, data: { error: { code: 2, message: 'not found' } } };
     }
     throw new Error(`Unexpected call: ${method} ${route}`);
-  }, {
-    directory: async (_actor, route) => route.endsWith('/role-templates/') ? templates : [],
   });
-
-  try {
-    await standardHandlers['F006-006'](h);
-    assert.equal(readBackAfterApply, true);
-    assert.deepEqual(tplScopes, [{ targetType: 'application', applicationUuid: 'dep-77', accessLevel: 'editor' }]);
-  } finally {
-    t.mock.restoreAll();
-  }
+  await standardHandlers['F006-006'](h);
+  assert.deepEqual(seen, [
+    'GET /panel/application/auto-grant-rules/',
+    'POST /panel/application/auto-grant-rules/',
+  ]);
 });
 
 test('endpoint contraction hook observes disabled Endpoint and incremented AuthorityRevision after group removal (T12)', async () => {
@@ -603,128 +545,24 @@ test('isValidClaimPath validates bounded 4-segment paths and rejects wildcards/r
   assert.equal(gov.isValidClaimPath('a..b'), false);
 });
 
-test('hasAnyAutoGrantMatchDimension requires at least one non-empty match selector', () => {
-  assert.equal(gov.hasAnyAutoGrantMatchDimension({}), false);
-  assert.equal(gov.hasAnyAutoGrantMatchDimension({ matchRuntimeType: '   ', matchCatalogs: [], matchTags: [], matchApplicationUuids: [] }), false);
-  assert.equal(gov.hasAnyAutoGrantMatchDimension({ matchRuntimeType: 'model-driven' }), true);
-  assert.equal(gov.hasAnyAutoGrantMatchDimension({ matchTags: ['finance'] }), true);
-  assert.equal(gov.hasAnyAutoGrantMatchDimension({ matchCatalogs: ['bi'] }), true);
-  assert.equal(gov.hasAnyAutoGrantMatchDimension({ matchApplicationUuids: ['u1'] }), true);
-});
-
-test('validateDeclaredTiersAutoGrantRule validates valid and rejects invalid combinations', () => {
-  const valid = {
-    key: 'native-declared-tiers-usage',
-    name: '原生应用按声明档位自动授权（普通使用档）',
-    enabled: true,
-    matchRuntimeType: 'packaged-runtime',
-    matchCatalogs: [],
-    matchTags: [],
-    matchApplicationUuids: [],
-    targetTemplateKeys: ['app-usage-viewer', 'app-usage-operator', 'app-usage-manager'],
-    grantMode: 'declared-tiers',
-    grantAccessLevel: '',
-    grantRoleKeys: [],
-    autoSync: true,
-  };
-  assert.equal(gov.validateDeclaredTiersAutoGrantRule(valid).ok, true);
-  assert.equal(gov.validateDeclaredTiersAutoGrantRule({ ...valid, grantMode: 'explicit' }).ok, false);
-  assert.equal(gov.validateDeclaredTiersAutoGrantRule({ ...valid, matchRuntimeType: 'model-driven' }).ok, false);
-  assert.equal(gov.validateDeclaredTiersAutoGrantRule({ ...valid, matchRuntimeType: '' }).ok, false);
-  assert.equal(gov.validateDeclaredTiersAutoGrantRule({ ...valid, grantAccessLevel: 'viewer' }).ok, false);
-  assert.equal(gov.validateDeclaredTiersAutoGrantRule({ ...valid, grantRoleKeys: ['license-customer'] }).ok, false);
-  assert.equal(gov.validateDeclaredTiersAutoGrantRule({ ...valid, targetTemplateKeys: ['custom-usage'] }).ok, false);
-  assert.equal(gov.validateDeclaredTiersAutoGrantRule({ ...valid, targetTemplateKeys: [] }).ok, false);
-});
-
-test('verifyDeclaredTiersAutoGrantS3 drives negative refusals, plannedBindings checks, and apply-existing via harness', async () => {
-  const makeDeclaredTiersHarness = ({ plannedBindings, rejectInvalid = true }) => {
-    let createdRule = null;
-    return makeHarness(async (_actor, method, route, body) => {
-      if (method === 'POST' && route.endsWith('/auto-grant-rules/')) {
-        const verdict = gov.validateDeclaredTiersAutoGrantRule(body);
-        if (rejectInvalid && !verdict.ok) {
-          return { status: 400, data: { error: { code: 3, message: verdict.reason } } };
-        }
-        createdRule = { id: 81, ...body, version: 1 };
-        return { status: 200, data: { value: createdRule } };
-      }
-      if (method === 'POST' && route.endsWith('/auto-grant-rules/dry-run')) {
-        return {
-          status: 200,
-          data: {
-            value: {
-              matchedInstallations: [{ installationId: 501, deploymentId: 'dep-501', plannedBindings }],
-              affectedTemplates: [
-                { templateKey: 'app-usage-viewer', name: '应用只读用户', scene: 'usage', subjectCount: 2 },
-                { templateKey: 'app-usage-operator', name: '应用业务操作员', scene: 'usage', subjectCount: 2 },
-                { templateKey: 'app-usage-manager', name: '应用业务负责人', scene: 'usage', subjectCount: 1 },
-              ],
-            },
-          },
-        };
-      }
-      if (method === 'POST' && route.endsWith('/auto-grant-rules/81/apply-existing')) {
-        return {
-          status: 200,
-          data: {
-            value: {
-              ruleId: 81,
-              ruleKey: createdRule.key,
-              results: [{
-                installationId: 501,
-                deploymentId: 'dep-501',
-                succeeded: ['app-usage-viewer', 'app-usage-operator', 'app-usage-manager'],
-                failed: [],
-              }],
-            },
-          },
-        };
-      }
-      throw new Error(`Unexpected call: ${method} ${route}`);
-    });
-  };
-
-  const expectedBindings = {
-    'app-usage-viewer': ['license-viewer'],
-    'app-usage-operator': ['license-customer'],
-    'app-usage-manager': ['license-customer'],
-  };
-  const validPlanned = [
-    { templateKey: 'app-usage-viewer', roleKeys: ['license-viewer'] },
-    { templateKey: 'app-usage-operator', roleKeys: ['license-customer'] },
-    { templateKey: 'app-usage-manager', roleKeys: ['license-customer'] },
+test('validateTierRoleBindings enforces v2.0 fail-closed usage+human+namespace and portal-only rules', () => {
+  const roles = [
+    { key: 'license-viewer', scene: 'usage', humanAssignable: true, namespaceMode: 'namespace', subjectKinds: ['human'] },
+    { key: 'license-customer', scene: 'usage', humanAssignable: true, namespaceMode: 'namespace', subjectKinds: ['human'] },
+    { key: 'license-admin', scene: 'operations', humanAssignable: true, namespaceMode: 'platform', subjectKinds: ['human'] },
+    { key: 'license-service', scene: 'usage', humanAssignable: false, namespaceMode: 'namespace', subjectKinds: ['service'] },
+    { key: 'self-role', scene: 'usage', humanAssignable: true, namespaceMode: 'self', subjectKinds: ['human'] },
   ];
-  let recordedRule = null;
-  const okRes = await gov.verifyDeclaredTiersAutoGrantS3(makeDeclaredTiersHarness({ plannedBindings: validPlanned }), {
-    admin: { identity: { namespace: 'panel' } },
-    installation: { id: 501, deploymentId: 'dep-501' },
-    expectedBindings,
-    onRuleCreated: r => { recordedRule = r; },
-  });
-  assert.equal(recordedRule?.id, 81);
-  assert.equal(okRes.rule.grantMode, 'declared-tiers');
-
-  // Must fail when server leaks a forbidden platform role into plannedBindings.
-  await assert.rejects(() =>
-    gov.verifyDeclaredTiersAutoGrantS3(makeDeclaredTiersHarness({
-      plannedBindings: [
-        ...validPlanned.slice(0, 2),
-        { templateKey: 'app-usage-manager', roleKeys: ['license-customer', 'license-admin'] },
-      ],
-    }), {
-      admin: { identity: { namespace: 'panel' } },
-      installation: { id: 501, deploymentId: 'dep-501' },
-      expectedBindings,
-    })
-  );
-
-  // Must fail when server fails to reject invalid declared-tiers payloads.
-  await assert.rejects(() =>
-    gov.verifyDeclaredTiersAutoGrantS3(makeDeclaredTiersHarness({ plannedBindings: validPlanned, rejectInvalid: false }), {
-      admin: { identity: { namespace: 'panel' } },
-      installation: { id: 501, deploymentId: 'dep-501' },
-      expectedBindings,
-    })
-  );
+  assert.equal(gov.validateTierRoleBindings({
+    viewer: 'license-viewer',
+    editor: 'license-customer',
+    manager: 'license-customer',
+  }, roles).ok, true);
+  assert.equal(gov.validateTierRoleBindings({ owner: 'license-viewer' }, roles).ok, false);
+  assert.equal(gov.validateTierRoleBindings({ manager: 'license-admin' }, roles).ok, false);
+  assert.equal(gov.validateTierRoleBindings({ viewer: 'license-service' }, roles).ok, false);
+  assert.equal(gov.validateTierRoleBindings({ viewer: 'self-role' }, roles).ok, false);
+  assert.equal(gov.validateTierRoleBindings({ viewer: 'missing-role' }, roles).ok, false);
+  assert.equal(gov.validateTierRoleBindings({ viewer: 'license-viewer' }, roles, { hasPortalEntry: false }).ok, false);
+  assert.equal(gov.validateTierRoleBindings({}, roles, { hasPortalEntry: false }).ok, true);
 });

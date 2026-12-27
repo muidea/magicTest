@@ -1157,7 +1157,7 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
     def test_ensure_endpoint_role_binding_preserves_system_profile_and_inherit_without_override(self):
         dep_id = "72e1936ee13b90f374fbfae5379656a4"
         app_module = f"/applications/{dep_id}"
-        sys_profile = "platform-mgmt-all-apps-manager"
+        sys_profile = "builtin-portal-base"
         custom_inherit = "team-inherit-usage"
         custom_override = "team-override-usage"
         custom_empty_override = "team-empty-override"

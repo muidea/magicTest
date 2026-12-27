@@ -7,12 +7,12 @@ const ref = (module, key) => ({ module, key });
 const runnerRef = key => ref(runner, key);
 const casBase = n => '/cas/namespaces/' + n + '/';
 const {
-  PORTAL_CORE_KEY,
-  PORTAL_APPS_KEY,
-  TENANT_OPS_AUDIT_METRICS_KEY,
+  BUILTIN_PORTAL_BASE_KEY,
+  BUILTIN_PORTAL_SERVICES_KEY,
+  BUILTIN_OPS_AUDIT_KEY,
   validatePlatformSystemProfiles,
 } = require('./platform_profiles.cjs');
-const profile = PORTAL_CORE_KEY;
+const profile = BUILTIN_PORTAL_BASE_KEY;
 const catalogCollection = '/panel/infra/catalogs/';
 const serviceCollection = '/panel/hub/services/';
 handlers['F010-001'] = async h => {
@@ -214,7 +214,7 @@ handlers['F005-003'] = async h => {
   const opsTemplate = await template(h, n, 'source-ops', [opsRole], 'admin', 'operations');
   const first = await template(h, n, 'source-first', [commonRole, uniqueRole], 'admin', 'management');
   const second = await template(h, n, 'source-second', [commonRole], 'admin', 'management');
-  const initialKeys = [profile, PORTAL_APPS_KEY, opsTemplate.value.key, first.value.key, second.value.key];
+  const initialKeys = [profile, BUILTIN_PORTAL_SERVICES_KEY, opsTemplate.value.key, first.value.key, second.value.key];
   const account = await member(h, n, 'sources-member', initialKeys);
   const actor = await h.login(account.account, h.state.password, n, h.state.password + 'S');
   const target = await catalog(h, 'source-target');
@@ -228,7 +228,7 @@ handlers['F005-003'] = async h => {
   await exact(h, h.admin, base + 'role-templates/' + first.value.id, templateBefore, 'In-use delete refusal preserves original template');
   await authority(h, n, account, initialKeys, [opsRole, commonRole, uniqueRole]);
 
-  const afterFirstRemovedKeys = [profile, PORTAL_APPS_KEY, opsTemplate.value.key, second.value.key];
+  const afterFirstRemovedKeys = [profile, BUILTIN_PORTAL_SERVICES_KEY, opsTemplate.value.key, second.value.key];
   await h.ok(h.admin, 'PUT', base + 'accounts/' + account.id + '/role-templates', { roleTemplateKeys: afterFirstRemovedKeys });
   await authority(h, n, account, afterFirstRemovedKeys, [opsRole, commonRole], [uniqueRole]);
   await authenticated(h, actor, 'Source removal keeps the same original login valid');
@@ -240,7 +240,7 @@ handlers['F005-003'] = async h => {
   await h.remove(base + 'role-templates/', first.value.id);
   await h.gone(base + 'role-templates/', first.value.id);
 
-  const afterOpsRemovedKeys = [profile, PORTAL_APPS_KEY, second.value.key];
+  const afterOpsRemovedKeys = [profile, BUILTIN_PORTAL_SERVICES_KEY, second.value.key];
   await h.ok(h.admin, 'PUT', base + 'accounts/' + account.id + '/role-templates', { roleTemplateKeys: afterOpsRemovedKeys });
   await authority(h, n, account, afterOpsRemovedKeys, [commonRole], [opsRole, uniqueRole]);
   h.denied(await h.api(actor, 'GET', base + 'roles/?_pageSize=20'), 'Removing operations sub-template immediately revokes operations role');
@@ -289,7 +289,7 @@ handlers['F001-001'] = async h => {
   h.check('Fresh tenant has exactly one owner-created bootstrap administrator', accounts.length === 1 && accounts[0].status === 2);
   const account = accounts[0];
   // OAuth management is namespace-local, even for platform governance admins.
-  const observerAccount = await member(h, created.name, 'local-auditor', [profile, TENANT_OPS_AUDIT_METRICS_KEY]);
+  const observerAccount = await member(h, created.name, 'local-auditor', [profile, BUILTIN_OPS_AUDIT_KEY]);
   const observer = await h.login(observerAccount.account, h.state.password, created.name, h.state.password + 'A');
   let restricted = false;
   const actor = await h.login(account.account, h.state.password, created.name, h.state.password + 'F', async pending => {

@@ -3,10 +3,10 @@
 const { isDeepStrictEqual: same } = require('node:util');
 const { sameAuthority } = require('./authority_snapshot.cjs');
 const {
-  PORTAL_CORE_KEY,
-  PORTAL_SERVICES_KEY,
-  PORTAL_SERVICE_ENDPOINT_KEY,
-  TENANT_OPS_ACCOUNTS_KEY,
+  BUILTIN_PORTAL_BASE_KEY,
+  BUILTIN_PORTAL_SERVICES_KEY,
+  BUILTIN_SERVICE_ENDPOINT_KEY,
+  BUILTIN_OPS_IDENTITY_KEY,
 } = require('./platform_profiles.cjs');
 const handlers = {};
 const base = n => '/cas/namespaces/' + n + '/';
@@ -81,11 +81,11 @@ async function machine(h, suffix, editDescription) {
   await enableOAuth(h);
   const templates = await h.directory(h.tenantAdmin, base(n) + 'role-templates/');
   h.check('Namespace exposes protected Endpoint system-profile for service invocation',
-    templates.some(t => t.key === PORTAL_SERVICE_ENDPOINT_KEY && t.kind === 'system-profile' && t.scene === 'usage' && t.subjectType === 'endpoint' && t.systemManaged === true && t.status === 2), templates);
+    templates.some(t => t.key === BUILTIN_SERVICE_ENDPOINT_KEY && t.kind === 'system-profile' && t.scene === 'usage' && t.subjectType === 'endpoint' && t.systemManaged === true && t.status === 2), templates);
   const endpointTemplate = await h.createAs('tenantAdmin', base(n) + 'role-templates/', { key: h.state.prefix + '-' + suffix + '-machine', name: '受控机器账号读取',
     description: '复用已登记服务调用角色；不创建角色定义', scene: 'usage', subjectType: 'endpoint', roleRefs: [{ module: '/modules/kernel/runner', key: 'portal-service-invoker' }], applicationAccess: [], status: 2 }, 'role-template');
   const account = await h.createAs('tenantAdmin', base(n) + 'accounts/', { account: h.state.prefix + '-' + suffix, displayName: '机器凭证回归账号', password: h.state.password,
-    status: 2, roleTemplateKeys: [PORTAL_CORE_KEY, PORTAL_SERVICES_KEY, TENANT_OPS_ACCOUNTS_KEY] }, 'account');
+    status: 2, roleTemplateKeys: [BUILTIN_PORTAL_BASE_KEY, BUILTIN_PORTAL_SERVICES_KEY, BUILTIN_OPS_IDENTITY_KEY] }, 'account');
   const payload = { name: h.state.prefix + '-' + suffix, description: '当前回归独立 Endpoint', status: 2, account: { id: account.id }, roleTemplateKeys: [endpointTemplate.key], scope: machineScope, startTime: Date.now() - 1000, expireTime: Date.now() + 3600000 };
   const endpoint = await h.createAs('tenantAdmin', base(n) + 'endpoints/', payload, 'endpoint');
   if (editDescription) {
@@ -165,16 +165,16 @@ handlers['F007-001'] = async h => {
   const f = await machine(h, 'endpoint-life', '已编辑 Endpoint 描述');
   const fact = await endpointFact(h, f, 2);
   h.check('Endpoint edit persists without replacing original identity', fact.description === '已编辑 Endpoint 描述');
-  const badBind = await h.api(h.tenantAdmin, 'PUT', base(f.n) + 'endpoints/' + f.endpoint.id + '/role-templates', { roleTemplateKeys: [PORTAL_CORE_KEY] });
+  const badBind = await h.api(h.tenantAdmin, 'PUT', base(f.n) + 'endpoints/' + f.endpoint.id + '/role-templates', { roleTemplateKeys: [BUILTIN_PORTAL_BASE_KEY] });
   h.check('Endpoint rejects account-only role template binding', !h.good(badBind), badBind);
-  await h.ok(h.tenantAdmin, 'PUT', base(f.n) + 'endpoints/' + f.endpoint.id + '/role-templates', { roleTemplateKeys: [f.payload.roleTemplateKeys[0], PORTAL_SERVICE_ENDPOINT_KEY] });
+  await h.ok(h.tenantAdmin, 'PUT', base(f.n) + 'endpoints/' + f.endpoint.id + '/role-templates', { roleTemplateKeys: [f.payload.roleTemplateKeys[0], BUILTIN_SERVICE_ENDPOINT_KEY] });
   const boundRead = (await h.ok(h.tenantAdmin, 'GET', base(f.n) + 'endpoints/' + f.endpoint.id)).value;
   h.check('Endpoint persists bound endpoint system-profile alongside custom endpoint template',
-    boundRead.templateRefs?.some(t => t.key === PORTAL_SERVICE_ENDPOINT_KEY) && boundRead.templateRefs?.some(t => t.key === f.payload.roleTemplateKeys[0]), boundRead);
+    boundRead.templateRefs?.some(t => t.key === BUILTIN_SERVICE_ENDPOINT_KEY) && boundRead.templateRefs?.some(t => t.key === f.payload.roleTemplateKeys[0]), boundRead);
   await h.ok(h.tenantAdmin, 'PUT', base(f.n) + 'endpoints/' + f.endpoint.id + '/role-templates', { roleTemplateKeys: [f.payload.roleTemplateKeys[0]] });
   const restoredRead = (await h.ok(h.tenantAdmin, 'GET', base(f.n) + 'endpoints/' + f.endpoint.id)).value;
   h.check('Endpoint cleanly unbinds endpoint system-profile while retaining custom template',
-    !restoredRead.templateRefs?.some(t => t.key === PORTAL_SERVICE_ENDPOINT_KEY) && restoredRead.templateRefs?.some(t => t.key === f.payload.roleTemplateKeys[0]), restoredRead);
+    !restoredRead.templateRefs?.some(t => t.key === BUILTIN_SERVICE_ENDPOINT_KEY) && restoredRead.templateRefs?.some(t => t.key === f.payload.roleTemplateKeys[0]), restoredRead);
   const live = await subscribedMachine(h, f, 'endpoint_live');
   const originalToken = await accepted(h, f);
   const beforeUnbound = live.service.up.requests.length;
@@ -251,7 +251,7 @@ handlers['F004-001'] = async h => {
   await h.ok(h.tenantAdmin, 'PUT', route, { account: f.account.account, displayName: '已编辑回归账号', email: 'regression@example.invalid', description: '账号生命周期独立夹具', status: 2,
     roleTemplateKeys: f.account.templateRefs.map(t => t.key) });
   const saved = (await h.ok(h.tenantAdmin, 'GET', route)).value;
-  h.check('Account edit and current authority persist under same original identity', saved.id === f.account.id && saved.account === f.account.account && saved.displayName === '已编辑回归账号' && saved.email === 'regression@example.invalid' && saved.templateRefs?.some(t => t.key === TENANT_OPS_ACCOUNTS_KEY), saved);
+  h.check('Account edit and current authority persist under same original identity', saved.id === f.account.id && saved.account === f.account.account && saved.displayName === '已编辑回归账号' && saved.email === 'regression@example.invalid' && saved.templateRefs?.some(t => t.key === BUILTIN_OPS_IDENTITY_KEY), saved);
   // Full account replacement reapplies explicit authority. Establish positive
   // original-subject sessions/tokens after that command so its security fence
   // cannot be mistaken for the later password-reset result.
@@ -272,7 +272,7 @@ handlers['F004-001'] = async h => {
   await h.ok(h.tenantAdmin, 'PUT', route, { account: f.account.account, displayName: saved.displayName, email: saved.email, description: saved.description, status: 1,
     roleTemplateKeys: saved.templateRefs.map(t => t.key) });
   const disabled = (await h.ok(h.tenantAdmin, 'GET', route)).value;
-  h.check('Independent account read confirms disabled identity and retained role projection', disabled.id === f.account.id && disabled.status === 1 && disabled.templateRefs?.some(t => t.key === TENANT_OPS_ACCOUNTS_KEY), disabled);
+  h.check('Independent account read confirms disabled identity and retained role projection', disabled.id === f.account.id && disabled.status === 1 && disabled.templateRefs?.some(t => t.key === BUILTIN_OPS_IDENTITY_KEY), disabled);
   await h.rejectedLogin(f.account.account, fresh.password, f.n);
   const session = await h.api(fresh, 'GET', '/api/v1/web/session/');
   h.check('Disabling account retires its preexisting BFF session', session.status === 401 || session.data?.error?.code === 11, session);

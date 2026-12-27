@@ -2,14 +2,6 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const profiles = require('./platform_profiles.cjs');
 
-const REMOVED_COARSE_KEYS = [
-  'platform-operations-owner',
-  'tenant-security-admin',
-  'builtin-management-owner',
-  'portal-basic-user',
-  'portal-user',
-];
-
 function buildTemplates(specs) {
   return specs.map(spec => ({
     key: spec.key,
@@ -23,81 +15,76 @@ function buildTemplates(specs) {
   }));
 }
 
-test('exported fine-grained profile keys exclude removed coarse keys and cover all 26 specs', () => {
+test('exported v2.0 converged profile keys exclude legacy keys and cover all 20 specs', () => {
   const values = [
     profiles.PLATFORM_OPS_NAMESPACE_KEY,
     profiles.PLATFORM_OPS_RUNTIME_KEY,
     profiles.PLATFORM_OPS_DEPLOYMENT_KEY,
     profiles.PLATFORM_OPS_LOGGING_KEY,
-    profiles.TENANT_OPS_ACCOUNTS_KEY,
-    profiles.TENANT_OPS_ROLES_TEMPLATES_KEY,
-    profiles.TENANT_OPS_CREDENTIALS_KEY,
-    profiles.TENANT_OPS_REGISTRATION_FEDERATION_KEY,
-    profiles.TENANT_OPS_AUDIT_METRICS_KEY,
-    profiles.TENANT_OPS_SETTINGS_KEY,
-    profiles.PLATFORM_MGMT_CATALOG_KEY,
-    profiles.PLATFORM_MGMT_APP_AUTHORING_KEY,
-    profiles.PLATFORM_MGMT_APP_OPERATIONS_KEY,
-    profiles.PLATFORM_MGMT_APP_ACCESS_KEY,
-    profiles.PLATFORM_MGMT_ALL_APPS_MANAGER_KEY,
-    profiles.PLATFORM_MGMT_SERVICES_KEY,
-    profiles.PLATFORM_MGMT_SUPPORT_KEY,
-    profiles.PLATFORM_MGMT_FILES_VIEWER_KEY,
-    profiles.PLATFORM_MGMT_FILES_EDITOR_KEY,
-    profiles.PLATFORM_MGMT_FILES_MANAGER_KEY,
-    profiles.PORTAL_CORE_KEY,
-    profiles.PORTAL_APPS_KEY,
-    profiles.PORTAL_TENANT_APPS_EDITOR_KEY,
-    profiles.PORTAL_SERVICES_KEY,
-    profiles.PORTAL_SELF_FILES_KEY,
-    profiles.PORTAL_SERVICE_ENDPOINT_KEY,
+    profiles.BUILTIN_OPS_IDENTITY_KEY,
+    profiles.BUILTIN_OPS_AUTHORIZATION_KEY,
+    profiles.BUILTIN_OPS_ACCESS_CHANNELS_KEY,
+    profiles.BUILTIN_OPS_SETTINGS_KEY,
+    profiles.BUILTIN_OPS_AUDIT_KEY,
+    profiles.BUILTIN_MGMT_APP_AUTHORING_KEY,
+    profiles.BUILTIN_MGMT_APP_DELIVERY_KEY,
+    profiles.BUILTIN_MGMT_CATALOG_KEY,
+    profiles.BUILTIN_MGMT_SERVICES_KEY,
+    profiles.BUILTIN_MGMT_SUPPORT_KEY,
+    profiles.BUILTIN_MGMT_FILES_VIEWER_KEY,
+    profiles.BUILTIN_MGMT_FILES_MANAGER_KEY,
+    profiles.BUILTIN_PORTAL_BASE_KEY,
+    profiles.BUILTIN_PORTAL_SERVICES_KEY,
+    profiles.BUILTIN_PORTAL_SELF_FILES_KEY,
+    profiles.BUILTIN_SERVICE_ENDPOINT_KEY,
     ...profiles.PORTAL_BASIC_KEYS,
     ...profiles.PORTAL_TENANT_BASE_KEYS,
   ];
   for (const key of values) {
-    assert.equal(REMOVED_COARSE_KEYS.includes(key), false, 'unexpected coarse key: ' + key);
+    assert.equal(profiles.REMOVED_LEGACY_PROFILE_KEYS.includes(key), false, 'unexpected legacy key: ' + key);
   }
-  assert.equal(profiles.CORE_PLATFORM_PROFILE_SPECS.length, 22);
-  assert.equal(profiles.MAGICFILE_PROFILE_SPECS.length, 4);
-  assert.equal(profiles.PLATFORM_PROFILE_SPECS.length, 26);
+  assert.equal(profiles.CORE_PLATFORM_PROFILE_SPECS.length, 17);
+  assert.equal(profiles.MAGICFILE_PROFILE_SPECS.length, 3);
+  assert.equal(profiles.PLATFORM_PROFILE_SPECS.length, 20);
   assert.deepEqual(profiles.PORTAL_BASIC_KEYS, [
-    'portal-usage-core',
-    'portal-usage-apps',
-    'portal-usage-services',
+    'builtin-portal-base',
+    'builtin-portal-services',
   ]);
   assert.deepEqual(profiles.PORTAL_TENANT_BASE_KEYS, [
-    'portal-usage-core',
-    'portal-usage-apps',
-    'portal-usage-tenant-apps-editor',
-    'portal-usage-services',
+    'builtin-portal-base',
+    'builtin-portal-services',
   ]);
 });
 
-test('validatePlatformSystemProfiles verifies default vs tenant catalogs, magicFile conditional sets, and fails closed on drift', () => {
+test('validatePlatformSystemProfiles verifies default vs tenant catalogs, 3 conditional magicFile profiles, and fails closed on drift', () => {
   const defaultWithFiles = buildTemplates(profiles.expectedPlatformProfiles([], { namespaceClass: 'default', requireMagicFile: true }));
-  assert.equal(defaultWithFiles.length, 25);
+  assert.equal(defaultWithFiles.length, 20);
   assert.equal(profiles.validatePlatformSystemProfiles(defaultWithFiles, { namespaceClass: 'default', requireMagicFile: true }).ok, true);
 
+  const defaultWithoutFiles = buildTemplates(profiles.expectedPlatformProfiles([], { namespaceClass: 'default', requireMagicFile: false }));
+  assert.equal(defaultWithoutFiles.length, 17);
+  assert.equal(profiles.validatePlatformSystemProfiles(defaultWithoutFiles, { namespaceClass: 'default', requireMagicFile: false }).ok, true);
+
   const tenantWithoutFiles = buildTemplates(profiles.expectedPlatformProfiles([], { namespaceClass: 'tenant', requireMagicFile: false }));
-  assert.equal(tenantWithoutFiles.length, 18);
+  assert.equal(tenantWithoutFiles.length, 13);
   assert.equal(profiles.validatePlatformSystemProfiles(tenantWithoutFiles, { namespaceClass: 'tenant' }).ok, true);
 
   const tenantWithFiles = buildTemplates(profiles.expectedPlatformProfiles([], { namespaceClass: 'tenant', requireMagicFile: true }));
-  assert.equal(tenantWithFiles.length, 22);
+  assert.equal(tenantWithFiles.length, 16);
   assert.equal(profiles.validatePlatformSystemProfiles(tenantWithFiles, { namespaceClass: 'tenant', requireMagicFile: true }).ok, true);
 
-  // Partial magicFile projection (only 1 of 4) fails closed in auto-detect mode.
+  // Partial magicFile projection (only 1 of 3) fails closed in auto-detect mode.
   const partial = [...tenantWithoutFiles, ...buildTemplates([profiles.MAGICFILE_PROFILE_SPECS[0]])];
   const partialResult = profiles.validatePlatformSystemProfiles(partial, { namespaceClass: 'tenant' });
   assert.equal(partialResult.ok, false);
   assert.equal(partialResult.partialMagicFile, true);
-  assert.equal(partialResult.missing.length, 3);
+  assert.equal(partialResult.missing.length, 2);
 
-  // Coarse legacy key fails validation.
-  const withCoarse = [...tenantWithFiles, ...buildTemplates([{ key: 'portal-basic-user', scene: 'usage', subjectType: 'account', applicationAccess: [] }])];
-  const coarseResult = profiles.validatePlatformSystemProfiles(withCoarse, { namespaceClass: 'tenant' });
-  assert.equal(coarseResult.ok, false);
-  assert.deepEqual(coarseResult.presentCoarse, ['portal-basic-user']);
+  // Legacy key fails validation.
+  const withLegacy = [...tenantWithFiles, ...buildTemplates([{ key: 'portal-usage-core', scene: 'usage', subjectType: 'account', applicationAccess: [] }])];
+  const legacyResult = profiles.validatePlatformSystemProfiles(withLegacy, { namespaceClass: 'tenant' });
+  assert.equal(legacyResult.ok, false);
+  assert.deepEqual(legacyResult.presentLegacy, ['portal-usage-core']);
 
   // Default-only profile leaked into tenant fails validation.
   const leakedDefault = [...tenantWithoutFiles, ...buildTemplates([profiles.CORE_PLATFORM_PROFILE_SPECS[0]])];
@@ -105,13 +92,13 @@ test('validatePlatformSystemProfiles verifies default vs tenant catalogs, magicF
   assert.equal(leakResult.ok, false);
   assert.deepEqual(leakResult.excludedDefaultOnly, ['platform-ops-namespace']);
 
-  // Wrong scene / wrong applicationAccess fails validation.
+  // Non-empty applicationAccess on any system profile fails validation.
   const mutated = structuredClone(tenantWithoutFiles);
-  const editorSpec = mutated.find(t => t.key === 'portal-usage-tenant-apps-editor');
-  editorSpec.applicationAccess = [];
+  const portalSpec = mutated.find(t => t.key === 'builtin-portal-base');
+  portalSpec.applicationAccess = [{ targetType: 'all', accessLevel: 'editor' }];
   const mismatchResult = profiles.validatePlatformSystemProfiles(mutated, { namespaceClass: 'tenant' });
   assert.equal(mismatchResult.ok, false);
-  assert.equal(mismatchResult.mismatched[0].key, 'portal-usage-tenant-apps-editor');
+  assert.equal(mismatchResult.mismatched[0].key, 'builtin-portal-base');
 });
 
 test('dedupRoleRefs preserves first-seen order and strips duplicates/extra fields', () => {
@@ -131,7 +118,7 @@ test('dedupRoleRefs preserves first-seen order and strips duplicates/extra field
 test('portalBasicProfileSet requires complete enabled account usage profiles and filters invalid ones', () => {
   const base = [
     {
-      key: 'portal-usage-services',
+      key: 'builtin-portal-services',
       systemManaged: true,
       subjectType: 'account',
       scene: 'usage',
@@ -142,32 +129,23 @@ test('portalBasicProfileSet requires complete enabled account usage profiles and
       ],
     },
     {
-      key: 'portal-usage-core',
+      key: 'builtin-portal-base',
       systemManaged: true,
       subjectType: 'account',
       scene: 'usage',
       status: 2,
       roleRefs: [
         { module: '/modules/kernel/runner', key: 'usage-panel-profile-viewer' },
-      ],
-    },
-    {
-      key: 'portal-usage-apps',
-      systemManaged: true,
-      subjectType: 'account',
-      scene: 'usage',
-      status: 2,
-      roleRefs: [
         { module: '/modules/kernel/runner', key: 'portal-app-catalog-viewer' },
       ],
     },
   ];
   const full = profiles.portalBasicProfileSet(base);
   assert.equal(full.complete, true);
-  assert.equal(full.templates.map(t => t.key).join(','), 'portal-usage-core,portal-usage-apps,portal-usage-services');
+  assert.equal(full.templates.map(t => t.key).join(','), 'builtin-portal-base,builtin-portal-services');
   assert.equal(full.roleRefs.length, 4);
 
-  const missingOne = profiles.portalBasicProfileSet(base.slice(0, 2));
+  const missingOne = profiles.portalBasicProfileSet(base.slice(0, 1));
   assert.equal(missingOne.complete, false);
 
   for (const patch of [{ scene: 'management' }, { status: 1 }, { subjectType: 'endpoint' }, { systemManaged: false }, { roleRefs: [] }]) {
@@ -177,11 +155,11 @@ test('portalBasicProfileSet requires complete enabled account usage profiles and
   }
 });
 
-test('tenantPortalKeys conditionally includes portal-usage-self-files when enabled system profile exists', async () => {
+test('tenantPortalKeys conditionally includes builtin-portal-self-files when enabled system profile exists', async () => {
   const withFiles = await profiles.tenantPortalKeys({}, 'tenantA', {}, async () => [
-    { key: 'portal-usage-self-files', systemManaged: true, subjectType: 'account', scene: 'usage', status: 2 },
+    { key: 'builtin-portal-self-files', systemManaged: true, subjectType: 'account', scene: 'usage', status: 2 },
   ]);
-  assert.deepEqual(withFiles, [...profiles.PORTAL_TENANT_BASE_KEYS, 'portal-usage-self-files']);
+  assert.deepEqual(withFiles, [...profiles.PORTAL_TENANT_BASE_KEYS, 'builtin-portal-self-files']);
 
   const withoutFiles = await profiles.tenantPortalKeys({}, 'tenantA', {}, async () => []);
   assert.deepEqual(withoutFiles, profiles.PORTAL_TENANT_BASE_KEYS);
