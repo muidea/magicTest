@@ -328,13 +328,24 @@ async function verifyRegistrationAndFederationS1(h, ctx) {
   const fedUpdateRoute = name => `${base}federation/providers/${encodeURIComponent(name)}`;
   const fedDeleteRoute = name => `${base}federation/providers/${encodeURIComponent(name)}`;
 
+  // T08 negative: registration profile must reject retired accessProfileKeys field.
+  const retiredFieldReg = await h.api(admin, 'POST', regProfilesRoute, {
+    key: `${h.state.prefix}-reg-bad-retired`,
+    name: '已退役字段拒绝测试',
+    description: 'must be refused',
+    accessProfileKeys: [usageTemplate.key],
+    groupKeys: [safeUsageGroup.key],
+    status: 2,
+  });
+  h.check('Registration profile rejects retired accessProfileKeys field (T08)',
+    isValidationRefusal(retiredFieldReg), retiredFieldReg);
+
   // T08 negative: registration profile must reject group containing operations/management templates.
   if (privilegedGroup) {
     const badReg = await h.api(admin, 'POST', regProfilesRoute, {
       key: `${h.state.prefix}-reg-bad-priv`,
       name: '高危组拒绝测试',
       description: 'must be refused',
-      accessProfileKeys: [usageTemplate.key],
       groupKeys: [privilegedGroup.key],
       status: 2,
     });
@@ -342,17 +353,16 @@ async function verifyRegistrationAndFederationS1(h, ctx) {
       isValidationRefusal(badReg), badReg);
   }
 
-  // T08 positive: registration profile accepts custom usage template + pure-usage group.
+  // T08 positive: registration profile accepts pure-usage group only.
   const goodRegPayload = {
     key: `${h.state.prefix}-reg-custom-usage`,
     name: '自定义应用注册档案',
-    description: 'custom usage template + pure usage group',
-    accessProfileKeys: [usageTemplate.key],
+    description: 'pure usage group only',
     groupKeys: [safeUsageGroup.key],
     status: 2,
   };
   const goodRegRes = await h.api(admin, 'POST', regProfilesRoute, goodRegPayload);
-  h.check('Registration profile accepts custom usage template and pure-usage group (T08)',
+  h.check('Registration profile accepts pure-usage group (T08)',
     h.good(goodRegRes) && goodRegRes.data?.value?.id > 0, goodRegRes);
   const regProfile = goodRegRes.data.value;
   if (onCreated) onCreated('registration-profile', regProfile);
@@ -676,7 +686,6 @@ async function handleF005005(h) {
       key: `${h.state.prefix}-grp-ref-reg`,
       name: '用户组引用保护注册档案',
       description: 'Temporary registration profile pinning protectedGroup',
-      accessProfileKeys: [usageTemplate.key],
       groupKeys: [protectedGroup.key],
       status: 2,
     });

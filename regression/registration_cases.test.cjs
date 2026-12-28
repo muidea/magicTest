@@ -29,18 +29,18 @@ test('owner empty directory with total zero is readable', () => {
   assert.equal(directoryValues(h, { values: rows, pagination: { total: 1 } }), rows);
 });
 
-test('registration authority uses exact source, subject and protected role set', () => {
+test('registration authority uses exact group source, subject and role set', () => {
   const check = { check(label, condition) { assert.ok(condition, label); } };
   const roleRefs = [{ module: 'runner', key: 'portal-viewer' }];
-  const binding = { subjectType: 'account', subjectId: 7, sourceType: 'registration', sourceKey: 'account-registration:7', sourceVersion: 1, status: 2, roleModule: 'runner', roleKey: 'portal-viewer' };
-  registrationAuthority(check, 7, roleRefs, [binding]);
+  const binding = { subjectType: 'account', subjectId: 7, sourceType: 'group', sourceKey: 'group-portal-viewer:builtin-portal-base', sourceVersion: 1, status: 2, roleModule: 'runner', roleKey: 'portal-viewer' };
+  registrationAuthority(check, 7, 'group-portal-viewer', roleRefs, [binding]);
   for (const change of [
-    { subjectId: 8 }, { subjectType: 'endpoint' }, { sourceType: 'template' },
-    { sourceKey: 'account-registration:8' }, { sourceVersion: 0 }, { status: 1 },
+    { subjectId: 8 }, { subjectType: 'endpoint' }, { sourceType: 'registration' },
+    { sourceKey: 'other-group:builtin-portal-base' }, { sourceVersion: 0 }, { status: 1 },
     { roleKey: 'management-admin' },
-  ]) assert.throws(() => registrationAuthority(check, 7, roleRefs, [{ ...binding, ...change }]));
-  assert.throws(() => registrationAuthority(check, 7, roleRefs, []));
-  assert.throws(() => registrationAuthority(check, 7, roleRefs, [binding, binding]));
+  ]) assert.throws(() => registrationAuthority(check, 7, 'group-portal-viewer', roleRefs, [{ ...binding, ...change }]));
+  assert.throws(() => registrationAuthority(check, 7, 'group-portal-viewer', roleRefs, []));
+  assert.throws(() => registrationAuthority(check, 7, 'group-portal-viewer', roleRefs, [binding, binding]));
 });
 
 test('missing or incomplete registration identity rows never become an empty directory', () => {

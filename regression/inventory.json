@@ -2048,7 +2048,7 @@
         "platform-standard-registration",
         "platform-profiles"
       ],
-      "finding": "已按accessProfileKeys引用细粒度portal-usage-*子模板及/registration/policies/同步；匿名入口与较长租户Host路由及Live执行待验，保持partial。"
+      "finding": "已按纯usage用户组groupKeys单轨模型及/registration/policies/同步；匿名入口与较长租户Host路由及Live执行待验，保持partial。"
     },
     {
       "caseId": "F011-001",
@@ -2158,7 +2158,7 @@
         "platform-standard-registration",
         "platform-profiles"
       ],
-      "finding": "已按受控account系统档案、拒绝endpoint保护模板及非受保护system-profile自定义模板、域名门禁及验证码不可用门禁同步公开合同；匿名入口与Live实测待验，保持partial。"
+      "finding": "已按纯usage用户组单轨模型、拒绝已退役accessProfileKeys/空groupKeys/非usage用户组、域名门禁及验证码不可用门禁同步公开合同；匿名入口与Live实测待验，保持partial。"
     },
     {
       "caseId": "F056-001",

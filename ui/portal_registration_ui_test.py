@@ -74,6 +74,22 @@ class PortalRegistrationBrowserTestCase(CasE2EBase):
             self.assertEqual(item.get("subjectType"), "account")
             self.assertEqual(item.get("status"), STATUS_ENABLE)
 
+        group_key = unique_name("ui_reg_group")
+        group = registration.create_account_group(
+            self.panel_namespace,
+            {
+                "key": group_key,
+                "name": "portal registration ui group",
+                "description": "portal registration ui pure-usage group",
+                "templateKeys": list(PORTAL_REGISTRATION_PROFILES),
+                "status": STATUS_ENABLE,
+            },
+        )
+        self.assertEqual(group["key"], group_key)
+        self._cleanup_actions.append(
+            lambda: registration.delete_account_group(self.panel_namespace, group["id"])
+        )
+
         profile_key = unique_name("ui_profile")
         profile = registration.create_profile(
             self.panel_namespace,
@@ -81,7 +97,7 @@ class PortalRegistrationBrowserTestCase(CasE2EBase):
                 "key": profile_key,
                 "name": "portal registration ui profile",
                 "description": "portal registration ui profile",
-                "accessProfileKeys": list(PORTAL_REGISTRATION_PROFILES),
+                "groupKeys": [group_key],
                 "status": STATUS_ENABLE,
             },
         )

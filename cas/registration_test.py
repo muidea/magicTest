@@ -42,6 +42,23 @@ class RegistrationClient:
             "查询权限模板列表失败",
         )
 
+    def create_account_group(self, namespace, payload):
+        return self._value(
+            self.session.post(
+                f"/api/v1/cas/namespaces/{namespace}/account-groups/",
+                payload,
+            ),
+            "创建用户组失败",
+        )
+
+    def delete_account_group(self, namespace, group_id):
+        return self._value(
+            self.session.delete(
+                f"/api/v1/cas/namespaces/{namespace}/account-groups/{group_id}"
+            ),
+            "删除用户组失败",
+        )
+
     def create_profile(self, namespace, payload):
         return self._value(
             self.session.post(
@@ -158,6 +175,22 @@ class RegistrationScenarioTestCase(CasE2EBase):
             self.assertEqual(item.get("subjectType"), "account")
             self.assertEqual(item.get("status"), STATUS_ENABLE)
 
+        group_key = unique_name("reg_group")
+        group = registration.create_account_group(
+            self.tenant["name"],
+            {
+                "key": group_key,
+                "name": "registration e2e group",
+                "description": "registration e2e pure-usage group",
+                "templateKeys": list(PORTAL_REGISTRATION_PROFILES),
+                "status": STATUS_ENABLE,
+            },
+        )
+        self.assertEqual(group["key"], group_key)
+        self._cleanup_actions.append(
+            lambda: registration.delete_account_group(self.tenant["name"], group["id"])
+        )
+
         profile_key = unique_name("profile")
         profile = registration.create_profile(
             self.tenant["name"],
@@ -165,7 +198,7 @@ class RegistrationScenarioTestCase(CasE2EBase):
                 "key": profile_key,
                 "name": "registration e2e profile",
                 "description": "registration e2e profile",
-                "accessProfileKeys": list(PORTAL_REGISTRATION_PROFILES),
+                "groupKeys": [group_key],
                 "status": STATUS_ENABLE,
             },
         )

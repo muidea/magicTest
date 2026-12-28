@@ -2,7 +2,6 @@
 const handlers = {};
 const {
   PORTAL_BASIC_KEYS,
-  BUILTIN_SERVICE_ENDPOINT_KEY,
   portalBasicProfileSet,
 } = require('./platform_profiles.cjs');
 const { sameAuthority, sameAccounts } = require('./authority_snapshot.cjs');
@@ -26,11 +25,14 @@ async function fixture(h, suffix) {
   if (profiles.pagination?.hasMore || profiles.pagination?.total > profiles.values.length) throw new h.Blocked('Registration profile directory must be read completely');
   const portal = portalBasicProfileSet(profiles.values);
   h.check('Registration consumes existing controlled portal-usage access profiles', portal.complete && portal.roleRefs.length > 0);
+  const group = (await h.ok(h.admin, 'POST', base + 'account-groups/', { key: h.state.prefix + '-grp-' + suffix,
+    name: '注册回归纯 usage 用户组', description: '仅引用受控门户用户预设', templateKeys: PORTAL_BASIC_KEYS, status: 2 })).value;
+  h.namespaceDependent(ns.id, base + 'account-groups/', group.id, 'account-group');
   const p = (await h.ok(h.admin, 'POST', reg + 'profiles/', { key: h.state.prefix + '-' + suffix,
-    name: '注册回归初始门户模板', description: '仅引用受控门户用户预设', accessProfileKeys: PORTAL_BASIC_KEYS, status: 2 })).value;
+    name: '注册回归初始门户模板', description: '仅关联纯 usage 用户组', groupKeys: [group.key], status: 2 })).value;
   h.namespaceDependent(ns.id, reg + 'profiles/', p.id, 'registration-profile');
   const anon = await h.anonymous(ns.name, actor => waitForRegistrationIngress(h, ns, actor));
-  return { ns, base, reg, p, portal, anon, bootstrap: accountList[0] };
+  return { ns, base, reg, group, p, portal, anon, bootstrap: accountList[0] };
 }
 
 // A new watched-file ingress can become active after the onboarding response.
@@ -79,7 +81,7 @@ async function submit(h, f, payload) {
   h.state.registrationIntents ||= [];
   h.state.registrationIntents.push({ namespace: f.ns.name, account: payload.account }); h.persist();
   const r = (await h.ok(f.anon, 'POST', publicSubmit, payload)).value;
-  h.check('Registration response binds immutable account and workflow identities', r.id > 0 && r.accountId > 0 && r.account === payload.account && r.profileKey === f.p.key && equal(r.accessProfileKeys, PORTAL_BASIC_KEYS));
+  h.check('Registration response binds immutable account and workflow identities', r.id > 0 && r.accountId > 0 && r.account === payload.account && r.profileKey === f.p.key && equal(r.groupKeys, [f.group.key]) && r.accessProfileKeys === undefined);
   h.namespaceDependent(f.ns.id, f.reg + 'accounts/', r.id, 'registration');
   h.namespaceDependent(f.ns.id, f.base + 'accounts/', r.accountId, 'registered-account');
   return r;
@@ -101,12 +103,13 @@ function directoryValues(h, page) {
 
 async function approved(h, f, r) {
   const registration = (await h.ok(h.admin, 'GET', f.reg + 'accounts/' + r.id)).value;
-  h.check('Workflow owner confirms original approved registration and profile snapshot', registration.status === 'approved' && registration.accountId === r.accountId && registration.account === r.account && registration.profileKey === f.p.key && equal(registration.accessProfileKeys, PORTAL_BASIC_KEYS));
+  h.check('Workflow owner confirms original approved registration and group snapshot', registration.status === 'approved' && registration.accountId === r.accountId && registration.account === r.account && registration.profileKey === f.p.key && equal(registration.groupKeys, [f.group.key]) && registration.accessProfileKeys === undefined);
   const account = (await h.ok(h.admin, 'GET', f.base + 'accounts/' + r.accountId)).value;
   h.check('Account owner confirms active original subject without human template assignments', account.id === r.accountId && account.account === r.account && account.status === 2 && (account.templateRefs || []).length === 0);
+  h.check('Account owner confirms registration group membership source', (account.groups || []).some(g => g.groupKey === f.group.key && (g.sources || []).some(s => s.sourceType === 'registration' && s.sourceKey === f.p.key)));
   const bindings = directoryValues(h, await h.ok(h.admin, 'GET', registrationBindingRoute(f.base, r.accountId)));
-  registrationAuthority(h, r.accountId, f.portal.roleRefs, bindings);
-  h.check('Initial effective roles equal selected protected profile, with no additional management roles', equal(roles(account.effectiveRoles), roles(f.portal.roleRefs)), { expected: roles(f.portal.roleRefs), actual: roles(account.effectiveRoles) });
+  registrationAuthority(h, r.accountId, f.group.key, f.portal.roleRefs, bindings);
+  h.check('Initial effective roles equal selected pure-usage group, with no additional management roles', equal(roles(account.effectiveRoles), roles(f.portal.roleRefs)), { expected: roles(f.portal.roleRefs), actual: roles(account.effectiveRoles) });
   const actor = await h.login(r.account, h.state.password, f.ns.name, h.state.password + 'R');
   await h.ok(actor, 'GET', '/system/context/?surface=portal');
   h.denied(await h.api(actor, 'GET', f.base + 'accounts/'), 'Registered portal subject gains no account management authority');
@@ -114,11 +117,11 @@ async function approved(h, f, r) {
   return { registration, account, actor };
 }
 
-function registrationAuthority(h, accountId, roleRefs, bindings) {
+function registrationAuthority(h, accountId, groupKey, roleRefs, bindings) {
   const actual = bindings.map(b => ({ module: b.roleModule, key: b.roleKey }));
-  h.check('Authorization owner confirms exact registration-source role bindings for original account',
-    bindings.length > 0 && bindings.every(b => b.subjectType === 'account' && b.subjectId === accountId && b.sourceType === 'registration' && b.sourceKey === 'account-registration:' + accountId && b.status === 2 && b.sourceVersion > 0) && equal(roles(actual), roles(roleRefs)),
-    { accountId, expectedRoles: roles(roleRefs), bindings });
+  h.check('Authorization owner confirms exact group-source role bindings for original account',
+    bindings.length > 0 && bindings.every(b => b.subjectType === 'account' && b.subjectId === accountId && b.sourceType === 'group' && String(b.sourceKey || '').startsWith(groupKey + ':') && b.status === 2 && b.sourceVersion > 0) && equal(roles(actual), roles(roleRefs)),
+    { accountId, groupKey, expectedRoles: roles(roleRefs), bindings });
 }
 
 function registrationBindingRoute(base, accountId) {
@@ -198,24 +201,33 @@ handlers['F002-003'] = async h => {
 handlers['F002-004'] = async h => {
   const f = await fixture(h, 'regpolicy');
   const initial = await policy(h, f, { requireApproval: false, allowedEmailDomains: ['example.test'] });
-  const customTpl = (await h.ok(h.admin, 'POST', f.base + 'role-templates/', {
-    key: h.state.prefix + '-custom-reg-probe',
-    name: '自定义注册探针',
-    description: '非 system-profile 不可用于公开注册',
-    scene: 'usage',
+  const mgmtTpl = (await h.ok(h.admin, 'POST', f.base + 'role-templates/', {
+    key: h.state.prefix + '-mgmt-reg-probe',
+    name: '管理场景探测模板',
+    description: '用于验证注册模板拒绝非 usage 用户组',
+    scene: 'management',
     subjectType: 'account',
-    roleRefs: [{ module: '/modules/kernel/runner', key: 'portal-app-catalog-viewer' }],
+    roleRefs: [{ module: '/internal/modules/kernel/cas', key: 'cas-role-manager' }],
     applicationAccess: [],
     status: 2,
   })).value;
-  h.namespaceDependent(f.ns.id, f.base + 'role-templates/', customTpl.id, 'registration-probe-template');
-  for (const [label, badKeys, expectedMessage] of [
-    ['endpoint system-profile', [BUILTIN_SERVICE_ENDPOINT_KEY], 'role template ' + BUILTIN_SERVICE_ENDPOINT_KEY + ' is not a account template'],
-    ['custom non-system-profile template', [customTpl.key], 'registration requires protected system access profiles'],
+  h.namespaceDependent(f.ns.id, f.base + 'role-templates/', mgmtTpl.id, 'registration-probe-template');
+  const mgmtGroup = (await h.ok(h.admin, 'POST', f.base + 'account-groups/', {
+    key: h.state.prefix + '-mgmt-reg-grp',
+    name: '管理场景探测用户组',
+    description: '禁止被注册模板引用',
+    templateKeys: [mgmtTpl.key],
+    status: 2,
+  })).value;
+  h.namespaceDependent(f.ns.id, f.base + 'account-groups/', mgmtGroup.id, 'registration-probe-group');
+  for (const [label, body] of [
+    ['retired accessProfileKeys field', { key: h.state.prefix + '-bad-retired', name: '非法注册档案', description: '拒绝已退役字段', accessProfileKeys: PORTAL_BASIC_KEYS, groupKeys: [f.group.key], status: 2 }],
+    ['empty groupKeys', { key: h.state.prefix + '-bad-empty', name: '非法注册档案', description: '拒绝空用户组', groupKeys: [], status: 2 }],
+    ['non-usage management group', { key: h.state.prefix + '-bad-mgmt-grp', name: '非法注册档案', description: '拒绝管理场景用户组', groupKeys: [mgmtGroup.key], status: 2 }],
   ]) {
-    const rejected = await h.api(h.admin, 'POST', f.reg + 'profiles/', { key: h.state.prefix + '-bad-' + badKeys[0], name: '非法注册档案', description: '拒绝受限模板用于公开注册', accessProfileKeys: badKeys, status: 2 });
+    const rejected = await h.api(h.admin, 'POST', f.reg + 'profiles/', body);
     if (h.good(rejected) && rejected.data?.value?.id) h.namespaceDependent(f.ns.id, f.reg + 'profiles/', rejected.data.value.id, 'unexpected-registration-profile');
-    h.check('Registration profile rejects ' + label, !h.good(rejected) && rejected.data?.value == null && rejected.data?.error?.message === expectedMessage, rejected);
+    h.check('Registration profile rejects ' + label, !h.good(rejected) && rejected.data?.value == null, rejected);
   }
   const before = await lists(h, f);
   const refused = await h.api(f.anon, 'POST', publicSubmit, request(h, 'wrong-domain', 'outside.test'));

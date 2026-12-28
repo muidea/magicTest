@@ -297,8 +297,11 @@ test('handleF002005 uses normalized federation REST paths, non-empty usage/manag
       return { status: 200, data: { value: { id: nextId++, ...body, version: 1 } } };
     }
     if (method === 'POST' && route.endsWith('/registration/profiles/')) {
+      if (Object.hasOwn(body, 'accessProfileKeys')) {
+        return { status: 400, data: { error: { code: 3, message: 'unknown field accessProfileKeys' } } };
+      }
       if ((body.groupKeys || []).includes('regtest-s1-priv-grp')) {
-        return { status: 400, data: { error: { code: 3, message: 'registration profile allows usage templates/groups only' } } };
+        return { status: 400, data: { error: { code: 3, message: 'registration profile allows usage groups only' } } };
       }
       return { status: 200, data: { value: { id: 701, ...body } } };
     }
