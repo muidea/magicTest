@@ -177,7 +177,7 @@ handlers['F002-003'] = async h => {
   const payload = request(h, 'duplicate'), original = await submit(h, f, payload);
   const before = await lists(h, f);
   const duplicate = await h.api(f.anon, 'POST', publicSubmit, payload);
-  h.check('Duplicate applicant returns explicit identity-unavailable error', !h.good(duplicate) && duplicate.data?.error?.message === 'account registration is unavailable', duplicate);
+  h.check('Duplicate applicant returns explicit duplicate registration error', !h.good(duplicate) && duplicate.data?.error?.code === 7 && duplicate.data?.error?.message === 'account or email is already registered', duplicate);
   h.check('Duplicate submit preserves exact original pending account and request', sameLists(before, await lists(h, f)));
   const localAdmin = await h.login(f.bootstrap.account, h.state.password, f.ns.name, h.state.password + 'A');
   const path = f.reg + 'account/approve/' + original.id;
