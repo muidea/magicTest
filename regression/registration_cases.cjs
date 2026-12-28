@@ -198,6 +198,16 @@ handlers['F002-003'] = async h => {
   h.check('Owner directories contain one original request and one account for applicant', after.registrations.filter(r => r.account === original.account).length === 1 && after.accounts.filter(a => a.account === original.account).length === 1);
 };
 
+function isRegistrationProfileValidationRefusal(response, expectedMessage) {
+  return Boolean(
+    response
+    && [200, 400].includes(response.status)
+    && response.data?.value == null
+    && response.data?.error?.code === 4
+    && response.data?.error?.message === expectedMessage
+  );
+}
+
 handlers['F002-004'] = async h => {
   const f = await fixture(h, 'regpolicy');
   const initial = await policy(h, f, { requireApproval: false, allowedEmailDomains: ['example.test'] });
@@ -220,14 +230,14 @@ handlers['F002-004'] = async h => {
     status: 2,
   })).value;
   h.namespaceDependent(f.ns.id, f.base + 'account-groups/', mgmtGroup.id, 'registration-probe-group');
-  for (const [label, body] of [
-    ['retired accessProfileKeys field', { key: h.state.prefix + '-bad-retired', name: '非法注册档案', description: '拒绝已退役字段', accessProfileKeys: PORTAL_BASIC_KEYS, groupKeys: [f.group.key], status: 2 }],
-    ['empty groupKeys', { key: h.state.prefix + '-bad-empty', name: '非法注册档案', description: '拒绝空用户组', groupKeys: [], status: 2 }],
-    ['non-usage management group', { key: h.state.prefix + '-bad-mgmt-grp', name: '非法注册档案', description: '拒绝管理场景用户组', groupKeys: [mgmtGroup.key], status: 2 }],
+  for (const [label, body, expectedMessage] of [
+    ['retired accessProfileKeys field', { key: h.state.prefix + '-bad-retired', name: '非法注册档案', description: '拒绝已退役字段', accessProfileKeys: PORTAL_BASIC_KEYS, groupKeys: [f.group.key], status: 2 }, 'unsupported registration parameter: accessProfileKeys'],
+    ['empty groupKeys', { key: h.state.prefix + '-bad-empty', name: '非法注册档案', description: '拒绝空用户组', groupKeys: [], status: 2 }, 'registration profile groupKeys are required'],
+    ['non-usage management group', { key: h.state.prefix + '-bad-mgmt-grp', name: '非法注册档案', description: '拒绝管理场景用户组', groupKeys: [mgmtGroup.key], status: 2 }, `account group ${mgmtGroup.key} contains non-usage template ${mgmtTpl.key}`],
   ]) {
     const rejected = await h.api(h.admin, 'POST', f.reg + 'profiles/', body);
     if (h.good(rejected) && rejected.data?.value?.id) h.namespaceDependent(f.ns.id, f.reg + 'profiles/', rejected.data.value.id, 'unexpected-registration-profile');
-    h.check('Registration profile rejects ' + label, !h.good(rejected) && rejected.data?.value == null, rejected);
+    h.check('Registration profile rejects ' + label, !h.good(rejected) && isRegistrationProfileValidationRefusal(rejected, expectedMessage), rejected);
   }
   const before = await lists(h, f);
   const refused = await h.api(f.anon, 'POST', publicSubmit, request(h, 'wrong-domain', 'outside.test'));
@@ -243,4 +253,4 @@ handlers['F002-004'] = async h => {
 };
 for (const handler of Object.values(handlers)) handler.actors = ['user', 'tenantAdmin', 'otherTenantAdmin'];
 module.exports = { handlers, directoryValues, registrationAuthority, registrationBindingRoute, waitForRegistrationIngress, sameLists,
-  createRegistrationFixture: fixture, setRegistrationPolicy: policy, submitRegistration: submit, reviewRegistration: review };
+  isRegistrationProfileValidationRefusal, createRegistrationFixture: fixture, setRegistrationPolicy: policy, submitRegistration: submit, reviewRegistration: review };

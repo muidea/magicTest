@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { directoryValues, registrationAuthority, sameLists } = require('./registration_cases.cjs');
+const { directoryValues, registrationAuthority, sameLists, isRegistrationProfileValidationRefusal } = require('./registration_cases.cjs');
 const h = { Blocked: Error };
 
 test('new registration ingress waits only on read-only 404 and confirms exact enabled original owner', async () => {
@@ -73,5 +73,26 @@ test('sameLists treats CAS templateRefs as unordered sets while rejecting state 
     const copy = structuredClone(before);
     mutate(copy);
     assert.equal(sameLists(before, copy), false);
+  }
+});
+
+test('F002-004 validation refusal requires exact IllegalParam code and message', () => {
+  const expected = 'unsupported registration parameter: accessProfileKeys';
+  assert.equal(isRegistrationProfileValidationRefusal({ status: 200, data: { value: null, error: { code: 4, message: expected } } }, expected), true);
+  assert.equal(isRegistrationProfileValidationRefusal({ status: 400, data: { value: null, error: { code: 4, message: expected } } }, expected), true);
+  for (const bad of [
+    null,
+    { status: 500, data: { value: null, error: { code: 4, message: expected } } },
+    { status: 404, data: { value: null, error: { code: 4, message: expected } } },
+    { status: 403, data: { value: null, error: { code: 4, message: expected } } },
+    { status: 200, data: { value: null, error: { code: 1, message: expected } } },
+    { status: 200, data: { value: null, error: { code: 3, message: expected } } },
+    { status: 200, data: { value: null, error: { code: 7, message: expected } } },
+    { status: 200, data: { value: null, error: { code: 12, message: expected } } },
+    { status: 200, data: { value: null, error: { code: 4, message: 'wrong message' } } },
+    { status: 200, data: { value: null } },
+    { status: 200, data: { value: { id: 1 }, error: { code: 4, message: expected } } },
+  ]) {
+    assert.equal(isRegistrationProfileValidationRefusal(bad, expected), false);
   }
 });
