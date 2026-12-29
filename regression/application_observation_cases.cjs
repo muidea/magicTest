@@ -83,23 +83,27 @@ async function bearerRead(origin, route, identity, token) {
 }
 async function observations(h) {
   const f = await pages.explicitFixture(h, undefined, undefined, { suffix: 'observation', requestPrefix: 'observation-', prepareAuthor: prepare });
-  const manager = await business.member(h, 'manager'), context = await business.runtime(h, f, 0, manager), peer = await business.runtime(h, f, 1, manager);
+  const manager = await business.member(h, 'manager'), viewer = await business.member(h, 'viewer'), context = await business.runtime(h, f, 0, manager), peer = await business.runtime(h, f, 1, manager);
   const base = '/cas/namespaces/panel/', templates = await h.directory(h.admin, base + 'role-templates/');
   const ordinary = portalBasicProfileSet(templates);
   h.check('Protected ordinary templates and frozen observer permissions are present', ordinary.complete && ordinary.roleRefs.length > 0 &&
     readers.every(r => f.revision.application.authorization.permissions.some(p => p.key === r.permission && p.permission === 4)));
   const roles = await h.directory(h.admin, base + 'roles/'), module = '/applications/' + context.identity.deploymentId;
-  for (const reader of readers) h.check('CAS installs separately assignable fixed observation reader in operations scene without write/delete privileges',
-    roles.some(r => r.module === module && r.key === reader.role && r.scene === 'operations' && r.humanAssignable && r.status === 2 &&
+  for (const reader of readers) h.check('CAS installs separately assignable fixed observation reader in usage scene without write/delete privileges',
+    roles.some(r => r.module === module && r.key === reader.role && r.scene === 'usage' && r.humanAssignable && r.status === 2 &&
       r.privilege?.some(p => p.module === module && p.uriPath === '/apps/permissions/' + reader.permission && p.value === 4)));
   let primary;
   try {
     const emitted = await business.create(h, context, 'observation-emit');
     await business.finishCleanup(h, [emitted], undefined);
-    for (const reader of readers) h.check('Data manager receives no implicit independent ' + reader.kind + ' authority', denied(await read(h, manager, context, reader.kind)));
+    for (const reader of readers) {
+      const mgrRows = await read(h, manager, context, reader.kind, true);
+      h.check('application-manager aggregates declared ' + reader.kind + ' read authority', mgrRows.length >= 1, mgrRows);
+      h.check('Least-privilege viewer receives no implicit ' + reader.kind + ' authority', denied(await read(h, viewer, context, reader.kind)));
+    }
     for (const [index, reader] of readers.entries()) {
       const obsRole = { module, key: reader.role };
-      const group = await h.create(base + 'role-templates/', { key: h.state.prefix + '-observe-' + index, name: '独立应用观察角色', scene: 'operations', subjectType: 'account', status: 2,
+      const group = await h.create(base + 'role-templates/', { key: h.state.prefix + '-observe-' + index, name: '独立应用观察角色', scene: 'usage', subjectType: 'account', status: 2,
         applicationAccess: [], roleRefs: [obsRole] }, 'role-template');
       const member = await authority.account(h, 'observer-' + index);
       member.resource.scenarioDefinitionId = f.application.id;
@@ -123,7 +127,7 @@ async function observations(h) {
         h.check('Observer-only account cannot read ordinary instance business data, even by guessed ID', denied(data), data);
 
         // Independent Endpoint OAuth token observation read + revocation.
-        const epTpl = await h.create(base + 'role-templates/', { key: h.state.prefix + '-ep-observe-' + index, name: '端点观察只读', scene: 'operations', subjectType: 'endpoint', status: 2,
+        const epTpl = await h.create(base + 'role-templates/', { key: h.state.prefix + '-ep-observe-' + index, name: '端点观察只读', scene: 'usage', subjectType: 'endpoint', status: 2,
           applicationAccess: [], roleRefs: [{ module, key: reader.role }] }, 'role-template');
         const ep = await h.create(base + 'endpoints/', { name: h.state.prefix + '-ep-obs-' + index, description: '独立观察Endpoint', status: 2,
           account: { id: member.value.id }, roleTemplateKeys: [epTpl.key], scope: 'magicrunner.usage.apps.data.read', startTime: Date.now() - 1000, expireTime: Date.now() + 3600000 }, 'endpoint');

@@ -1119,7 +1119,7 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
             {
                 "key": new_obs_tpl,
                 "status": 2,
-                "scene": "operations",
+                "scene": "usage",
                 "subjectType": "account",
                 "roleRefs": [
                     {"module": app_module, "key": "application-operation-logs-reader"},

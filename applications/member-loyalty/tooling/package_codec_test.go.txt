@@ -62,7 +62,17 @@ func TestMemberLoyaltyDefinitionTool(t *testing.T) {
 	var application pc.ApplicationDefinitionView
 	read("definition/application/metadata.json", &application)
 	var pages rc.ApplicationPageDefinition
-	read("definition/application/pages/definition.json", &pages)
+	assembledPagesPath := os.Getenv("MODEL_ASSEMBLED_PAGES")
+	if assembledPagesPath == "" {
+		t.Fatal("missing MODEL_ASSEMBLED_PAGES")
+	}
+	pagesRaw, err := os.ReadFile(assembledPagesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = definitionjson.DecodeProjection(pagesRaw, &pages); err != nil {
+		t.Fatalf("%s: %v", assembledPagesPath, err)
+	}
 	entities := []*pc.EntityDefinitionView{}
 	paths, err := filepath.Glob(filepath.Join(root, "definition/application/entities/*.json"))
 	if err != nil {

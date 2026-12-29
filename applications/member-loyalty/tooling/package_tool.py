@@ -18,6 +18,16 @@ ROOT = Path(__file__).resolve().parents[1]
 MODEL_ROOT = resolve_app_model_root("member-loyalty")
 WORKSPACE = resolve_workspace_root()
 
+
+def _workspace_repo(name: str) -> Path:
+    direct = WORKSPACE / name
+    if direct.is_dir():
+        return direct
+    lower = WORKSPACE / name.lower()
+    if lower.is_dir():
+        return lower
+    return direct
+
 ACTION_KEY_RE = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
 BLOCK_KEY_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9.-]{0,63}$")
 EXPECTED_TEMPLATES = {"loyalty-viewer", "loyalty-clerk", "loyalty-manager", "observation-ops", "loyalty-ingestor"}
@@ -161,9 +171,9 @@ def validate_source(root: Path = MODEL_ROOT):
     for template in templates:
         roles = set(template.get("roleKeys", []))
         if template.get("subjectType") == "account":
-            if template.get("scene") == "operations":
-                if template.get("key") != "observation-ops" or roles != expected_obs_roles:
-                    raise ValueError(f"operations account template {template.get('key')} violates observation-ops rule")
+            if template.get("key") == "observation-ops":
+                if template.get("scene") != "usage" or roles != expected_obs_roles:
+                    raise ValueError(f"usage observation template {template.get('key')} violates observation-ops rule")
             elif "application-viewer" not in roles or "application-data-read" in roles:
                 raise ValueError(f"account template {template.get('key')} violates application-viewer rule")
         elif template.get("subjectType") == "endpoint":
@@ -267,7 +277,7 @@ def source_fingerprints():
 
 def run(mode: str, package: Path | None = None, runner: Path | None = None):
     validate_source()
-    runner = (runner or WORKSPACE / "magicRunner").expanduser().resolve()
+    runner = (runner or _workspace_repo("magicRunner")).expanduser().resolve()
     before = source_fingerprints()
     template = ROOT / "tooling/package_codec_test.go.txt"
     with tempfile.TemporaryDirectory(prefix="ml-definition-") as temp:
@@ -280,6 +290,9 @@ def run(mode: str, package: Path | None = None, runner: Path | None = None):
             raise ValueError("overlay target already exists")
         overlay = temp_path / "overlay.json"
         overlay.write_text(json.dumps({"Replace": {str(virtual): str(actual)}}), encoding="utf-8")
+        assembled_pages, _ = load_application_pages(MODEL_ROOT / "definition/application/pages", read_json)
+        pages_file = temp_path / "assembled-pages.json"
+        pages_file.write_text(json.dumps(assembled_pages, ensure_ascii=False), encoding="utf-8")
         env = dict(
             os.environ,
             GOWORK="off",
@@ -287,6 +300,7 @@ def run(mode: str, package: Path | None = None, runner: Path | None = None):
             ML_TOOLING_ROOT=str(ROOT),
             ML_TOOL_OUTPUT=str(output),
             ML_TOOL_MODE=mode,
+            MODEL_ASSEMBLED_PAGES=str(pages_file),
         )
         if package:
             env["ML_INSPECT_PACKAGE"] = str(package.expanduser().resolve())
@@ -302,7 +316,7 @@ def run(mode: str, package: Path | None = None, runner: Path | None = None):
         report = read_json(output / "source-checks.json")
         report["sourceSHA256"] = before
         report["sourceCommits"] = {
-            name: subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=runner if name == "magicRunner" else WORKSPACE / name, text=True).strip()
+            name: subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=runner if name == "magicRunner" else _workspace_repo(name), text=True).strip()
             for name in ("magicRunner", "magicBase", "magicOrm")
         }
         (output / "source-checks.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

@@ -16,6 +16,16 @@ from common.platform_paths import load_application_pages, resolve_app_model_root
 ROOT = Path(__file__).resolve().parents[1]
 MODEL_ROOT = resolve_app_model_root('chess-room-booking')
 WORKSPACE = resolve_workspace_root()
+
+
+def _workspace_repo(name: str) -> Path:
+    direct = WORKSPACE / name
+    if direct.is_dir():
+        return direct
+    lower = WORKSPACE / name.lower()
+    if lower.is_dir():
+        return lower
+    return direct
 REQUIRED_BLOCKS = {
     'bookingIntake.occupancy',
     'bookingIntake.event',
@@ -167,11 +177,11 @@ def validate_source(root=MODEL_ROOT):
         'application-todos-reader',
     }
     if (
-        obs_tpl.get('scene') != 'operations'
+        obs_tpl.get('scene') != 'usage'
         or obs_tpl.get('subjectType') != 'account'
         or set(obs_tpl.get('roleKeys', [])) != expected_obs_roles
     ):
-        raise ValueError('observation-ops operations account template mismatch')
+        raise ValueError('observation-ops usage account template mismatch')
     ingestor = templates['channel-ingestor']
     if ingestor.get('subjectType') != 'endpoint' or set(ingestor.get('roleKeys', [])) != {'application-data-read', 'application-data-write'}:
         raise ValueError('channel-ingestor endpoint template mismatch')
@@ -316,7 +326,7 @@ def source_fingerprints():
 
 def run(mode, package=None, runner=None):
     validate_source()
-    runner = (runner or WORKSPACE / 'magicRunner').expanduser().resolve()
+    runner = (runner or _workspace_repo('magicRunner')).expanduser().resolve()
     before = source_fingerprints()
     template = ROOT / 'tooling/package_codec_test.go.txt'
     with tempfile.TemporaryDirectory(prefix='chess-definition-') as temp:
@@ -329,8 +339,12 @@ def run(mode, package=None, runner=None):
             raise ValueError('overlay target already exists')
         overlay = temp / 'overlay.json'
         overlay.write_text(json.dumps({'Replace': {str(virtual): str(actual)}}))
+        assembled_pages, _ = load_application_pages(MODEL_ROOT / 'definition/application/pages', read_json)
+        pages_file = temp / 'assembled-pages.json'
+        pages_file.write_text(json.dumps(assembled_pages, ensure_ascii=False), encoding='utf-8')
         env = dict(os.environ, GOWORK='off', CHESS_DEFINITION_ROOT=str(MODEL_ROOT),
-                   CHESS_TOOLING_ROOT=str(ROOT), CHESS_TOOL_OUTPUT=str(output), CHESS_TOOL_MODE=mode)
+                   CHESS_TOOLING_ROOT=str(ROOT), CHESS_TOOL_OUTPUT=str(output), CHESS_TOOL_MODE=mode,
+                   MODEL_ASSEMBLED_PAGES=str(pages_file))
         if package:
             env['CHESS_INSPECT_PACKAGE'] = str(package.expanduser().resolve())
         subprocess.run(['go', 'test', '-overlay', str(overlay),
@@ -341,7 +355,7 @@ def run(mode, package=None, runner=None):
             raise ValueError('definition/tool source changed during validation')
         report = read_json(output / 'source-checks.json')
         report['sourceSHA256'] = before
-        report['sourceCommits'] = {name: subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=runner if name == 'magicRunner' else WORKSPACE / name, text=True).strip()
+        report['sourceCommits'] = {name: subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=runner if name == 'magicRunner' else _workspace_repo(name), text=True).strip()
                                    for name in ('magicRunner', 'magicBase', 'magicOrm')}
         report['publishPreflight'] = 'not-run'
         (output / 'source-checks.json').write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n')

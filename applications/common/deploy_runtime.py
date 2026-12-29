@@ -1025,7 +1025,7 @@ def _ensure_endpoint_role_binding(
             t for t in templates
             if t.get("subjectType") == "account"
             and int(t.get("status") or 0) == 2
-            and (t.get("scene") == "operations" or "observation-ops" in str(t.get("key") or ""))
+            and (t.get("scene") == "usage" and "observation-ops" in str(t.get("key") or ""))
             and any(r.get("module") == app_module for r in (t.get("roleRefs") or []))
         ),
         None,
