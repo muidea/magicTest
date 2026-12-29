@@ -402,6 +402,10 @@ def capture_remote_health(catalog, directory, *, origin, target_address=None, ca
                             )
                 else:
                     entry['passed'] = True
+            elif name == 'http_oidc_discovery' and resp.status == 404 and not body:
+                # Default-off OAuth2 hides discovery behind an empty 404.
+                entry['passed'] = True
+                entry['note'] = 'default-off'
         except Exception as exc:
             entry['error'] = f'{type(exc).__name__}: {exc}'
         finally:

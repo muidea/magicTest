@@ -162,8 +162,26 @@ async function cleanupSubscription(h, r) {
   return { proof: 'Original request receipt, exact owner DELETE and independent absence' };
 }
 async function retire(h, s) { const proof = await cleanupSubscription(h, s.resource); s.resource.phase = 'deleted'; h.persist(); return proof; }
+async function ensureSubscriptionAPIKeyEnabled(h, owner) {
+  const n = owner.identity.namespace, route = '/cas/namespaces/' + n + '/oauth/server';
+  const before = (await h.ok(owner, 'GET', route)).value;
+  if (before.subscriptionAPIKeyEnabled === true) return before;
+  const parent = (h.state?.resources || []).find(r => r.kind === 'namespace' && r.name === n && r.phase !== 'deleted');
+  if (parent?.oauthPolicyCommands?.some(command => command.outcome !== 'confirmed')) throw new h.Blocked('Original OAuth policy command remains unresolved; no replay');
+  const command = { outcome: 'unknown', original: before, intended: { accessKind: 'subscription-api-key', enabled: true, expectedVersion: before.version } };
+  if (parent) { (parent.oauthPolicyCommands ||= []).push(command); h.persist(); }
+  command.response = await h.api(owner, 'PUT', route, command.intended);
+  if (parent) h.persist();
+  h.check('Subscription API Key access enabled on demand before issuing credential', h.good(command.response), command.response);
+  const after = (await h.ok(owner, 'GET', route)).value;
+  h.check('CAS confirms subscription API Key access enabled independently of OAuth2', after.namespace === n && after.subscriptionAPIKeyEnabled === true && after.enabled === before.enabled && after.version > before.version, after);
+  command.outcome = 'confirmed'; command.ownerRead = after;
+  if (parent) h.persist();
+  return after;
+}
 async function credential(h, s, suffix = 'service-key') {
   const owner = originalOwner(h, s.resource.ownerIdentity);
+  await ensureSubscriptionAPIKeyEnabled(h, owner);
   const r = track(h, { kind: 'service-graph-credential', serviceId: s.value.service.id, parentSubscriptionId: s.value.id, collection: '/panel/hub/subscription/credentials/', ownerIdentity: structuredClone(owner.identity), actorIdentity: structuredClone(owner.identity), name: h.state.prefix + '-' + suffix, phase: 'intent', outcome: 'unknown' });
   const result = await h.api(owner, 'POST', r.collection, { subscription: s.value.id, name: r.name });
   r.response = result; h.persist();
