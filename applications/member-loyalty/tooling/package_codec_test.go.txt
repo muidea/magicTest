@@ -271,6 +271,7 @@ func TestMemberLoyaltyDefinitionTool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	policyStatus := "active"
 	helpers := script.ReadOnlyHelpers{
 		FilterEntity:      func(context.Context, map[string]any) ([]map[string]any, int64, error) { return nil, 0, nil },
 		QueryEntity:       func(context.Context, map[string]any) (map[string]any, error) { return nil, nil },
@@ -279,6 +280,8 @@ func TestMemberLoyaltyDefinitionTool(t *testing.T) {
 			output["id"] = int64(9007199254742003)
 			output["rate"] = 10.0
 			output["minOrderAmount"] = 100.0
+			output["bonusThreshold"] = 1000.0
+			output["status"] = policyStatus
 			return nil
 		},
 	}
@@ -289,10 +292,12 @@ func TestMemberLoyaltyDefinitionTool(t *testing.T) {
 	for _, tc := range []struct {
 		amount   float64
 		expected int
+		tier     string
+		points   float64
 	}{
-		{85.0, 0},
-		{240.0, 1},
-		{1580.0, 1},
+		{85.0, 0, "", 0},
+		{240.0, 1, "standard", 24.0},
+		{1580.0, 1, "bonus", 158.0},
 	} {
 		rec := map[string]any{
 			"id": "9007199254742001", "syncNo": "ML-SY-TEST-01",
@@ -309,9 +314,138 @@ func TestMemberLoyaltyDefinitionTool(t *testing.T) {
 			if !strings.HasPrefix(res[0].Identity, "ML-RW-") {
 				t.Fatalf("unexpected reward identity prefix: %s", res[0].Identity)
 			}
+			gotFields := map[string]any{}
+			for _, f := range res[0].Fields {
+				if len(f.Value) == 0 {
+					continue
+				}
+				var v any
+				if err := json.Unmarshal(f.Value, &v); err != nil {
+					t.Fatalf("unmarshal field %s: %v", f.Name, err)
+				}
+				gotFields[f.Name] = v
+			}
+			if gotFields["rewardTier"] != tc.tier || gotFields["rewardPoints"] != tc.points {
+				t.Fatalf("orderAmount %v unexpected fields %v", tc.amount, gotFields)
+			}
 			positiveCases++
 		}
 	}
+	policyStatus = "inactive"
+	inactiveSync, _ := json.Marshal(map[string]any{
+		"id": "9007199254742001", "syncNo": "ML-SY-INACTIVE",
+		"externalStoreCode": "VMI-ST-01", "externalOrderNo": "VMI-RO-INACT",
+		"memberId": "9007199254742002", "policyId": "9007199254742003",
+		"orderAmount": 500.0, "occurredAt": "2026-11-01T00:00:00Z", "version": 1,
+	})
+	if _, err := rewardPlan.CalculateWithExecutor(context.Background(), "0123456789abcdef0123456789abcdef", inactiveSync, exec); err == nil {
+		t.Fatal("inactive rewardPolicy accepted")
+	}
+	policyStatus = "active"
+	negativeCases++
+
+	findAction := func(entityName, key string) bc.EntityActionRule {
+		t.Helper()
+		for _, act := range byName[entityName].WriteRules.Actions {
+			if act.Key == key {
+				return act
+			}
+		}
+		t.Fatalf("action %s.%s not found", entityName, key)
+		return bc.EntityActionRule{}
+	}
+	actionHelpers := script.ReadOnlyHelpers{
+		FilterEntity: func(context.Context, map[string]any) ([]map[string]any, int64, error) { return nil, 0, nil },
+		QueryEntity:  func(context.Context, map[string]any) (map[string]any, error) { return nil, nil },
+		FilterEntityValue: func(_ context.Context, req map[string]any) ([]map[string]any, int64, error) {
+			params, _ := req["params"].(map[string]any)
+			if params["memberId"] != "9007199254742002" {
+				t.Fatalf("recompute expected params.memberId filter, got %v", req)
+			}
+			return []map[string]any{
+				{"id": "1", "memberId": map[string]any{"id": "9007199254742002"}, "deltaPoints": 158.0, "occurredAt": "2026-12-01T08:00:00Z"},
+				{"id": "2", "memberId": map[string]any{"id": "9007199254742002"}, "deltaPoints": -20.0, "occurredAt": "2026-12-02T09:00:00Z"},
+				{"id": "3", "memberId": map[string]any{"id": "9007199254742002"}, "deltaPoints": 99.0, "occurredAt": "2026-11-15T09:00:00Z"},
+			}, 3, nil
+		},
+		QueryEntityValue: func(_ context.Context, _ map[string]any, output map[string]any) error {
+			output["id"] = "9007199254742002"
+			output["memberNo"] = "ML-TEST-01"
+			output["pointsBalance"] = 120.0
+			output["version"] = int64(2)
+			return nil
+		},
+	}
+	issueAct := findAction("creditReward", "issue")
+	issueOut, _, err := script.DebugFilesReadOnly(context.Background(), *issueAct.ScriptEffect.BindScript.Program, map[string]any{
+		"action": "issue",
+		"record": map[string]any{"id": "9001", "rewardCode": "ML-RW-9001", "memberId": map[string]any{"id": "9007199254742002"}, "externalOrderNo": "VMI-RO-01", "rewardPoints": 40.0, "status": "pending"},
+		"input":  map[string]any{"occurredAt": "2026-12-01T08:00:00Z"},
+	}, actionHelpers)
+	if err != nil {
+		t.Fatalf("creditReward.issue script failed: %v", err)
+	}
+	issueMuts, _ := issueOut["mutations"].([]map[string]any)
+	if len(issueMuts) != 2 || issueMuts[1]["entity"] != "/memberLoyalty/creditLedger" || issueMuts[1]["operation"] != "insert" {
+		t.Fatalf("creditReward.issue expected member adjust + creditLedger insert, got %v", issueOut)
+	}
+	lf, _ := issueMuts[1]["fields"].(map[string]any)
+	if lf["balanceAfter"] != 160.0 || lf["deltaPoints"] != 40.0 {
+		t.Fatalf("creditReward.issue unexpected ledger fields: %v", lf)
+	}
+	positiveCases++
+
+	adjustAct := findAction("member", "adjust-points")
+	adjOut, _, err := script.DebugFilesReadOnly(context.Background(), *adjustAct.ScriptEffect.BindScript.Program, map[string]any{
+		"action": "adjust-points",
+		"record": map[string]any{"id": "9007199254742002", "memberNo": "ML-TEST-01"},
+		"input":  map[string]any{"deltaPoints": -20.0, "reason": "兑换核销", "occurredAt": "2026-12-02T09:00:00Z"},
+	}, actionHelpers)
+	if err != nil {
+		t.Fatalf("member.adjust-points script failed: %v", err)
+	}
+	adjMuts, _ := adjOut["mutations"].([]map[string]any)
+	if len(adjMuts) != 2 || adjMuts[1]["fields"].(map[string]any)["balanceAfter"] != 100.0 {
+		t.Fatalf("member.adjust-points unexpected mutations: %v", adjOut)
+	}
+	positiveCases++
+	if _, _, err := script.DebugFilesReadOnly(context.Background(), *adjustAct.ScriptEffect.BindScript.Program, map[string]any{
+		"action": "adjust-points",
+		"record": map[string]any{"id": "9007199254742002"},
+		"input":  map[string]any{"deltaPoints": -500.0, "reason": "超额扣减", "occurredAt": "2026-12-02T09:00:00Z"},
+	}, actionHelpers); err == nil {
+		t.Fatal("member.adjust-points negative resulting balance accepted")
+	}
+	negativeCases++
+
+	recomputeAct := findAction("creditReport", "recompute")
+	recOut, _, err := script.DebugFilesReadOnly(context.Background(), *recomputeAct.ScriptEffect.BindScript.Program, map[string]any{
+		"action": "recompute",
+		"record": map[string]any{"id": "5001", "reportCode": "CR-202612-01", "memberId": map[string]any{"id": "9007199254742002"}, "periodKey": "2026-12", "status": "open", "version": 3},
+	}, actionHelpers)
+	if err != nil {
+		t.Fatalf("creditReport.recompute script failed: %v", err)
+	}
+	recMuts, _ := recOut["mutations"].([]map[string]any)
+	if len(recMuts) != 1 || recMuts[0]["operation"] != "update" {
+		t.Fatalf("creditReport.recompute unexpected mutations: %v", recOut)
+	}
+	rf, _ := recMuts[0]["fields"].(map[string]any)
+	if rf["totalEarned"] != 158.0 || rf["totalSpent"] != 20.0 {
+		t.Fatalf("creditReport.recompute unexpected fields: %v", rf)
+	}
+	if _, hasComputed := rf["currentBalance"]; hasComputed {
+		t.Fatalf("creditReport.recompute must not pass computed field currentBalance: %v", rf)
+	}
+	positiveCases++
+	if _, _, err := script.DebugFilesReadOnly(context.Background(), *recomputeAct.ScriptEffect.BindScript.Program, map[string]any{
+		"action": "recompute",
+		"record": map[string]any{"id": "5001", "memberId": map[string]any{"id": "9007199254742002"}, "periodKey": "2026-12", "status": "settled", "version": 4},
+	}, actionHelpers); err == nil {
+		t.Fatal("creditReport.recompute settled report accepted")
+	}
+	negativeCases++
+
 	badSync, _ := json.Marshal(map[string]any{
 		"id": "9007199254742001", "syncNo": "ML-SY-BAD",
 		"externalStoreCode": "", "externalOrderNo": "VMI-RO-BAD",

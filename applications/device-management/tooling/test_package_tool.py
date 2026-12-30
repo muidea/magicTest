@@ -19,7 +19,7 @@ class DeviceManagementPackageTests(unittest.TestCase):
             self.skipTest('package.zip not built yet')
         checks = json.loads((pkg_dir / 'source-checks.json').read_text(encoding='utf-8'))
         self.assertEqual(checks['entityCount'], 6)
-        self.assertEqual(checks['fieldCount'], 108)
+        self.assertEqual(checks['fieldCount'], 113)
         self.assertEqual(checks['pageCount'], 12)
         self.assertEqual(checks['dataSourceCount'], 15)
         self.assertEqual(checks['sourceSHA256'], package_tool.source_fingerprints())

@@ -32,7 +32,7 @@ class ThresholdDraftBoundaryTests(unittest.TestCase):
     def test_valid_decomposed_model_passes(self):
         facts = validate(self.root, self.root)
         self.assertEqual(facts['entities'], 6)
-        self.assertEqual(facts['fields'], 108)
+        self.assertEqual(facts['fields'], 113)
         self.assertEqual(facts['pages'], 12)
         self.assertEqual(facts['dataSources'], 15)
         self.assertEqual(facts['standardExposedOperations'], 24)

@@ -166,7 +166,7 @@ class _MockLoyaltyGatewayHandler(BaseHTTPRequestHandler):
             if entity == "loyaltyOrderSync" and float(body.get("orderAmount") or 0) >= 100.0:
                 amt = float(body.get("orderAmount") or 0)
                 tier = "bonus" if amt >= 1000.0 else "standard"
-                mult = 0.10 if amt >= 1000.0 else 0.05
+                mult = 0.10
                 pts = max(1.0, round(amt * mult, 2))
                 state["records"].setdefault("creditReward", []).append({
                     "id": 9000 + new_id,
@@ -381,9 +381,9 @@ class MemberLoyaltySimulationToolTests(unittest.TestCase):
         covered = {(a["entity"], a["action"]) for a in replay["actions"]} | {
             (a["entity"], a["action"]) for a in replay["rewardTriageSteps"]
         }
-        self.assertEqual(len(covered), 9)
+        self.assertEqual(len(covered), 12)
         self.assertEqual(replay["expectedRewardCount"], 3)
-        self.assertGreaterEqual(len(replay["updateSteps"]), 6)
+        self.assertGreaterEqual(len(replay["updateSteps"]), 3)
 
         live_a = simulation_tool.simulation_plan(mode="live-stream")
         live_b = simulation_tool.simulation_plan(mode="live-stream")
@@ -454,7 +454,7 @@ class MemberLoyaltySimulationToolTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
-    def test_replay_full_9_actions_updates_masking_reward_triage_and_probes(self):
+    def test_replay_full_12_actions_updates_masking_reward_triage_and_probes(self):
         state = {
             "api_key": "secret-loyalty-key",
             "action_token": "tok-loyalty-operator",
@@ -497,14 +497,14 @@ class MemberLoyaltySimulationToolTests(unittest.TestCase):
                 self.assertEqual(simulation_tool.main(run_args), 0)
 
                 executed_pairs = {(ent, act) for ent, act, _ in state["action_calls"]}
-                expected_9 = {
+                expected_12 = {
                     (ent, act["key"])
                     for ent, doc in ENTITY_RULES.items()
                     for act in doc.get("writeRules", {}).get("actions", [])
                     if str(act.get("to") or "").strip()
                 }
-                self.assertEqual(executed_pairs, expected_9)
-                self.assertEqual(len(executed_pairs), 9)
+                self.assertEqual(executed_pairs, expected_12)
+                self.assertEqual(len(executed_pairs), 12)
 
                 # All 3 reward statuses (pending/issued/voided) and both tiers (standard/bonus)
                 reward_statuses = {r["status"] for r in state["records"]["creditReward"]}
@@ -512,7 +512,7 @@ class MemberLoyaltySimulationToolTests(unittest.TestCase):
                 reward_tiers = {r["rewardTier"] for r in state["records"]["creditReward"]}
                 self.assertEqual(reward_tiers, {"standard", "bonus"})
                 # PUT updates exercised
-                self.assertEqual(len([c for c in state["calls"] if c[0] == "PUT"]), 6)
+                self.assertEqual(len([c for c in state["calls"] if c[0] == "PUT"]), 3)
 
                 verify_res = simulation_tool.verify_plan(
                     type("Args", (), {
@@ -529,8 +529,8 @@ class MemberLoyaltySimulationToolTests(unittest.TestCase):
                     })()
                 )
                 self.assertTrue(all(p == "***已脱敏***" for p in verify_res["maskedPhones"]))
-                self.assertEqual(verify_res["readback"]["updatesVerified"], 6)
-                self.assertEqual(verify_res["readback"]["actionsVerified"], 13)
+                self.assertEqual(verify_res["readback"]["updatesVerified"], 3)
+                self.assertEqual(verify_res["readback"]["actionsVerified"], 16)
                 self.assertEqual(
                     set(verify_res["negativeProbes"].keys()),
                     {

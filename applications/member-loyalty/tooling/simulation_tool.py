@@ -157,7 +157,7 @@ def simulation_plan(
         # memberNo omitted on create so builtin codeGenerator generates ML-...
         {"key": "member:m1", "entity": "member", "values": {"name": "张明", "partnerId": {"$ref": "partner:sub"}, "phone": "13800001001", "tier": "gold", "pointsBalance": 120.0}},
         {"key": "member:m2", "entity": "member", "values": {"name": "李雪", "partnerId": {"$ref": "partner:sub"}, "phone": "13900002002", "tier": "silver", "pointsBalance": 60.0}},
-        {"key": "rewardPolicy:rp1", "entity": "rewardPolicy", "values": {"policyCode": f"ML-RP-{rid}-01", "name": "大额消费阶梯积分奖励", "rate": 10.0, "minOrderAmount": 100.0}},
+        {"key": "rewardPolicy:rp1", "entity": "rewardPolicy", "values": {"policyCode": f"ML-RP-{rid}-01", "name": "大额消费阶梯积分奖励", "rate": 10.0, "minOrderAmount": 100.0, "bonusThreshold": 1000.0}},
         # Below-threshold (<100) orderSync -> 0 rewards; high-value (>=100) orderSync -> 1 bonus creditReward
         {"key": "loyaltyOrderSync:low", "entity": "loyaltyOrderSync", "values": {"syncNo": f"ML-SY-{rid}-01", "externalStoreCode": store_code_2, "externalOrderNo": f"VMI-RO-{rid}-02", "memberId": {"$ref": "member:m2"}, "policyId": {"$ref": "rewardPolicy:rp1"}, "orderAmount": 85.0, "occurredAt": t0}},
         {"key": "loyaltyOrderSync:high", "entity": "loyaltyOrderSync", "values": {"syncNo": f"ML-SY-{rid}-02", "externalStoreCode": store_code_1, "externalOrderNo": f"VMI-RO-{rid}-01", "memberId": {"$ref": "member:m1"}, "policyId": {"$ref": "rewardPolicy:rp1"}, "orderAmount": 1580.0, "occurredAt": t1}},
@@ -193,11 +193,11 @@ def simulation_plan(
             _action_step("partner:lifecycle", "partner", "archive", {"actionReason": "渠道整合完成正式归档"}, expected_status="archived", time_field="archivedAt", subject_field="archivedBy"),
             _action_step("creditReport:rep1", "creditReport", "reopen", {}, expected_status="open", time_field="reopenedAt", subject_field="reopenedBy"),
             _action_step("creditReport:rep1", "creditReport", "settle", {}, expected_status="settled", time_field="settledAt", subject_field="settledBy"),
+            _action_step("member:m3", "member", "freeze", {"actionReason": "异常下单风险核查暂冻"}, expected_status="frozen", time_field="frozenAt", subject_field="frozenBy"),
+            _action_step("member:m3", "member", "unfreeze", {"actionReason": "核查无误解除冻结"}, expected_status="active", time_field="unfrozenAt", subject_field="unfrozenBy"),
+            _action_step("member:m3", "member", "close", {"actionReason": "会员申请注销账户"}, expected_status="closed", time_field="closedAt", subject_field="closedBy"),
         ])
         update_steps.extend([
-            _update_step("upd:member:m3:1", "member:m3", "member", {"status": "frozen"}),
-            _update_step("upd:member:m3:2", "member:m3", "member", {"status": "active", "pointsBalance": 50.0}),
-            _update_step("upd:member:m3:3", "member:m3", "member", {"status": "closed"}),
             _update_step("upd:member:m2:1", "member:m2", "member", {"tier": "vip", "pointsBalance": 160.0}),
             _update_step("upd:rewardPolicy:rp1:1", "rewardPolicy:rp1", "rewardPolicy", {"name": "大额消费阶梯积分奖励（升级版）"}),
             _update_step("upd:creditReport:rep2:1", "creditReport:rep2", "creditReport", {"totalEarned": 120.0}),

@@ -86,7 +86,7 @@ def e2e_preflight(model_root: Path) -> dict[str, Any]:
     facts = dm_validator.validate(model_root, APP_DIR)
     expected_facts = {
         "entities": 6,
-        "fields": 108,
+        "fields": 113,
         "pages": 12,
         "dataSources": 15,
         "standardExposedOperations": 24,

@@ -179,9 +179,14 @@ def validate_source(root=MODEL_ROOT):
     if (
         obs_tpl.get('scene') != 'usage'
         or obs_tpl.get('subjectType') != 'account'
-        or set(obs_tpl.get('roleKeys', [])) != expected_obs_roles
+        or set(obs_tpl.get('roleKeys', [])) != (expected_obs_roles | {'application-viewer'})
     ):
         raise ValueError('observation-ops usage account template mismatch')
+    if 'application-data-write' not in templates['frontdesk'].get('roleKeys', []):
+        raise ValueError('frontdesk template must include application-data-write')
+    for mgr_key in ('store-manager', 'platform-ops'):
+        if not expected_obs_roles <= set(templates[mgr_key].get('roleKeys', [])):
+            raise ValueError(f'{mgr_key} template must include observation reader roles')
     ingestor = templates['channel-ingestor']
     if ingestor.get('subjectType') != 'endpoint' or set(ingestor.get('roleKeys', [])) != {'application-data-read', 'application-data-write'}:
         raise ValueError('channel-ingestor endpoint template mismatch')
@@ -253,8 +258,10 @@ def validate_source(root=MODEL_ROOT):
 
     if pages.get('navigationMode') != 'tree' or len(pages.get('navigation', [])) != 5:
         raise ValueError('pages must declare navigationMode=tree with 5 groups')
-    if len(pages.get('pages', [])) != 24 or len(pages.get('dataSources', [])) != 55:
-        raise ValueError('pages must declare 24 pages and 55 dataSources')
+    if len(pages.get('pages', [])) != 25 or len(pages.get('dataSources', [])) != 57:
+        raise ValueError('pages must declare 25 pages and 57 dataSources')
+    if '/chessRoomBooking/bookingIntake' not in pages.get('entityViews', {}):
+        raise ValueError('entityViews must include bookingIntake')
     if sum(len(e.get('fields', [])) for e in entities) != 254:
         raise ValueError('entities must preserve 254 fields total')
     booking_order = next(e for e in entities if e['name'] == 'bookingOrder')
@@ -268,6 +275,7 @@ def validate_source(root=MODEL_ROOT):
     pages_by_key = {pg['key']: pg for pg in pages['pages']}
     expected_detail_actions = {
         ('order-detail', 'summary-bookingOrder'): {f'bookingOrder.{a}' for _, a in {x for x in EXPECTED_ACTIONS if x[0] == 'bookingOrder'}},
+        ('complaint-detail', 'summary-complaint'): {'complaint.start-processing', 'complaint.resolve', 'complaint.close'},
         ('store-detail', 'summary-store'): {'store.suspend', 'store.resume', 'store.close'},
         ('room-detail', 'summary-room'): {'room.enter-maintenance', 'room.finish-maintenance', 'room.check-availability', 'room.suspend', 'room.resume', 'room.close'},
         ('merchant-detail', 'summary-merchant'): {'merchant.approve', 'merchant.reject', 'merchant.suspend', 'merchant.resume', 'merchant.close'},
@@ -308,6 +316,9 @@ def validate_source(root=MODEL_ROOT):
         }
         if view.get('capabilities') != expected_caps:
             raise ValueError('page entityView capabilities mismatch: ' + ek)
+    for detail_key in ('merchant-detail', 'store-detail', 'room-detail', 'order-detail', 'complaint-detail'):
+        if not any(c.get('type') == 'record-audit-log' for c in pages_by_key[detail_key].get('components', [])):
+            raise ValueError(f'{detail_key} must embed record-audit-log')
     return profile
 
 

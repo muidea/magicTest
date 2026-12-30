@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	bc "github.com/muidea/magicBase/pkg/common"
+	"github.com/muidea/magicBase/pkg/script"
+	"github.com/muidea/magicBase/pkg/scriptcontract"
 	"github.com/muidea/magicBase/pkg/scripteffect"
 	"github.com/muidea/magicOrm/models"
 	"github.com/muidea/magicOrm/orm"
@@ -236,11 +238,91 @@ func TestVendorManagedInventoryDefinitionTool(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if e.WriteRules != nil {
+			projectedWR, projErr := pc.ProjectEntityActionScriptEffectsWithRefs(blocks, e, nil)
+			if projErr != nil {
+				t.Fatal(projErr)
+			}
+			if projectedWR != nil {
+				runtimeEntity.WriteRules = projectedWR
+			}
+		}
 		projected = append(projected, &runtimeEntity)
 		byName[e.Name] = &runtimeEntity
 	}
 	if err := scripteffect.ValidateRuntimeModels(projected); err != nil {
 		t.Fatalf("ValidateRuntimeModels: %v", err)
+	}
+	if err := bc.ValidateEntityActionEffectGraph(projected); err != nil {
+		t.Fatalf("ValidateEntityActionEffectGraph: %v", err)
+	}
+	// Verify replenishmentOrder.complete filters by orderId, emits adjust + restock (ver+1) + stockMovement + shelf adjust
+	var completeProg *scriptcontract.Program
+	for _, act := range byName["replenishmentOrder"].WriteRules.Actions {
+		if act.Key == "complete" && act.ScriptEffect != nil && act.ScriptEffect.BindScript != nil {
+			completeProg = act.ScriptEffect.BindScript.Program
+		}
+	}
+	if completeProg == nil {
+		t.Fatal("missing replenishmentOrder.complete program")
+	}
+	var capturedOrderFilter any
+	vmiHelpers := script.ReadOnlyHelpers{
+		FilterEntity: func(context.Context, map[string]any) ([]map[string]any, int64, error) { return nil, 0, nil },
+		QueryEntity:  func(context.Context, map[string]any) (map[string]any, error) { return nil, nil },
+		FilterEntityValue: func(_ context.Context, input map[string]any) ([]map[string]any, int64, error) {
+			if params, ok := input["params"].(map[string]any); ok {
+				capturedOrderFilter = params["orderId"]
+			}
+			return []map[string]any{
+				{"id": "1", "orderId": map[string]any{"id": "900"}, "inventoryId": map[string]any{"id": "500"}, "quantity": int64(25), "unitPrice": 12.5},
+			}, 1, nil
+		},
+		QueryEntityValue: func(_ context.Context, input map[string]any, out map[string]any) error {
+			switch input["_entityName"] {
+			case "storeInventory":
+				out["id"] = "500"
+				out["storeId"] = map[string]any{"id": "200"}
+				out["productSpecId"] = map[string]any{"id": "300"}
+				out["shelfIds"] = []any{map[string]any{"id": "700"}}
+				out["stockCount"] = int64(5)
+				out["safetyStock"] = int64(20)
+				out["status"] = "low_stock"
+				out["unitPrice"] = 12.5
+				out["version"] = int64(3)
+			case "shelf":
+				out["id"] = "700"
+				out["status"] = "active"
+				out["capacity"] = int64(100)
+				out["usedCapacity"] = int64(90)
+				out["version"] = int64(4)
+			}
+			return nil
+		},
+	}
+	compOut, _, err := script.DebugFilesReadOnly(context.Background(), *completeProg, map[string]any{
+		"action": "complete",
+		"record": map[string]any{"id": "900", "orderNo": "RO-TEST-01"},
+		"input":  map[string]any{"occurredAt": "2026-11-10T08:00:00Z"},
+	}, vmiHelpers)
+	if err != nil {
+		t.Fatalf("order-complete failed: %v", err)
+	}
+	if capturedOrderFilter != "900" {
+		t.Fatalf("expected params.orderId=900 filter, got %#v", capturedOrderFilter)
+	}
+	compMuts, _ := compOut["mutations"].([]map[string]any)
+	if len(compMuts) != 4 {
+		t.Fatalf("expected 4 mutations (adjust + restock + stockMovement + shelf), got %d: %#v", len(compMuts), compOut["mutations"])
+	}
+	if compMuts[1]["operation"] != "action" || compMuts[1]["action"] != "restock" || compMuts[1]["expectedVersion"] != "4" {
+		t.Fatalf("expected restock with expectedVersion=4 (ver+1), got %#v", compMuts[1])
+	}
+	if compMuts[2]["entity"] != "/inventory/stockMovement" || compMuts[2]["operation"] != "insert" {
+		t.Fatalf("expected stockMovement insert, got %#v", compMuts[2])
+	}
+	if compMuts[3]["entity"] != "/inventory/shelf" || compMuts[3]["adjustments"].([]map[string]any)[0]["delta"] != int64(10) {
+		t.Fatalf("expected shelf adjust clamped to remaining capacity 10, got %#v", compMuts[3])
 	}
 
 	// Verify slice reference rules are preserved on store & storeInventory, and builtin blocks on consignmentNote

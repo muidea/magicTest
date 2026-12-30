@@ -71,8 +71,8 @@ def validate_source(root: Path = MODEL_ROOT):
     expected = {"location", "category", "device", "telemetry", "alarm", "maintenance"}
     if {e["name"] for e in entities} != expected or len(entities) != len(expected):
         raise ValueError("expected 6 device-management business entities")
-    if sum(len(e.get("fields", [])) for e in entities) != 108:
-        raise ValueError("expected 108 total fields across 6 entities")
+    if sum(len(e.get("fields", [])) for e in entities) != 113:
+        raise ValueError("expected 113 total fields across 6 entities")
 
     entity_map = {e["name"]: e for e in entities}
     maint_rules = entity_map["maintenance"].get("writeRules") or {}
@@ -174,10 +174,12 @@ def validate_source(root: Path = MODEL_ROOT):
         roles = set(template.get("roleKeys", []))
         if template.get("subjectType") == "account":
             if template.get("key") == "observation-ops":
-                if template.get("scene") != "usage" or roles != expected_obs_roles:
+                if template.get("scene") != "usage" or roles != (expected_obs_roles | {"application-viewer"}):
                     raise ValueError(f"usage observation template {template.get('key')} violates observation-ops rule")
             elif "application-viewer" not in roles or "application-data-read" in roles:
                 raise ValueError(f"account template {template.get('key')} violates application-viewer rule")
+            if template.get("key") == "operator" and not expected_obs_roles <= roles:
+                raise ValueError("operator template must include observation reader roles")
         elif template.get("subjectType") == "endpoint":
             bad_roles = sorted(r for r in roles if r.startswith("entity-action-") or r.startswith("app-action-") or r == "application-viewer")
             if bad_roles:
@@ -205,6 +207,16 @@ def validate_source(root: Path = MODEL_ROOT):
         or maint_dir.get("properties", {}).get("editorPage") != "maintenance-editor"
     ):
         raise ValueError("maintenance page must wire maintenance-directory -> maintenance-detail/maintenance-editor")
+    if any(c.get("key") == "maintenance-form" for c in page_by_key["maintenance"].get("components", [])):
+        raise ValueError("maintenance page must not embed duplicate maintenance-form")
+    loc_devices = next((c for c in page_by_key["locations"].get("components", []) if c.get("key") == "location-devices"), None)
+    if loc_devices is None or loc_devices.get("properties", {}).get("createPrefill"):
+        raise ValueError("locations location-devices must omit row createPrefill so empty locations can create devices")
+    maint_detail = page_by_key["maintenance-detail"]
+    if maint_detail.get("layout", {}).get("type") != "summary-and-tabs" or not any(
+        c.get("type") == "record-audit-log" for c in maint_detail.get("components", [])
+    ):
+        raise ValueError("maintenance-detail must use summary-and-tabs and embed record-audit-log")
     return profile
 
 

@@ -466,7 +466,7 @@ class VendorManagedInventorySimulationToolTests(unittest.TestCase):
         covered_pairs = {(a["entity"], a["action"]) for a in replay["actions"]} | {
             (a["entity"], a["action"]) for a in replay["alertTriageSteps"]
         }
-        self.assertEqual(len(covered_pairs), 25)
+        self.assertEqual(len(covered_pairs), 28)
         self.assertGreaterEqual(len(replay["updateSteps"]), 8)
 
         live_a = simulation_tool.simulation_plan(mode="live-stream")
@@ -576,7 +576,7 @@ class VendorManagedInventorySimulationToolTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
-    def test_replay_full_25_actions_updates_alert_triage_and_delete(self):
+    def test_replay_full_28_actions_updates_alert_triage_and_delete(self):
         state = {
             "keys": {svc["key"]: f"secret-{svc['domain']}" for svc in simulation_tool.DOMAIN_SERVICES},
             "allowed_entities": {svc["key"]: set(svc["entities"]) for svc in simulation_tool.DOMAIN_SERVICES},
@@ -617,14 +617,14 @@ class VendorManagedInventorySimulationToolTests(unittest.TestCase):
                 self.assertEqual(simulation_tool.main(run_args), 0)
 
                 executed_pairs = {(ent.rsplit("/", 1)[-1], act) for ent, act, _ in state["action_calls"]}
-                expected_all_25 = {
+                expected_all_28 = {
                     (ent, act["key"])
                     for ent, doc in ENTITY_RULES.items()
                     for act in doc.get("writeRules", {}).get("actions", [])
                     if str(act.get("to") or "").strip()
                 }
-                self.assertEqual(executed_pairs, expected_all_25)
-                self.assertEqual(len(executed_pairs), 25)
+                self.assertEqual(executed_pairs, expected_all_28)
+                self.assertEqual(len(executed_pairs), 28)
 
                 # Verify all 5 replenishmentOrder statuses and all 4 storeInventory statuses exist
                 order_statuses = {r["status"] for r in state["records"]["replenishmentOrder"]}
@@ -635,11 +635,11 @@ class VendorManagedInventorySimulationToolTests(unittest.TestCase):
                 alert_statuses = {r["status"] for r in state["records"]["inventoryAlert"]}
                 self.assertEqual(alert_statuses, {"open", "acknowledged", "resolved"})
 
-                # Verify PUT updateSteps applied (consignmentNote completed/submitted + supplier archived + shelf/stockCount)
+                # Verify PUT updateSteps applied (consignmentNote completed/submitted/canceled + supplier archived + shelf/stockCount)
                 put_calls = [c for c in state["calls"] if c[0] == "PUT"]
                 self.assertEqual(len(put_calls), 8)
                 cn_statuses = sorted(r["status"] for r in state["records"]["consignmentNote"])
-                self.assertEqual(cn_statuses, ["completed", "submitted"])
+                self.assertEqual(cn_statuses, ["canceled", "completed", "submitted"])
                 self.assertTrue(all(r["noteNo"].startswith("CN-") for r in state["records"]["consignmentNote"]))
                 self.assertTrue(all(r["orderNo"].startswith("RO-") for r in state["records"]["replenishmentOrder"]))
 
@@ -661,7 +661,7 @@ class VendorManagedInventorySimulationToolTests(unittest.TestCase):
                     })()
                 )
                 self.assertEqual(verify_res["readback"]["updatesVerified"], 8)
-                self.assertGreaterEqual(verify_res["readback"]["actionsVerified"], 31)
+                self.assertGreaterEqual(verify_res["readback"]["actionsVerified"], 35)
                 self.assertEqual(
                     set(verify_res["negativeProbes"].keys()),
                     {
@@ -703,7 +703,7 @@ class VendorManagedInventorySimulationToolTests(unittest.TestCase):
                 )
                 delete_calls = [c for c in state["calls"] if c[0] == "DELETE"]
                 self.assertEqual(len(delete_calls), 1)
-                self.assertEqual(len(state["records"]["consignmentNote"]), 1)
+                self.assertEqual(len(state["records"]["consignmentNote"]), 2)
         finally:
             server.shutdown()
             server.server_close()

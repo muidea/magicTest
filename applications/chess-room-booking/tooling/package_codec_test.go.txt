@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	bc "github.com/muidea/magicBase/pkg/common"
+	"github.com/muidea/magicBase/pkg/script"
+	"github.com/muidea/magicBase/pkg/scriptcontract"
 	"github.com/muidea/magicBase/pkg/scripteffect"
 	"github.com/muidea/magicOrm/models"
 	"github.com/muidea/magicOrm/orm"
@@ -179,8 +181,8 @@ func TestChessRoomDefinitionTool(t *testing.T) {
 	if parsed.Artifact.Pages.NavigationMode != rc.PageNavigationModeTree {
 		t.Fatalf("expected navigationMode tree, got %q", parsed.Artifact.Pages.NavigationMode)
 	}
-	if len(parsed.Artifact.Pages.Pages) != 24 {
-		t.Fatalf("expected 24 pages, got %d", len(parsed.Artifact.Pages.Pages))
+	if len(parsed.Artifact.Pages.Pages) != 25 || len(parsed.Artifact.Pages.DataSources) != 57 {
+		t.Fatalf("expected 25 pages / 57 dataSources, got %d / %d", len(parsed.Artifact.Pages.Pages), len(parsed.Artifact.Pages.DataSources))
 	}
 	if err := applicationpagecapability.Validate(parsed.Artifact.Pages); err != nil {
 		t.Fatalf("applicationpagecapability.Validate: %v", err)
@@ -242,11 +244,75 @@ func TestChessRoomDefinitionTool(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if e.WriteRules != nil {
+			projectedWR, projErr := pc.ProjectEntityActionScriptEffectsWithRefs(blocks, e, nil)
+			if projErr != nil {
+				t.Fatal(projErr)
+			}
+			if projectedWR != nil {
+				runtimeEntity.WriteRules = projectedWR
+			}
+		}
 		projected = append(projected, &runtimeEntity)
 		byName[e.Name] = &runtimeEntity
 	}
 	if err := scripteffect.ValidateRuntimeModels(projected); err != nil {
 		t.Fatal(err)
+	}
+	if err := bc.ValidateEntityActionEffectGraph(projected); err != nil {
+		t.Fatal(err)
+	}
+	// Verify bookingOrder.recordEvent uses real action occurredAt and syncs roomOccupancy
+	var orderEventProg *scriptcontract.Program
+	for _, act := range byName["bookingOrder"].WriteRules.Actions {
+		if act.Key == "confirm" && act.ScriptEffect != nil && act.ScriptEffect.BindScript != nil {
+			orderEventProg = act.ScriptEffect.BindScript.Program
+		}
+	}
+	if orderEventProg == nil {
+		t.Fatal("missing bookingOrder.confirm scriptEffect program")
+	}
+	sampleOrder := map[string]any{
+		"id": "9007199254741001", "orderNo": "ORD-TEST-01",
+		"merchantId": "11", "storeId": "22", "roomId": "33",
+		"status": "pending_confirmation", "version": int64(1),
+		"startAt": "2026-11-10T10:00:00Z", "endAt": "2026-11-10T12:00:00Z",
+		"durationMinutes": int64(120),
+	}
+	noopHelpers := script.ReadOnlyHelpers{
+		FilterEntity:      func(context.Context, map[string]any) ([]map[string]any, int64, error) { return nil, 0, nil },
+		QueryEntity:       func(context.Context, map[string]any) (map[string]any, error) { return nil, nil },
+		FilterEntityValue: func(context.Context, map[string]any) ([]map[string]any, int64, error) { return nil, 0, nil },
+		QueryEntityValue:  func(context.Context, map[string]any, map[string]any) error { return nil },
+	}
+	confirmOut, _, err := script.DebugFilesReadOnly(context.Background(), *orderEventProg, map[string]any{
+		"action": "confirm",
+		"record": sampleOrder,
+		"input":  map[string]any{"occurredAt": "2026-11-09T08:15:00Z", "actionReason": "ok"},
+	}, noopHelpers)
+	if err != nil {
+		t.Fatalf("order-event confirm failed: %v", err)
+	}
+	confirmMuts, _ := confirmOut["mutations"].([]map[string]any)
+	if len(confirmMuts) != 2 {
+		t.Fatalf("expected 2 mutations (orderEvent + roomOccupancy), got %d: %#v", len(confirmMuts), confirmOut["mutations"])
+	}
+	evFields := confirmMuts[0]["fields"].(map[string]any)
+	occFields := confirmMuts[1]["fields"].(map[string]any)
+	if evFields["occurredAt"] != "2026-11-09T08:15:00Z" || occFields["state"] != "active" || occFields["allocationRevision"] != int64(101) {
+		t.Fatalf("confirm mutation mismatch: ev=%#v occ=%#v", evFields, occFields)
+	}
+	cancelOut, _, err := script.DebugFilesReadOnly(context.Background(), *orderEventProg, map[string]any{
+		"action": "cancel-by-customer",
+		"record": sampleOrder,
+		"input":  map[string]any{"occurredAt": "2026-11-09T09:00:00Z", "cancelReason": "行程变更"},
+	}, noopHelpers)
+	if err != nil {
+		t.Fatalf("order-event cancel failed: %v", err)
+	}
+	cancelMuts, _ := cancelOut["mutations"].([]map[string]any)
+	if len(cancelMuts) != 2 || cancelMuts[1]["fields"].(map[string]any)["state"] != "released" {
+		t.Fatalf("cancel occupancy release mismatch: %#v", cancelOut["mutations"])
 	}
 	source := byName["bookingIntake"]
 	positiveCases, negativeCases := 0, 0

@@ -17,10 +17,10 @@ class VendorManagedInventoryPackageToolTests(unittest.TestCase):
         self.assertEqual(profile["version"], "0.1.0-dev.1")
 
         readiness = package_tool.read_json(package_tool.MODEL_ROOT / "definition/readiness.json")
-        self.assertEqual(readiness["pageCount"], 24)
+        self.assertEqual(readiness["pageCount"], 27)
         self.assertEqual(readiness["entityCount"], 12)
-        self.assertEqual(readiness["fieldCount"], 215)
-        self.assertEqual(readiness["entityActionCount"], 26)
+        self.assertEqual(readiness["fieldCount"], 222)
+        self.assertEqual(readiness["entityActionCount"], 29)
 
     def test_validate_source_rejects_page_count_or_consignment_regression(self):
         with tempfile.TemporaryDirectory(prefix="vmi-pkg-neg-") as tmp:
@@ -33,7 +33,7 @@ class VendorManagedInventoryPackageToolTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "capability readiness mismatch"):
                 package_tool.validate_source(copied)
 
-            doc["pageCount"] = 24
+            doc["pageCount"] = 27
             readiness_path.write_text(json.dumps(doc), encoding="utf-8")
             page_path = copied / "definition/application/pages/pages/consignments.json"
             page_doc = json.loads(page_path.read_text(encoding="utf-8"))
@@ -52,10 +52,10 @@ class VendorManagedInventoryPackageToolTests(unittest.TestCase):
         self.assertTrue(report["runtimeEffectValidation"])
         self.assertEqual(report["entityCount"], 12)
         self.assertEqual(report["functionBlockCount"], 5)
-        self.assertEqual(report["entityActionCount"], 26)
+        self.assertEqual(report["entityActionCount"], 29)
         self.assertEqual(report["templateCount"], 6)
-        self.assertEqual(report["pageCount"], 24)
-        self.assertEqual(report["dataSourceCount"], 38)
+        self.assertEqual(report["pageCount"], 27)
+        self.assertEqual(report["dataSourceCount"], 43)
         self.assertTrue(report["pageRuntimeInspection"]["ready"])
         self.assertIn("package.zip", files)
 

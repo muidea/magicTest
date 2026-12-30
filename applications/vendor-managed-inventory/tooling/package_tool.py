@@ -172,10 +172,12 @@ def validate_source(root: Path = MODEL_ROOT):
         roles = set(template.get("roleKeys", []))
         if template.get("subjectType") == "account":
             if template.get("key") == "observation-ops":
-                if template.get("scene") != "usage" or roles != expected_obs_roles:
+                if template.get("scene") != "usage" or roles != (expected_obs_roles | {"application-viewer"}):
                     raise ValueError(f"usage observation template {template.get('key')} violates observation-ops rule")
             elif "application-viewer" not in roles or "application-data-read" in roles:
                 raise ValueError(f"account template {template.get('key')} violates application-viewer rule")
+            if template.get("key") in ("warehouse-operator", "supply-manager") and not expected_obs_roles <= roles:
+                raise ValueError(f"{template.get('key')} template must include observation reader roles")
         elif template.get("subjectType") == "endpoint":
             bad_roles = sorted(r for r in roles if r.startswith("entity-action-") or r.startswith("app-action-") or r == "application-viewer")
             if bad_roles:
@@ -187,10 +189,10 @@ def validate_source(root: Path = MODEL_ROOT):
         enabled != readiness["enabledCapabilities"]
         or readiness.get("entityCount") != 12
         or readiness.get("fieldCount") != total_fields
-        or total_fields != 215
+        or total_fields != 222
         or readiness.get("pageCount") != len(pages.get("pages", []))
         or readiness.get("entityActionCount") != len(declared_action_pairs)
-        or len(declared_action_pairs) != 26
+        or len(declared_action_pairs) != 29
         or len(templates) != 6
         or readiness["liveReady"]
         or readiness["businessReady"]
@@ -199,10 +201,10 @@ def validate_source(root: Path = MODEL_ROOT):
     if (
         pages.get("navigationMode") != "tree"
         or len(pages.get("navigation", [])) != 5
-        or len(pages.get("pages", [])) != 24
-        or len(pages.get("dataSources", [])) != 38
+        or len(pages.get("pages", [])) != 27
+        or len(pages.get("dataSources", [])) != 43
     ):
-        raise ValueError("pages must declare navigationMode=tree with 5 groups, 24 pages, and 38 dataSources")
+        raise ValueError("pages must declare navigationMode=tree with 5 groups, 27 pages, and 43 dataSources")
 
     entities_by_name = {e["name"]: e for e in entities}
     ack_action = next(
@@ -223,8 +225,11 @@ def validate_source(root: Path = MODEL_ROOT):
         "consignmentNote.create",
         "consignmentNote.update",
         "consignmentNote.delete",
+        "consignmentNote.submit",
+        "consignmentNote.complete",
+        "consignmentNote.cancel",
     ]:
-        raise ValueError("consignment-detail must declare create/update/delete actions")
+        raise ValueError("consignment-detail must declare create/update/delete/submit/complete/cancel actions")
 
     entity_views = pages.get("entityViews", {})
     if "form" in entity_views.get("/inventory/consignmentNote", {}):
@@ -242,6 +247,7 @@ def validate_source(root: Path = MODEL_ROOT):
         "productSpec",
         "store",
         "storeInventory",
+        "consignmentNote",
         "replenishmentOrder",
         "inventoryAlert",
     }

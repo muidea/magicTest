@@ -81,6 +81,8 @@ def validate_source(root: Path = MODEL_ROOT):
         "loyalty.applyRewardAction": "reward-action/definition.json",
         "member.recalcTierPreview": "member-tier-preview/definition.json",
         "loyalty.summarizePendingRewards": "reward-summary/definition.json",
+        "member.adjustPoints": "member-adjust-points/definition.json",
+        "creditReport.recompute": "report-recompute/definition.json",
     }
     if refs != expected_blocks:
         raise ValueError(f"expected member-loyalty blocks {sorted(expected_blocks)}, got {sorted(refs)}")
@@ -172,7 +174,7 @@ def validate_source(root: Path = MODEL_ROOT):
         roles = set(template.get("roleKeys", []))
         if template.get("subjectType") == "account":
             if template.get("key") == "observation-ops":
-                if template.get("scene") != "usage" or roles != expected_obs_roles:
+                if template.get("scene") != "usage" or roles != (expected_obs_roles | {"application-viewer"}):
                     raise ValueError(f"usage observation template {template.get('key')} violates observation-ops rule")
             elif "application-viewer" not in roles or "application-data-read" in roles:
                 raise ValueError(f"account template {template.get('key')} violates application-viewer rule")
@@ -187,10 +189,10 @@ def validate_source(root: Path = MODEL_ROOT):
         enabled != readiness["enabledCapabilities"]
         or readiness.get("entityCount") != 7
         or readiness.get("fieldCount") != total_fields
-        or total_fields != 107
+        or total_fields != 115
         or readiness.get("pageCount") != len(pages.get("pages", []))
         or readiness.get("entityActionCount") != len(declared_action_pairs)
-        or len(declared_action_pairs) != 10
+        or len(declared_action_pairs) != 15
         or len(templates) != 5
         or readiness["liveReady"]
         or readiness["businessReady"]
@@ -200,9 +202,9 @@ def validate_source(root: Path = MODEL_ROOT):
         pages.get("navigationMode") != "tree"
         or len(pages.get("navigation", [])) != 4
         or len(pages.get("pages", [])) != 15
-        or len(pages.get("dataSources", [])) != 20
+        or len(pages.get("dataSources", [])) != 21
     ):
-        raise ValueError("pages must declare navigationMode=tree with 4 groups, 15 pages, and 20 dataSources")
+        raise ValueError("pages must declare navigationMode=tree with 4 groups, 15 pages, and 21 dataSources")
 
     entities_by_name = {e["name"]: e for e in entities}
     order_sync_wr = entities_by_name["loyaltyOrderSync"].get("writeRules", {})
@@ -217,8 +219,7 @@ def validate_source(root: Path = MODEL_ROOT):
 
     pages_by_key = {pg["key"]: pg for pg in pages.get("pages", [])}
     for form_page, expected_ro in (
-        ("member-edit", {"memberNo", "version"}),
-        ("partner-form", {"status", "version"}),
+        ("member-edit", {"memberNo", "pointsBalance", "status", "version"}),
         ("policy-form", {"status", "version"}),
         ("report-form", {"status", "version"}),
     ):
@@ -227,7 +228,7 @@ def validate_source(root: Path = MODEL_ROOT):
             raise ValueError(f"{form_page} missing readonlyFields {sorted(expected_ro)}: got {sorted(ro)}")
 
     entity_views = pages.get("entityViews", {})
-    action_managed = {"partner", "rewardPolicy", "creditReward", "creditReport"}
+    action_managed = {"member", "partner", "rewardPolicy", "creditReward", "creditReport"}
     for ename, entity_doc in entities_by_name.items():
         ep = f"/{app['pkgPrefix']}/{ename}"
         view_fields = {f["name"]: f for f in entity_views.get(ep, {}).get("fields", [])}

@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	bc "github.com/muidea/magicBase/pkg/common"
+	"github.com/muidea/magicBase/pkg/script"
+	"github.com/muidea/magicBase/pkg/scriptcontract"
 	"github.com/muidea/magicBase/pkg/scripteffect"
 	"github.com/muidea/magicOrm/models"
 	"github.com/muidea/magicOrm/orm"
@@ -241,11 +243,23 @@ func TestDMDefinitionTool(t *testing.T) {
 				t.Fatalf("%s ValidateEntityValueWriteModel(create): %v", e.Name, failure)
 			}
 		}
+		if e.WriteRules != nil {
+			projectedWR, projErr := pc.ProjectEntityActionScriptEffectsWithRefs(blocks, e, nil)
+			if projErr != nil {
+				t.Fatal(projErr)
+			}
+			if projectedWR != nil {
+				runtimeEntity.WriteRules = projectedWR
+			}
+		}
 		projected = append(projected, &runtimeEntity)
 		byName[e.Name] = &runtimeEntity
 	}
 	if err := scripteffect.ValidateRuntimeModels(projected); err != nil {
 		t.Fatalf("ValidateRuntimeModels: %v", err)
+	}
+	if err := bc.ValidateEntityActionEffectGraph(projected); err != nil {
+		t.Fatalf("ValidateEntityActionEffectGraph: %v", err)
 	}
 
 	// Execute telemetry CreateEffect block against fixtures/threshold-v3/cases.json
@@ -276,6 +290,31 @@ func TestDMDefinitionTool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var catOverride map[string]any
+	helpers := script.ReadOnlyHelpers{
+		FilterEntity:      func(context.Context, map[string]any) ([]map[string]any, int64, error) { return nil, 0, nil },
+		QueryEntity:       func(context.Context, map[string]any) (map[string]any, error) { return nil, nil },
+		FilterEntityValue: func(context.Context, map[string]any) ([]map[string]any, int64, error) { return nil, 0, nil },
+		QueryEntityValue: func(_ context.Context, input map[string]any, output map[string]any) error {
+			switch input["_entityName"] {
+			case "device":
+				output["id"] = "9007199254741002"
+				output["category"] = map[string]any{"id": "9007199254741009"}
+				output["lifecycleStatus"] = "running"
+				output["version"] = int64(2)
+			case "category":
+				output["id"] = "9007199254741009"
+				for k, v := range catOverride {
+					output[k] = v
+				}
+			}
+			return nil
+		},
+	}
+	exec := func(execCtx context.Context, program scriptcontract.Program, input map[string]any) (map[string]any, error) {
+		out, _, execErr := script.DebugFilesReadOnly(execCtx, program, input, helpers)
+		return out, execErr
+	}
 	positiveCases, negativeCases := 0, 0
 	for _, tc := range fixture.Live {
 		rec := map[string]any{
@@ -287,7 +326,7 @@ func TestDMDefinitionTool(t *testing.T) {
 			"loadPercent": tc.Record["loadPercent"],
 		}
 		raw, _ := json.Marshal(rec)
-		res, err := telemetryPlan.Calculate(context.Background(), "0123456789abcdef0123456789abcdef", raw)
+		res, err := telemetryPlan.CalculateWithExecutor(context.Background(), "0123456789abcdef0123456789abcdef", raw, exec)
 		if err != nil {
 			t.Fatalf("case %s failed: %v", tc.Key, err)
 		}
@@ -319,11 +358,53 @@ func TestDMDefinitionTool(t *testing.T) {
 		}
 		positiveCases++
 	}
+	// Verify category threshold override (tempUpper=50 triggers alarm at 60°C)
+	catOverride = map[string]any{"tempUpper": 50.0}
+	overrideRec, _ := json.Marshal(map[string]any{
+		"id": "9007199254741001", "device": "9007199254741002",
+		"sampledAt": "2026-10-24T00:10:00Z", "temperature": 60.0,
+	})
+	overrideRes, err := telemetryPlan.CalculateWithExecutor(context.Background(), "0123456789abcdef0123456789abcdef", overrideRec, exec)
+	if err != nil || len(overrideRes) != 1 || overrideRes[0].Operation != "insert" {
+		t.Fatalf("category threshold override failed: res=%+v err=%v", overrideRes, err)
+	}
+	positiveCases++
+	// Verify invalid category override (lower >= upper) safely falls back to defaults
+	catOverride = map[string]any{"tempLower": 80.0, "tempUpper": 50.0}
+	fallbackRes, err := telemetryPlan.CalculateWithExecutor(context.Background(), "0123456789abcdef0123456789abcdef", overrideRec, exec)
+	if err != nil || len(fallbackRes) != 1 || fallbackRes[0].Operation != "resolve" {
+		t.Fatalf("invalid category override fallback failed: res=%+v err=%v", fallbackRes, err)
+	}
+	positiveCases++
+	catOverride = nil
+	// Verify maintenance.start transitions running device to maintenance
+	var maintStartProg *scriptcontract.Program
+	for _, act := range byName["maintenance"].WriteRules.Actions {
+		if act.Key == "start" && act.ScriptEffect != nil && act.ScriptEffect.BindScript != nil {
+			maintStartProg = act.ScriptEffect.BindScript.Program
+		}
+	}
+	if maintStartProg == nil {
+		t.Fatal("missing maintenance.start BindScript program")
+	}
+	startOut, _, err := script.DebugFilesReadOnly(context.Background(), *maintStartProg, map[string]any{
+		"action": "start",
+		"record": map[string]any{"id": "9007199254742001", "code": "MNT-001", "device": map[string]any{"id": "9007199254741002"}},
+	}, helpers)
+	if err != nil {
+		t.Fatalf("maintenance.start failed: %v", err)
+	}
+	muts, _ := startOut["mutations"].([]map[string]any)
+	if len(muts) != 1 || muts[0]["action"] != "enter-maintenance" || muts[0]["expectedVersion"] != "2" {
+		t.Fatalf("unexpected maintenance.start mutations: %#v", startOut["mutations"])
+	}
+	positiveCases++
+
 	badRec, _ := json.Marshal(map[string]any{
 		"id": "9007199254741001", "device": "9007199254741002",
 		"sampledAt": "2026-10-24T00:00:00Z", "temperature": "not-a-number",
 	})
-	if _, err := telemetryPlan.Calculate(context.Background(), "0123456789abcdef0123456789abcdef", badRec); err == nil {
+	if _, err := telemetryPlan.CalculateWithExecutor(context.Background(), "0123456789abcdef0123456789abcdef", badRec, exec); err == nil {
 		t.Fatal("non-numeric temperature accepted")
 	}
 	negativeCases++
