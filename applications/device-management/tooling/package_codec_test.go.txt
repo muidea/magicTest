@@ -177,6 +177,10 @@ func TestDMDefinitionTool(t *testing.T) {
 		t.Fatalf("expected navigationMode tree, got %q", parsed.Artifact.Pages.NavigationMode)
 	}
 	runtime := applicationpagecapability.Inspect(parsed.Artifact.Pages)
+	if formIssues := mp.InspectPageFormRuntimeMaterial(parsed.Artifact); len(formIssues) > 0 {
+		runtime.Ready = false
+		runtime.Issues = append(runtime.Issues, formIssues...)
+	}
 	if !runtime.Ready {
 		raw, _ := json.MarshalIndent(runtime, "", "  ")
 		t.Fatalf("page runtime capability not ready: %s", raw)
@@ -186,6 +190,9 @@ func TestDMDefinitionTool(t *testing.T) {
 	}
 	if err := mp.ValidatePageActionRuntimeMaterial(parsed.Artifact); err != nil {
 		t.Fatalf("mp.ValidatePageActionRuntimeMaterial: %v", err)
+	}
+	if err := mp.ValidatePageFormRuntimeMaterial(parsed.Artifact); err != nil {
+		t.Fatalf("mp.ValidatePageFormRuntimeMaterial: %v", err)
 	}
 	if err := pc.FreezeApplicationAuthorization(parsed.Artifact.Application, parsed.Artifact.Entities); err != nil {
 		t.Fatalf("pc.FreezeApplicationAuthorization: %v", err)
