@@ -3,45 +3,224 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const WebSocket = require(path.resolve(__dirname, '../../magicWebPortal/node_modules/ws'));
 
-const [debugURL, targetId, service, queryPath, outputFile, countArg = '5'] = process.argv.slice(2);
-const count = Number(countArg);
-if (!debugURL || !targetId || !/^\d+$/.test(service || '') ||
-    !/^\/api\/v1\/gateway\/services\/[\w-]+\/[\w-]+(?:\?[^#]*)?$/.test(queryPath || '') ||
-    !outputFile || !Number.isInteger(count) || count < 1 || count > 100) {
-  console.error('Usage: node live-api-key-first-call.cjs DEBUG_URL TARGET_ID SERVICE_ID GET_PATH OUTPUT_JSON [COUNT=5]');
-  process.exit(1);
-}
-const result = { startedAt: new Date().toISOString(), samples: [], cleanup: [], errors: [] };
-const names = [];
-let ws, session, seq = 0, stage = 'connect';
-const pending = new Map();
-function save() { fs.writeFileSync(outputFile, JSON.stringify(result, null, 2) + '\n', { mode: 0o600 }); }
-function send(method, params = {}, sessionId) {
-  return new Promise((resolve, reject) => {
-    const id = ++seq;
-    const timer = setTimeout(() => { pending.delete(id); reject(new Error('CDPTimeout')); }, 30000);
-    pending.set(id, { resolve, reject, timer });
-    ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
-  });
-}
-async function evaluate(expression) {
-  const reply = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, session);
-  if (reply.exceptionDetails) {
-    // Exception descriptions can contain credentials or payloads. Keep only a
-    // recognized class; HTTP business errors are separately bounded below.
-    const description = reply.exceptionDetails.exception?.description || '';
-    const type = description.match(/^(TypeError|SyntaxError|ReferenceError|AbortError|Error)\b/)?.[1] || 'PageException';
-    throw new Error(type);
+function loadWebSocket() {
+  const candidates = [
+    path.resolve(__dirname, '../../magicWebPortal/node_modules/ws'),
+    path.resolve(__dirname, '../../magicwebportal/node_modules/ws'),
+    'ws',
+  ];
+  for (const candidate of candidates) {
+    try {
+      return require(candidate);
+    } catch (err) {
+      if (err?.code !== 'MODULE_NOT_FOUND') throw err;
+    }
   }
-  return reply.result.value;
+  throw new Error('WebSocketModuleNotFound');
 }
+
+function safeError(e) {
+  if (!e) return null;
+  return {
+    code: e.code,
+    message: String(e.message || '')
+      .replace(/sk_[A-Za-z0-9_-]+/g, '[redacted]')
+      .replace(/[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '[redacted]')
+      .slice(0, 300),
+  };
+}
+
+async function readJsonBody(r) {
+  try {
+    return { json: await r.json() };
+  } catch (_) {
+    return { invalidJSON: true };
+  }
+}
+
+function extractSessionNamespace(sessionPayload) {
+  const value = sessionPayload?.value;
+  if (!value || typeof value !== 'object') return '';
+  const active = typeof value.activeNamespace === 'string' ? value.activeNamespace.trim() : '';
+  if (active) return active;
+  const home = typeof value.homeNamespace === 'string' ? value.homeNamespace.trim() : '';
+  return home;
+}
+
+async function checkSubscriptionAPIKeyPolicy(fetchImpl, serviceId) {
+  const sr = await fetchImpl('/api/v1/web/session/', { signal: AbortSignal.timeout(10000) });
+  const sj = await readJsonBody(sr);
+  if (!sr.ok || !sj.json || sj.json.error) {
+    return {
+      ok: false,
+      reason: 'session-query-failed',
+      status: sr.status,
+      invalidJSON: sj.invalidJSON || false,
+      error: safeError(sj.json?.error),
+    };
+  }
+  const ns = extractSessionNamespace(sj.json);
+  if (!ns) {
+    return { ok: false, reason: 'missing-namespace', status: sr.status };
+  }
+  const pr = await fetchImpl('/api/v1/web/proxy/cas/namespaces/' + encodeURIComponent(ns) + '/oauth/server', {
+    signal: AbortSignal.timeout(10000),
+  });
+  const pj = await readJsonBody(pr);
+  if (pr.ok && pj.json && !pj.json.error) {
+    const enabled = pj.json?.value?.subscriptionAPIKeyEnabled;
+    if (enabled === true) {
+      return { ok: true, namespace: ns, subscriptionAPIKeyEnabled: true, source: 'cas-oauth-server' };
+    }
+    if (enabled === false) {
+      return {
+        ok: false,
+        namespace: ns,
+        subscriptionAPIKeyEnabled: false,
+        reason: 'subscription-api-key-disabled',
+        source: 'cas-oauth-server',
+      };
+    }
+    return {
+      ok: false,
+      namespace: ns,
+      status: pr.status,
+      reason: 'invalid-policy-response',
+      source: 'cas-oauth-server',
+    };
+  }
+  const permissionDenied = pr.status === 403 || pj.json?.error?.code === 12 || pj.json?.error?.code === 22;
+  if (permissionDenied && serviceId) {
+    const cr = await fetchImpl(
+      '/api/v1/web/proxy/portal/service/credentials/?service=' + encodeURIComponent(String(serviceId)) + '&_pageNum=1&_pageSize=1',
+      { signal: AbortSignal.timeout(10000) }
+    );
+    const cj = await readJsonBody(cr);
+    if (cr.ok && cj.json && !cj.json.error && typeof cj.json.subscriptionAPIKeyEnabled === 'boolean') {
+      if (cj.json.subscriptionAPIKeyEnabled === true) {
+        return {
+          ok: true,
+          namespace: ns,
+          subscriptionAPIKeyEnabled: true,
+          source: 'portal-service-credentials',
+        };
+      }
+      return {
+        ok: false,
+        namespace: ns,
+        subscriptionAPIKeyEnabled: false,
+        reason: 'subscription-api-key-disabled',
+        source: 'portal-service-credentials',
+      };
+    }
+    return {
+      ok: false,
+      namespace: ns,
+      reason: 'policy-query-failed',
+      status: pr.status,
+      error: safeError(pj.json?.error),
+      invalidJSON: pj.invalidJSON || false,
+      fallbackStatus: cr.status,
+      fallbackError: safeError(cj.json?.error),
+      fallbackInvalidJSON: cj.invalidJSON || false,
+    };
+  }
+  return {
+    ok: false,
+    namespace: ns,
+    reason: 'policy-query-failed',
+    status: pr.status,
+    error: safeError(pj.json?.error),
+    invalidJSON: pj.invalidJSON || false,
+  };
+}
+
+function buildPolicyCheckExpression(serviceId) {
+  return `(async()=>{
+    ${safeError.toString()}
+    ${readJsonBody.toString()}
+    ${extractSessionNamespace.toString()}
+    ${checkSubscriptionAPIKeyPolicy.toString()}
+    return await checkSubscriptionAPIKeyPolicy(fetch, ${JSON.stringify(String(serviceId))});
+  })()`;
+}
+
+function buildPolicyCheckError(stage, policyCheck) {
+  if (policyCheck?.subscriptionAPIKeyEnabled === false) {
+    return {
+      stage,
+      errorType: 'SubscriptionAPIKeyDisabled',
+      reason: policyCheck.reason || 'subscription-api-key-disabled',
+      namespace: policyCheck.namespace || '',
+      subscriptionAPIKeyEnabled: false,
+      ...(policyCheck.source ? { source: policyCheck.source } : {}),
+      remediation: policyCheck.namespace
+        ? `Enable subscriptionAPIKeyEnabled via PUT /api/v1/web/proxy/cas/namespaces/${policyCheck.namespace}/oauth/server with {"accessKind":"subscription-api-key","enabled":true,"expectedVersion":<version>}`
+        : 'Enable subscriptionAPIKeyEnabled for the active namespace before issuing subscription API keys',
+    };
+  }
+  const reason = policyCheck?.reason || 'policy-query-failed';
+  const entry = {
+    stage,
+    errorType: 'SubscriptionAPIKeyPolicyCheckFailed',
+    reason,
+    namespace: policyCheck?.namespace || '',
+    subscriptionAPIKeyEnabled: null,
+    remediation: reason === 'missing-namespace'
+      ? 'Ensure /api/v1/web/session/ returns value.activeNamespace or value.homeNamespace before verifying subscriptionAPIKeyEnabled'
+      : 'Verify /api/v1/web/session/ and GET /api/v1/web/proxy/cas/namespaces/<namespace>/oauth/server reachability and authorization before issuing subscription API keys',
+  };
+  if (policyCheck?.status !== undefined) entry.status = policyCheck.status;
+  if (policyCheck?.error != null) entry.error = policyCheck.error;
+  if (policyCheck?.invalidJSON) entry.invalidJSON = true;
+  if (policyCheck?.source) entry.source = policyCheck.source;
+  if (policyCheck?.fallbackStatus !== undefined) entry.fallbackStatus = policyCheck.fallbackStatus;
+  if (policyCheck?.fallbackError != null) entry.fallbackError = policyCheck.fallbackError;
+  if (policyCheck?.fallbackInvalidJSON) entry.fallbackInvalidJSON = true;
+  return entry;
+}
+
 const pageHelpers = `
- const safeError = e => e ? {code:e.code,message:String(e.message||'').replace(/sk_[A-Za-z0-9_-]+/g,'[redacted]').replace(/[A-Za-z0-9_-]{20,}\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+/g,'[redacted]').slice(0,300)} : null;
- const read = async r => {try{return {json:await r.json()}}catch(_){return {invalidJSON:true}}};
+  ${safeError.toString()}
+  ${readJsonBody.toString()}
+  const read = readJsonBody;
 `;
-async function main() {
+
+async function main(argv = process.argv.slice(2)) {
+  const [debugURL, targetId, service, queryPath, outputFile, countArg = '5'] = argv;
+  const count = Number(countArg);
+  if (!debugURL || !targetId || !/^\d+$/.test(service || '') ||
+      !/^\/api\/v1\/gateway\/services\/[\w-]+\/[\w-]+(?:\?[^#]*)?$/.test(queryPath || '') ||
+      !outputFile || !Number.isInteger(count) || count < 1 || count > 100) {
+    console.error('Usage: node live-api-key-first-call.cjs DEBUG_URL TARGET_ID SERVICE_ID GET_PATH OUTPUT_JSON [COUNT=5]');
+    process.exit(1);
+  }
+  const WebSocket = loadWebSocket();
+  const result = { startedAt: new Date().toISOString(), samples: [], cleanup: [], errors: [] };
+  const names = [];
+  let ws, session, seq = 0, stage = 'connect';
+  const pending = new Map();
+  function save() { fs.writeFileSync(outputFile, JSON.stringify(result, null, 2) + '\n', { mode: 0o600 }); }
+  function send(method, params = {}, sessionId) {
+    return new Promise((resolve, reject) => {
+      const id = ++seq;
+      const timer = setTimeout(() => { pending.delete(id); reject(new Error('CDPTimeout')); }, 30000);
+      pending.set(id, { resolve, reject, timer });
+      ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
+    });
+  }
+  async function evaluate(expression) {
+    const reply = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, session);
+    if (reply.exceptionDetails) {
+      // Exception descriptions can contain credentials or payloads. Keep only a
+      // recognized class; HTTP business errors are separately bounded below.
+      const description = reply.exceptionDetails.exception?.description || '';
+      const type = description.match(/^(TypeError|SyntaxError|ReferenceError|AbortError|Error)\b/)?.[1] || 'PageException';
+      throw new Error(type);
+    }
+    return reply.result.value;
+  }
   try {
     const version = await (await fetch(debugURL + '/json/version', { signal: AbortSignal.timeout(5000) })).json();
     ws = new WebSocket(version.webSocketDebuggerUrl);
@@ -67,26 +246,9 @@ async function main() {
     const valid = await evaluate(`(async()=>{const r=await fetch('/api/v1/web/session/',{signal:AbortSignal.timeout(10000)});const j=await r.json();return r.ok&&!j.error&&!!j.value})()`);
     if (!valid) throw new Error('UnauthenticatedTarget');
     stage = 'check subscription API key policy';
-    const policyCheck = await evaluate(`(async()=>{${pageHelpers}
-      const sr=await fetch('/api/v1/web/session/',{signal:AbortSignal.timeout(10000)});
-      const sj=await read(sr);
-      const ns=sj.json?.value?.namespace||'';
-      if(!ns)return {ok:false,reason:'missing-namespace'};
-      const pr=await fetch('/api/v1/web/proxy/cas/namespaces/'+encodeURIComponent(ns)+'/oauth/server',{signal:AbortSignal.timeout(10000)});
-      const pj=await read(pr);
-      if(!pr.ok||!pj.json||pj.json.error)return {ok:false,namespace:ns,status:pr.status,error:safeError(pj.json?.error)};
-      return {ok:pj.json?.value?.subscriptionAPIKeyEnabled===true,namespace:ns,subscriptionAPIKeyEnabled:pj.json?.value?.subscriptionAPIKeyEnabled===true};
-    })()`);
+    const policyCheck = await evaluate(buildPolicyCheckExpression(service));
     if (!policyCheck.ok) {
-      result.errors.push({
-        stage,
-        errorType: 'SubscriptionAPIKeyDisabled',
-        namespace: policyCheck.namespace || '',
-        subscriptionAPIKeyEnabled: policyCheck.subscriptionAPIKeyEnabled === true,
-        remediation: policyCheck.namespace
-          ? `Enable subscriptionAPIKeyEnabled via PUT /api/v1/web/proxy/cas/namespaces/${policyCheck.namespace}/oauth/server with {"accessKind":"subscription-api-key","enabled":true,"expectedVersion":<version>}`
-          : 'Unable to determine active namespace to verify subscriptionAPIKeyEnabled policy',
-      });
+      result.errors.push(buildPolicyCheckError(stage, policyCheck));
       save();
       return;
     }
@@ -140,4 +302,16 @@ async function main() {
     if (!result.complete) process.exitCode = 1;
   }
 }
-main().catch(() => { console.error('Diagnostic runner failed'); process.exitCode = 1; });
+
+if (require.main === module) {
+  main().catch(() => { console.error('Diagnostic runner failed'); process.exitCode = 1; });
+}
+
+module.exports = {
+  safeError,
+  readJsonBody,
+  extractSessionNamespace,
+  checkSubscriptionAPIKeyPolicy,
+  buildPolicyCheckExpression,
+  buildPolicyCheckError,
+};
