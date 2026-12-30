@@ -258,8 +258,8 @@ def validate_source(root=MODEL_ROOT):
 
     if pages.get('navigationMode') != 'tree' or len(pages.get('navigation', [])) != 5:
         raise ValueError('pages must declare navigationMode=tree with 5 groups')
-    if len(pages.get('pages', [])) != 25 or len(pages.get('dataSources', [])) != 57:
-        raise ValueError('pages must declare 25 pages and 57 dataSources')
+    if len(pages.get('pages', [])) != 26 or len(pages.get('dataSources', [])) != 57:
+        raise ValueError('pages must declare 26 pages and 57 dataSources')
     if '/chessRoomBooking/bookingIntake' not in pages.get('entityViews', {}):
         raise ValueError('entityViews must include bookingIntake')
     if sum(len(e.get('fields', [])) for e in entities) != 254:
@@ -319,6 +319,13 @@ def validate_source(root=MODEL_ROOT):
     for detail_key in ('merchant-detail', 'store-detail', 'room-detail', 'order-detail', 'complaint-detail'):
         if not any(c.get('type') == 'record-audit-log' for c in pages_by_key[detail_key].get('components', [])):
             raise ValueError(f'{detail_key} must embed record-audit-log')
+    complaint_entries = next((c for c in pages_by_key['complaint-detail'].get('components', []) if c.get('key') == 'related-complaint-entries'), None)
+    if (
+        not complaint_entries
+        or complaint_entries.get('properties', {}).get('createPage') != 'complaint-entry-create'
+        or complaint_entries.get('properties', {}).get('createPrefill') != [{'field': 'complaintId', 'from': 'routeRecord', 'path': 'id'}]
+    ):
+        raise ValueError('complaint-detail related-complaint-entries must wire createPage=complaint-entry-create with routeRecord createPrefill')
     return profile
 
 

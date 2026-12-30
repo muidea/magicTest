@@ -1187,6 +1187,54 @@ def _select_portal_credential(cred_rows: list[dict[str, Any]], local_key: str) -
     return None
 
 
+def ensure_subscription_api_key_enabled(
+    session: HttpSession,
+    namespace: str,
+) -> dict[str, Any]:
+    """Ensure the namespace OAuthServerPolicy enables subscription API keys without altering OAuth2 enabled state."""
+    path = f"/api/v1/web/proxy/cas/namespaces/{namespace}/oauth/server"
+    before = session.proxy_json("GET", path).get("value") or {}
+    before_oauth_enabled = bool(before.get("enabled"))
+    if before.get("subscriptionAPIKeyEnabled") is True:
+        return {
+            "namespace": namespace,
+            "changed": False,
+            "subscriptionAPIKeyEnabled": True,
+            "oauthEnabled": before_oauth_enabled,
+            "version": before.get("version"),
+        }
+    before_version = int(before.get("version") or 0)
+    session.proxy_json(
+        "PUT",
+        path,
+        payload={
+            "accessKind": "subscription-api-key",
+            "enabled": True,
+            "expectedVersion": before_version,
+        },
+    )
+    after = session.proxy_json("GET", path).get("value") or {}
+    if after.get("subscriptionAPIKeyEnabled") is not True:
+        raise BootstrapError(
+            f"failed to enable subscriptionAPIKeyEnabled for namespace {namespace}: got {after.get('subscriptionAPIKeyEnabled')!r}"
+        )
+    if bool(after.get("enabled")) != before_oauth_enabled:
+        raise BootstrapError(
+            f"enabling subscriptionAPIKeyEnabled unexpectedly changed OAuth2 enabled state for namespace {namespace}"
+        )
+    if int(after.get("version") or 0) <= before_version:
+        raise BootstrapError(
+            f"enabling subscriptionAPIKeyEnabled did not advance policy version for namespace {namespace}"
+        )
+    return {
+        "namespace": namespace,
+        "changed": True,
+        "subscriptionAPIKeyEnabled": True,
+        "oauthEnabled": bool(after.get("enabled")),
+        "version": after.get("version"),
+    }
+
+
 def _provision_single_portal_service(
     session: HttpSession,
     secrets_dir: Path,
@@ -1199,7 +1247,10 @@ def _provision_single_portal_service(
     panel_pubs: list[dict[str, Any]],
     key_filename: str,
     cred_name_prefix: str,
+    api_key_switch_ensured: bool = False,
 ) -> dict[str, Any]:
+    if not api_key_switch_ensured:
+        ensure_subscription_api_key_enabled(session, namespace)
     svc_id = int(svc["id"])
     svc_key = str(svc["key"])
 
@@ -1308,6 +1359,7 @@ def ensure_portal_subscriptions_and_keys(
     apps: list[str],
     installations: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, dict[str, Any]]:
+    ensure_subscription_api_key_enabled(session, namespace)
     resolved_installations = _resolve_ready_installations(session, apps, installations)
     panel_svcs = _list_all_pages(session, "/api/v1/web/proxy/panel/hub/services/")
     panel_pubs = _list_all_pages(session, "/api/v1/web/proxy/panel/hub/publications/")
@@ -1402,6 +1454,7 @@ def ensure_portal_subscriptions_and_keys(
                     panel_pubs=panel_pubs,
                     key_filename=f"{app_key}.{p_key}.api-key",
                     cred_name_prefix=p_key,
+                    api_key_switch_ensured=True,
                 )
                 svc_res["entities"] = list(profile["entities"])
                 profile_results[p_key] = svc_res
@@ -1461,6 +1514,7 @@ def ensure_portal_subscriptions_and_keys(
             panel_pubs=panel_pubs,
             key_filename=f"{app_key}.api-key",
             cred_name_prefix=app_key,
+            api_key_switch_ensured=True,
         )
     return out
 

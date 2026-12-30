@@ -17,7 +17,7 @@ class VendorManagedInventoryPackageToolTests(unittest.TestCase):
         self.assertEqual(profile["version"], "0.1.0-dev.1")
 
         readiness = package_tool.read_json(package_tool.MODEL_ROOT / "definition/readiness.json")
-        self.assertEqual(readiness["pageCount"], 27)
+        self.assertEqual(readiness["pageCount"], 28)
         self.assertEqual(readiness["entityCount"], 12)
         self.assertEqual(readiness["fieldCount"], 222)
         self.assertEqual(readiness["entityActionCount"], 29)
@@ -28,12 +28,12 @@ class VendorManagedInventoryPackageToolTests(unittest.TestCase):
             shutil.copytree(package_tool.MODEL_ROOT, copied)
             readiness_path = copied / "definition/readiness.json"
             doc = json.loads(readiness_path.read_text(encoding="utf-8"))
-            doc["pageCount"] = 26
+            doc["pageCount"] = 27
             readiness_path.write_text(json.dumps(doc), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "capability readiness mismatch"):
                 package_tool.validate_source(copied)
 
-            doc["pageCount"] = 27
+            doc["pageCount"] = 28
             readiness_path.write_text(json.dumps(doc), encoding="utf-8")
             page_path = copied / "definition/application/pages/pages/consignments.json"
             page_doc = json.loads(page_path.read_text(encoding="utf-8"))
@@ -54,8 +54,8 @@ class VendorManagedInventoryPackageToolTests(unittest.TestCase):
         self.assertEqual(report["functionBlockCount"], 5)
         self.assertEqual(report["entityActionCount"], 29)
         self.assertEqual(report["templateCount"], 6)
-        self.assertEqual(report["pageCount"], 27)
-        self.assertEqual(report["dataSourceCount"], 43)
+        self.assertEqual(report["pageCount"], 28)
+        self.assertEqual(report["dataSourceCount"], 44)
         self.assertTrue(report["pageRuntimeInspection"]["ready"])
         self.assertIn("package.zip", files)
 

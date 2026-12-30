@@ -201,10 +201,10 @@ def validate_source(root: Path = MODEL_ROOT):
     if (
         pages.get("navigationMode") != "tree"
         or len(pages.get("navigation", [])) != 5
-        or len(pages.get("pages", [])) != 27
-        or len(pages.get("dataSources", [])) != 43
+        or len(pages.get("pages", [])) != 28
+        or len(pages.get("dataSources", [])) != 44
     ):
-        raise ValueError("pages must declare navigationMode=tree with 5 groups, 27 pages, and 43 dataSources")
+        raise ValueError("pages must declare navigationMode=tree with 5 groups, 28 pages, and 44 dataSources")
 
     entities_by_name = {e["name"]: e for e in entities}
     ack_action = next(
@@ -239,6 +239,13 @@ def validate_source(root: Path = MODEL_ROOT):
     inventory_edit_ro = pages_by_key["inventory-edit"]["components"][0]["properties"].get("readonlyFields", [])
     if "code" not in store_edit_ro or "skuCode" not in inventory_edit_ro:
         raise ValueError("store-edit and inventory-edit must keep immutable codes in readonlyFields")
+    order_lines = next((c for c in pages_by_key["order-detail"].get("components", []) if c.get("key") == "related-order-lines"), None)
+    if (
+        not order_lines
+        or order_lines.get("properties", {}).get("createPage") != "order-line-create"
+        or order_lines.get("properties", {}).get("createPrefill") != [{"field": "orderId", "from": "routeRecord", "path": "id"}]
+    ):
+        raise ValueError("order-detail related-order-lines must wire createPage=order-line-create with routeRecord createPrefill")
 
     action_managed = {
         "warehouse",

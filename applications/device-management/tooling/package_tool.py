@@ -210,8 +210,17 @@ def validate_source(root: Path = MODEL_ROOT):
     if any(c.get("key") == "maintenance-form" for c in page_by_key["maintenance"].get("components", [])):
         raise ValueError("maintenance page must not embed duplicate maintenance-form")
     loc_devices = next((c for c in page_by_key["locations"].get("components", []) if c.get("key") == "location-devices"), None)
-    if loc_devices is None or loc_devices.get("properties", {}).get("createPrefill"):
-        raise ValueError("locations location-devices must omit row createPrefill so empty locations can create devices")
+    if loc_devices is None or loc_devices.get("properties", {}).get("createPrefill") != [
+        {"field": "location", "from": "selection", "path": "id"}
+    ]:
+        raise ValueError("locations location-devices must bind createPrefill location from selection.id")
+    device_detail = page_by_key["device-detail"]
+    if not any(
+        c.get("type") == "record-audit-log"
+        and c.get("properties", {}).get("resourceType") == "/deviceManagement/device"
+        for c in device_detail.get("components", [])
+    ):
+        raise ValueError("device-detail must embed record-audit-log for /deviceManagement/device")
     maint_detail = page_by_key["maintenance-detail"]
     if maint_detail.get("layout", {}).get("type") != "summary-and-tabs" or not any(
         c.get("type") == "record-audit-log" for c in maint_detail.get("components", [])

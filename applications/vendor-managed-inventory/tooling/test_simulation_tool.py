@@ -296,10 +296,28 @@ class _MockDomainGatewayHandler(BaseHTTPRequestHandler):
                         iid = (line.get("inventoryId") or {}).get("id") if isinstance(line.get("inventoryId"), dict) else line.get("inventoryId")
                         inv_rec = next((r for r in state["records"].get("storeInventory", []) if int(r["id"]) == int(iid or 0)), None)
                         if inv_rec is not None:
-                            inv_rec["stockCount"] = int(inv_rec.get("stockCount") or 0) + int(line.get("quantity") or 0)
+                            qty = int(line.get("quantity") or 0)
+                            inv_rec["stockCount"] = int(inv_rec.get("stockCount") or 0) + qty
                             inv_rec["version"] = int(inv_rec.get("version") or 1) + 1
                             inv_rec["updatedAt"] = "2026-11-01T00:05:00Z"
                             inv_rec["updatedBy"] = "scriptaction:replenishmentOrder.complete"
+                            if inv_rec.get("status") in ("low_stock", "out_of_stock") and int(inv_rec["stockCount"]) > int(inv_rec.get("safetyStock") or 0):
+                                inv_rec["status"] = "on_shelf"
+                                inv_rec["restockedAt"] = "2026-11-01T00:05:00Z"
+                                inv_rec["restockedBy"] = "scriptaction:replenishmentOrder.complete"
+                                inv_rec["version"] = int(inv_rec.get("version") or 1) + 1
+                            shelf_ids = inv_rec.get("shelfIds") or []
+                            if shelf_ids:
+                                first_sid = (shelf_ids[0].get("id") if isinstance(shelf_ids[0], dict) else shelf_ids[0])
+                                shelf_rec = next((s for s in state["records"].get("shelf", []) if int(s["id"]) == int(first_sid or 0)), None)
+                                if shelf_rec is not None and shelf_rec.get("status") == "active":
+                                    remain = int(shelf_rec.get("capacity") or 0) - int(shelf_rec.get("usedCapacity") or 0)
+                                    inc = min(qty, max(0, remain))
+                                    if inc > 0:
+                                        shelf_rec["usedCapacity"] = int(shelf_rec.get("usedCapacity") or 0) + inc
+                                        shelf_rec["version"] = int(shelf_rec.get("version") or 1) + 1
+                                        shelf_rec["updatedAt"] = "2026-11-01T00:05:00Z"
+                                        shelf_rec["updatedBy"] = "scriptaction:replenishmentOrder.complete"
 
             state["action_calls"].append((body.get("entity"), act_name, body.get("id")))
             self._send_json(
@@ -629,8 +647,9 @@ class VendorManagedInventorySimulationToolTests(unittest.TestCase):
                 # Verify all 5 replenishmentOrder statuses and all 4 storeInventory statuses exist
                 order_statuses = {r["status"] for r in state["records"]["replenishmentOrder"]}
                 self.assertEqual(order_statuses, {"pending_approval", "approved", "fulfilling", "completed", "canceled"})
+                # inv1 transitions low_stock -> on_shelf when replenishmentOrder:o1.complete cascades restock (8+20 > safetyStock 15).
                 inv_statuses = {r["status"] for r in state["records"]["storeInventory"]}
-                self.assertEqual(inv_statuses, {"on_shelf", "low_stock", "out_of_stock", "off_shelf"})
+                self.assertEqual(inv_statuses, {"on_shelf", "out_of_stock", "off_shelf"})
                 # Verify alert triage leaves open, acknowledged, and resolved alerts
                 alert_statuses = {r["status"] for r in state["records"]["inventoryAlert"]}
                 self.assertEqual(alert_statuses, {"open", "acknowledged", "resolved"})

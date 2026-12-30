@@ -1009,14 +1009,14 @@ def verify(plan, models, gateway, journal, wait_seconds=0, allow_existing=False)
     }
 
     order_action_specs = {
-        'confirm': ('order_confirmed', 'confirmed'),
-        'reject': ('order_rejected', 'merchant_rejected'),
-        'expire': ('order_expired', 'pending_expired'),
-        'check-in': ('checked_in', 'in_use'),
-        'complete': ('order_completed', 'completed'),
-        'mark-no-show': ('marked_no_show', 'no_show'),
-        'cancel-by-customer': ('canceled_by_customer', 'customer_canceled'),
-        'cancel-by-merchant': ('canceled_by_merchant', 'merchant_canceled'),
+        'confirm': ('order_confirmed', 'confirmed', 'active'),
+        'reject': ('order_rejected', 'merchant_rejected', 'released'),
+        'expire': ('order_expired', 'pending_expired', 'released'),
+        'check-in': ('checked_in', 'in_use', 'active'),
+        'complete': ('order_completed', 'completed', 'released'),
+        'mark-no-show': ('marked_no_show', 'no_show', 'released'),
+        'cancel-by-customer': ('canceled_by_customer', 'customer_canceled', 'released'),
+        'cancel-by-merchant': ('canceled_by_merchant', 'merchant_canceled', 'released'),
     }
     direct_by_key = {r['key']: r for r in plan.get('directCreates', [])}
     order_action_steps = [s for s in plan.get('actionSteps', []) if s['entity'] == 'bookingOrder']
@@ -1064,7 +1064,7 @@ def verify(plan, models, gateway, journal, wait_seconds=0, allow_existing=False)
                 missing = True
                 continue
             evt = gateway.get('orderEvent', candidates[0].get('id'))
-            exp_evt_type, exp_to_status = order_action_specs[step['action']]
+            exp_evt_type, exp_to_status, exp_occ_state = order_action_specs[step['action']]
             compare(
                 evt,
                 {
@@ -1076,6 +1076,22 @@ def verify(plan, models, gateway, journal, wait_seconds=0, allow_existing=False)
                 models['orderEvent'],
             )
             target_ids['orderEvent'].add(identity(evt.get('id')))
+            occ_candidates = [r for r in inventories['roomOccupancy'] if r.get('intakeKey') == act_intake_key]
+            require(len(occ_candidates) <= 1, 'duplicate action-derived roomOccupancy intakeKey')
+            if not occ_candidates:
+                missing = True
+                continue
+            occ = gateway.get('roomOccupancy', occ_candidates[0].get('id'))
+            compare(
+                occ,
+                {
+                    'orderId': {'id': int(identity(rows[step['targetKey']]['id']))},
+                    'allocationRevision': 100 + step['expectedVersion'],
+                    'state': exp_occ_state,
+                },
+                models['roomOccupancy'],
+            )
+            target_ids['roomOccupancy'].add(identity(occ.get('id')))
             action_derived_confirmed += 1
         for name in models:
             actual_ids = {identity(r.get('id')) for r in inventories[name]}
@@ -1105,7 +1121,7 @@ def verify(plan, models, gateway, journal, wait_seconds=0, allow_existing=False)
                 'totalRecords': total,
                 'taskReceiptsVerified': False,
                 'liveAccepted': False,
-                'next': 'platform owner verifies task receipts and 24 workbench pages',
+                'next': 'platform owner verifies task receipts and 26 workbench pages',
             }
         require(time.monotonic() < deadline, 'derived readback incomplete; inspect platform tasks, never create targets directly')
         time.sleep(min(2, max(0, deadline - time.monotonic())))

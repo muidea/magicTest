@@ -698,6 +698,8 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
                         ],
                         "pagination": {"total": 1},
                     }
+                if method == "GET" and req_path == "/api/v1/web/proxy/cas/namespaces/panel/oauth/server":
+                    return {"value": {"namespace": "panel", "enabled": False, "subscriptionAPIKeyEnabled": True, "version": 1}}
                 if method == "GET" and req_path.endswith("/role-templates/"):
                     return {
                         "values": [
@@ -868,6 +870,9 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
                 if path == "/api/v1/web/proxy/panel/hub/capabilitys/":
                     self._send(200, {"values": caps, "pagination": {"total": len(caps)}})
                     return
+                if path == "/api/v1/web/proxy/cas/namespaces/panel/oauth/server":
+                    self._send(200, {"value": {"namespace": "panel", "enabled": False, "subscriptionAPIKeyEnabled": True, "version": 1}})
+                    return
                 if path == "/api/v1/web/proxy/cas/namespaces/panel/role-templates/":
                     self._send(200, {
                         "values": [
@@ -995,6 +1000,87 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_ensure_subscription_api_key_enabled_handles_default_off_idempotent_and_reuse(self):
+        class _PolicySession:
+            def __init__(self, initial_enabled: bool, oauth_enabled: bool = False):
+                self.policy = {
+                    "namespace": "panel",
+                    "enabled": oauth_enabled,
+                    "subscriptionAPIKeyEnabled": initial_enabled,
+                    "version": 3,
+                }
+                self.calls: list[tuple[str, str, dict | None]] = []
+
+            def proxy_json(self, method: str, path: str, payload=None):
+                self.calls.append((method, path, payload))
+                req_path = urlsplit(path).path
+                if req_path == "/api/v1/web/proxy/cas/namespaces/panel/oauth/server":
+                    if method == "GET":
+                        return {"value": dict(self.policy)}
+                    if method == "PUT":
+                        assert payload == {
+                            "accessKind": "subscription-api-key",
+                            "enabled": True,
+                            "expectedVersion": self.policy["version"],
+                        }
+                        self.policy["subscriptionAPIKeyEnabled"] = True
+                        self.policy["version"] += 1
+                        return {"value": dict(self.policy)}
+                if method == "GET" and req_path == "/api/v1/web/proxy/panel/hub/services/":
+                    return {"values": [{"id": 201, "key": "dm_svc"}], "pagination": {"total": 1}}
+                if method == "GET" and req_path == "/api/v1/web/proxy/panel/hub/publications/":
+                    return {"values": [{"id": 202, "service": {"id": 201}, "status": 2}], "pagination": {"total": 1}}
+                if method == "GET" and req_path == "/api/v1/web/proxy/portal/services/":
+                    return {"values": [{"id": 201, "leaseTerm": {"status": 2}}], "pagination": {"total": 1}}
+                if method == "GET" and req_path == "/api/v1/web/proxy/cas/namespaces/panel/role-templates/":
+                    return {"values": [{"key": "app-dep-dm-1-collector", "subjectType": "endpoint", "status": 2, "roleRefs": [{"module": "/applications/dep-dm-1", "key": "application-data-write"}]}], "pagination": {"total": 1}}
+                if method == "GET" and req_path == "/api/v1/web/proxy/portal/service/credentials/":
+                    return {"values": [{"endpointId": 301, "clientId": "dm-client", "clientSecretHint": "reused", "status": 2}], "pagination": {"total": 1}}
+                if method == "GET" and req_path == "/api/v1/web/proxy/cas/namespaces/panel/endpoints/301":
+                    return {"value": {"id": 301, "account": {"id": 7}}}
+                if method == "GET" and req_path == "/api/v1/web/proxy/cas/namespaces/panel/accounts/7":
+                    return {"value": {"id": 7, "effectiveRoles": [{"module": "/applications/dep-dm-1", "key": "application-data-write"}], "templateRefs": []}}
+                if method == "GET" and "/subject-role-bindings/" in req_path:
+                    return {"values": [], "pagination": {"total": 0}}
+                if method == "PUT":
+                    return {"value": {}}
+                raise AssertionError(f"unexpected {method} {path}")
+
+        # 1. Default-off -> enables via PUT, preserves OAuth2 enabled=False, advances version.
+        off_sess = _PolicySession(initial_enabled=False, oauth_enabled=False)
+        res_off = bsa.ensure_subscription_api_key_enabled(off_sess, "panel")  # type: ignore[arg-type]
+        self.assertTrue(res_off["changed"])
+        self.assertTrue(res_off["subscriptionAPIKeyEnabled"])
+        self.assertFalse(res_off["oauthEnabled"])
+        self.assertEqual(res_off["version"], 4)
+        self.assertEqual([m for m, _, _ in off_sess.calls], ["GET", "PUT", "GET"])
+
+        # 2. Already-on -> idempotent, zero PUTs.
+        on_sess = _PolicySession(initial_enabled=True, oauth_enabled=False)
+        res_on = bsa.ensure_subscription_api_key_enabled(on_sess, "panel")  # type: ignore[arg-type]
+        self.assertFalse(res_on["changed"])
+        self.assertEqual([m for m, _, _ in on_sess.calls], ["GET"])
+
+        # 3. Local .api-key reuse path STILL checks and enables switch when off.
+        reuse_sess = _PolicySession(initial_enabled=False, oauth_enabled=False)
+        with tempfile.TemporaryDirectory(prefix="bsa-reuse-switch-") as tmp:
+            secrets_dir = bsa.ensure_private_dir(Path(tmp) / "secrets")
+            bsa.write_secret_file(secrets_dir / "device-management.api-key", "sk_existing_reused")
+            bsa._provision_single_portal_service(
+                reuse_sess,  # type: ignore[arg-type]
+                secrets_dir,
+                namespace="panel",
+                deployment_id="dep-dm-1",
+                role_templates=[{"key": "app-dep-dm-1-collector", "subjectType": "endpoint", "status": 2, "roleRefs": [{"module": "/applications/dep-dm-1", "key": "application-data-write"}]}],
+                svc={"id": 201, "key": "dm_svc"},
+                pub={"id": 202, "service": {"id": 201}, "status": 2},
+                panel_pubs=[],
+                key_filename="device-management.api-key",
+                cred_name_prefix="device-management",
+            )
+        self.assertTrue(reuse_sess.policy["subscriptionAPIKeyEnabled"])
+        self.assertTrue(any(m == "PUT" and urlsplit(p).path == "/api/v1/web/proxy/cas/namespaces/panel/oauth/server" for m, p, _ in reuse_sess.calls))
 
 
     def test_ensure_endpoint_role_binding_skips_disabled_account_templates(self):

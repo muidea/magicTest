@@ -201,10 +201,10 @@ def validate_source(root: Path = MODEL_ROOT):
     if (
         pages.get("navigationMode") != "tree"
         or len(pages.get("navigation", [])) != 4
-        or len(pages.get("pages", [])) != 15
-        or len(pages.get("dataSources", [])) != 21
+        or len(pages.get("pages", [])) != 14
+        or len(pages.get("dataSources", [])) != 20
     ):
-        raise ValueError("pages must declare navigationMode=tree with 4 groups, 15 pages, and 21 dataSources")
+        raise ValueError("pages must declare navigationMode=tree with 4 groups, 14 pages, and 20 dataSources")
 
     entities_by_name = {e["name"]: e for e in entities}
     order_sync_wr = entities_by_name["loyaltyOrderSync"].get("writeRules", {})
@@ -216,8 +216,19 @@ def validate_source(root: Path = MODEL_ROOT):
     reward_wr = entities_by_name["creditReward"].get("writeRules", {})
     if set(reward_wr.get("nonBlank") or []) != {"rewardCode", "externalStoreCode", "externalOrderNo", "message"}:
         raise ValueError("creditReward must declare nonBlank text fields")
+    adjust_pts = next((a for a in entities_by_name["member"].get("writeRules", {}).get("actions", []) if a.get("key") == "adjust-points"), None)
+    if not adjust_pts or adjust_pts.get("from") != "active":
+        raise ValueError("member.adjust-points must gate from='active'")
+    recompute_rep = next((a for a in entities_by_name["creditReport"].get("writeRules", {}).get("actions", []) if a.get("key") == "recompute"), None)
+    if not recompute_rep or recompute_rep.get("from") != "open":
+        raise ValueError("creditReport.recompute must gate from='open'")
+    member_ref = next((r for r in ledger_wr.get("references", []) if r.get("field") == "memberId"), None)
+    if not member_ref or set(member_ref.get("allowed") or []) != {"active", "frozen", "closed"}:
+        raise ValueError("creditLedger.memberId must allow active/frozen/closed so reward void reversals succeed")
 
     pages_by_key = {pg["key"]: pg for pg in pages.get("pages", [])}
+    if "partner-detail" in pages_by_key:
+        raise ValueError("orphan partner-detail page must not remain")
     for form_page, expected_ro in (
         ("member-edit", {"memberNo", "pointsBalance", "status", "version"}),
         ("policy-form", {"status", "version"}),

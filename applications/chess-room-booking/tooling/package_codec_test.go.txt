@@ -181,8 +181,8 @@ func TestChessRoomDefinitionTool(t *testing.T) {
 	if parsed.Artifact.Pages.NavigationMode != rc.PageNavigationModeTree {
 		t.Fatalf("expected navigationMode tree, got %q", parsed.Artifact.Pages.NavigationMode)
 	}
-	if len(parsed.Artifact.Pages.Pages) != 25 || len(parsed.Artifact.Pages.DataSources) != 57 {
-		t.Fatalf("expected 25 pages / 57 dataSources, got %d / %d", len(parsed.Artifact.Pages.Pages), len(parsed.Artifact.Pages.DataSources))
+	if len(parsed.Artifact.Pages.Pages) != 26 || len(parsed.Artifact.Pages.DataSources) != 57 {
+		t.Fatalf("expected 26 pages / 57 dataSources, got %d / %d", len(parsed.Artifact.Pages.Pages), len(parsed.Artifact.Pages.DataSources))
 	}
 	if err := applicationpagecapability.Validate(parsed.Artifact.Pages); err != nil {
 		t.Fatalf("applicationpagecapability.Validate: %v", err)
@@ -301,6 +301,59 @@ func TestChessRoomDefinitionTool(t *testing.T) {
 	occFields := confirmMuts[1]["fields"].(map[string]any)
 	if evFields["occurredAt"] != "2026-11-09T08:15:00Z" || occFields["state"] != "active" || occFields["allocationRevision"] != int64(101) {
 		t.Fatalf("confirm mutation mismatch: ev=%#v occ=%#v", evFields, occFields)
+	}
+	// Verify room.check-availability sends params+pagination and folds append-only roomOccupancy by orderId max allocationRevision.
+	var availProg *scriptcontract.Program
+	for _, act := range byName["room"].WriteRules.Actions {
+		if act.Key == "check-availability" && act.ScriptEffect != nil && act.ScriptEffect.BindScript != nil {
+			availProg = act.ScriptEffect.BindScript.Program
+		}
+	}
+	if availProg == nil {
+		t.Fatal("missing room.check-availability scriptEffect program")
+	}
+	var availFilterInput map[string]any
+	availHelpers := script.ReadOnlyHelpers{
+		FilterEntity: func(context.Context, map[string]any) ([]map[string]any, int64, error) { return nil, 0, nil },
+		QueryEntity:  func(context.Context, map[string]any) (map[string]any, error) { return nil, nil },
+		QueryEntityValue: func(_ context.Context, input map[string]any, out map[string]any) error {
+			out["id"] = "33"
+			out["code"] = "R-101"
+			out["availability"] = "available"
+			return nil
+		},
+		FilterEntityValue: func(_ context.Context, input map[string]any) ([]map[string]any, int64, error) {
+			availFilterInput = input
+			return []map[string]any{
+				{"id": "1", "roomId": map[string]any{"id": "33"}, "orderId": map[string]any{"id": "1001"}, "allocationRevision": int64(101), "state": "active"},
+				{"id": "2", "roomId": map[string]any{"id": "33"}, "orderId": map[string]any{"id": "1001"}, "allocationRevision": int64(102), "state": "released"},
+				{"id": "3", "roomId": map[string]any{"id": "33"}, "orderId": map[string]any{"id": "1002"}, "allocationRevision": int64(101), "state": "active"},
+				{"id": "4", "roomId": map[string]any{"id": "33"}, "orderId": map[string]any{"id": "1002"}, "allocationRevision": int64(102), "state": "active"},
+			}, 4, nil
+		},
+	}
+	availOut, _, err := script.DebugFilesReadOnly(context.Background(), *availProg, map[string]any{
+		"action": "check-availability",
+		"record": map[string]any{"id": "33"},
+		"input":  map[string]any{"note": "check"},
+	}, availHelpers)
+	if err != nil {
+		t.Fatalf("room-availability failed: %v", err)
+	}
+	if _, badNum := availFilterInput["_pageNum"]; badNum {
+		t.Fatalf("room-availability must not pass _pageNum: %#v", availFilterInput)
+	}
+	if _, badSize := availFilterInput["_pageSize"]; badSize {
+		t.Fatalf("room-availability must not pass _pageSize: %#v", availFilterInput)
+	}
+	paramsMap, _ := availFilterInput["params"].(map[string]any)
+	pagMap, _ := availFilterInput["pagination"].(map[string]any)
+	if paramsMap["roomId"] != "33" || pagMap["pageSize"] != 100 || pagMap["pageNum"] != 1 {
+		t.Fatalf("room-availability filter mismatch: %#v", availFilterInput)
+	}
+	availRes, _ := availOut["result"].(map[string]any)
+	if availRes["activeOccupancyCount"] != 1 {
+		t.Fatalf("expected activeOccupancyCount=1 after folding by orderId max revision, got %#v", availRes)
 	}
 	cancelOut, _, err := script.DebugFilesReadOnly(context.Background(), *orderEventProg, map[string]any{
 		"action": "cancel-by-customer",

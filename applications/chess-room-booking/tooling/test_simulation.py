@@ -203,20 +203,21 @@ class FakeActionClient:
         record['version'] += 1
         if entity == 'bookingOrder':
             evt_specs = {
-                'confirm': 'order_confirmed',
-                'reject': 'order_rejected',
-                'expire': 'order_expired',
-                'check-in': 'checked_in',
-                'complete': 'order_completed',
-                'mark-no-show': 'marked_no_show',
-                'cancel-by-customer': 'canceled_by_customer',
-                'cancel-by-merchant': 'canceled_by_merchant',
+                'confirm': ('order_confirmed', 'active'),
+                'reject': ('order_rejected', 'released'),
+                'expire': ('order_expired', 'released'),
+                'check-in': ('checked_in', 'active'),
+                'complete': ('order_completed', 'released'),
+                'mark-no-show': ('marked_no_show', 'released'),
+                'cancel-by-customer': ('canceled_by_customer', 'released'),
+                'cancel-by-merchant': ('canceled_by_merchant', 'released'),
             }
+            exp_evt_type, exp_occ_state = evt_specs[action]
             self.gateway.records['orderEvent'].append({
                 'id': 9007199254800000 + self.calls,
                 'orderId': {'id': record['id']},
                 'eventSequence': 100 + prev_ver,
-                'eventType': evt_specs[action],
+                'eventType': exp_evt_type,
                 'fromStatus': prev_state,
                 'toStatus': rule['to'],
                 'actorSubject': 'apps:operator',
@@ -227,6 +228,27 @@ class FakeActionClient:
                 'createdAt': '2026-11-01T00:00:00Z',
                 'createdBy': 'apps:operator',
             })
+            occ_row = {
+                'id': 9007199254900000 + self.calls,
+                'merchantId': copy.deepcopy(record['merchantId']),
+                'storeId': copy.deepcopy(record['storeId']),
+                'roomId': copy.deepcopy(record['roomId']),
+                'orderId': {'id': record['id']},
+                'allocationRevision': 100 + prev_ver,
+                'startAt': record['startAt'],
+                'endAt': record['endAt'],
+                'durationMinutes': record.get('durationMinutes', 60),
+                'isPeakWindow': False,
+                'state': exp_occ_state,
+                'intakeKey': f"ACT-{record['orderNo']}-{prev_ver}",
+                'version': 1,
+                'createdAt': '2026-11-01T00:00:00Z',
+                'createdBy': 'apps:operator',
+            }
+            if exp_occ_state == 'released':
+                occ_row['releasedAt'] = record['startAt']
+                occ_row['releaseReason'] = 'released by test action'
+            self.gateway.records['roomOccupancy'].append(occ_row)
         return {
             'value': {
                 'apiVersion': 'magic.entity-action/v1',
@@ -282,7 +304,7 @@ class SimulationTests(unittest.TestCase):
 
         self.add_effects()
         verified = sim.verify(self.plan, self.models, self.gateway, self.journal)
-        self.assertEqual(verified['totalRecords'], 82)
+        self.assertEqual(verified['totalRecords'], 94)
         self.assertEqual(verified['actionsConfirmed'], 35)
         self.assertEqual(verified['updatesConfirmed'], 3)
         self.assertEqual(verified['derivedReadbackConfirmed'], 18)
@@ -338,7 +360,7 @@ class SimulationTests(unittest.TestCase):
                         self.add_effects(p, gw, jn, base_id=9007199254745000)
                         v = sim.verify(p, self.models, gw, jn)
                         self.assertEqual(v['derivedReadbackConfirmed'], 6)
-                        self.assertEqual(v['totalRecords'], 37)
+                        self.assertEqual(v['totalRecords'], 40)
                 finally:
                     jn.close()
 
@@ -588,7 +610,7 @@ class SimulationTests(unittest.TestCase):
         writes_before = self.gateway.writes
         pop_res = sim.inspect_instance(self.models, self.gateway)
         self.assertFalse(pop_res['empty'])
-        self.assertEqual(pop_res['totalRecords'], 82)
+        self.assertEqual(pop_res['totalRecords'], 94)
         self.assertTrue(pop_res['readOnly'])
         self.assertFalse(pop_res['liveAccepted'])
         self.assertEqual(pop_res['counts']['bookingOrder'], 9)
@@ -726,7 +748,7 @@ class SimulationTests(unittest.TestCase):
         self.gateway.records['merchant'][0]['approvedBy'] = orig_subj
 
         verified = sim.verify(self.plan, self.models, self.gateway, self.journal)
-        self.assertEqual(verified['totalRecords'], 82)
+        self.assertEqual(verified['totalRecords'], 94)
 
     def test_gateway_put_update_and_delete_protocol_and_negative_probe_guard(self):
         seen = []

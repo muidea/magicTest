@@ -66,6 +66,30 @@ async function main() {
     stage = 'verify session';
     const valid = await evaluate(`(async()=>{const r=await fetch('/api/v1/web/session/',{signal:AbortSignal.timeout(10000)});const j=await r.json();return r.ok&&!j.error&&!!j.value})()`);
     if (!valid) throw new Error('UnauthenticatedTarget');
+    stage = 'check subscription API key policy';
+    const policyCheck = await evaluate(`(async()=>{${pageHelpers}
+      const sr=await fetch('/api/v1/web/session/',{signal:AbortSignal.timeout(10000)});
+      const sj=await read(sr);
+      const ns=sj.json?.value?.namespace||'';
+      if(!ns)return {ok:false,reason:'missing-namespace'};
+      const pr=await fetch('/api/v1/web/proxy/cas/namespaces/'+encodeURIComponent(ns)+'/oauth/server',{signal:AbortSignal.timeout(10000)});
+      const pj=await read(pr);
+      if(!pr.ok||!pj.json||pj.json.error)return {ok:false,namespace:ns,status:pr.status,error:safeError(pj.json?.error)};
+      return {ok:pj.json?.value?.subscriptionAPIKeyEnabled===true,namespace:ns,subscriptionAPIKeyEnabled:pj.json?.value?.subscriptionAPIKeyEnabled===true};
+    })()`);
+    if (!policyCheck.ok) {
+      result.errors.push({
+        stage,
+        errorType: 'SubscriptionAPIKeyDisabled',
+        namespace: policyCheck.namespace || '',
+        subscriptionAPIKeyEnabled: policyCheck.subscriptionAPIKeyEnabled === true,
+        remediation: policyCheck.namespace
+          ? `Enable subscriptionAPIKeyEnabled via PUT /api/v1/web/proxy/cas/namespaces/${policyCheck.namespace}/oauth/server with {"accessKind":"subscription-api-key","enabled":true,"expectedVersion":<version>}`
+          : 'Unable to determine active namespace to verify subscriptionAPIKeyEnabled policy',
+      });
+      save();
+      return;
+    }
     for (let i = 0; i < count; i++) {
       const name = 'accept-first-' + crypto.randomBytes(8).toString('hex');
       names.push(name); // Track before issuance: a lost response may still commit.

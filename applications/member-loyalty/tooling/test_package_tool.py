@@ -17,7 +17,7 @@ class MemberLoyaltyPackageToolTests(unittest.TestCase):
         self.assertEqual(profile["version"], "0.1.0-dev.1")
 
         readiness = package_tool.read_json(package_tool.MODEL_ROOT / "definition/readiness.json")
-        self.assertEqual(readiness["pageCount"], 15)
+        self.assertEqual(readiness["pageCount"], 14)
         self.assertEqual(readiness["entityCount"], 7)
         self.assertEqual(readiness["fieldCount"], 115)
         self.assertEqual(readiness["entityActionCount"], 15)
@@ -33,7 +33,7 @@ class MemberLoyaltyPackageToolTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "capability readiness mismatch"):
                 package_tool.validate_source(copied)
 
-            doc["pageCount"] = 15
+            doc["pageCount"] = 14
             readiness_path.write_text(json.dumps(doc), encoding="utf-8")
             page_path = copied / "definition/application/pages/pages/report-form.json"
             page_doc = json.loads(page_path.read_text(encoding="utf-8"))
@@ -54,8 +54,8 @@ class MemberLoyaltyPackageToolTests(unittest.TestCase):
         self.assertEqual(report["functionBlockCount"], 6)
         self.assertEqual(report["entityActionCount"], 15)
         self.assertEqual(report["templateCount"], 5)
-        self.assertEqual(report["pageCount"], 15)
-        self.assertEqual(report["dataSourceCount"], 21)
+        self.assertEqual(report["pageCount"], 14)
+        self.assertEqual(report["dataSourceCount"], 20)
         self.assertTrue(report["pageRuntimeInspection"]["ready"])
         self.assertIn("package.zip", files)
 

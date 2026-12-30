@@ -1095,9 +1095,13 @@ def _verify_journal_readback(
             got_sub = float(rec.get("subtotal") or 0.0)
             require(abs(got_sub - exp_sub) < 1e-6, f"P-13 computed subtotal mismatch on {key}: got {got_sub}, expected {exp_sub}")
 
-    if "storeInventory:inv1" in records_by_key and any(a["targetKey"] == "replenishmentOrder:o1" and a["action"] == "complete" for a in (plan.get("actions") or [])):
+    has_o1_complete = any(a["targetKey"] == "replenishmentOrder:o1" and a["action"] == "complete" for a in (plan.get("actions") or []))
+    if "storeInventory:inv1" in records_by_key and has_o1_complete:
         inv1_stock = int(records_by_key["storeInventory:inv1"].get("stockCount") or 0)
         require(inv1_stock == 28, f"P-01 replenishmentOrder.complete failed to adjust storeInventory:inv1.stockCount to 28, got {inv1_stock}")
+    if "shelf:a1" in records_by_key and has_o1_complete:
+        a1_used = int(records_by_key["shelf:a1"].get("usedCapacity") or 0)
+        require(a1_used == 340, f"replenishmentOrder.complete failed to adjust shelf:a1.usedCapacity to 340, got {a1_used}")
 
     # Verify multi-reference shelfIds integrity on created stores/inventories when present
     if "store:s1" in records_by_key and "shelf:a1" in id_map and "shelf:a2" in id_map:
@@ -1130,6 +1134,10 @@ def _verify_journal_readback(
                 if isinstance(in_val, str) and in_val.strip():
                     expected_final_fields[akey][in_name] = in_val
             expected_audit.setdefault(akey, []).append((tstep["timeField"], tstep["subjectField"]))
+
+    if has_o1_complete and "storeInventory:inv1" in records_by_key:
+        expected_final_fields.setdefault("storeInventory:inv1", {})["status"] = "on_shelf"
+        expected_audit.setdefault("storeInventory:inv1", []).append(("restockedAt", "restockedBy"))
 
     for tkey, expected_map in expected_final_fields.items():
         if tkey not in records_by_key:

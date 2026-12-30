@@ -256,7 +256,7 @@ func TestVendorManagedInventoryDefinitionTool(t *testing.T) {
 	if err := bc.ValidateEntityActionEffectGraph(projected); err != nil {
 		t.Fatalf("ValidateEntityActionEffectGraph: %v", err)
 	}
-	// Verify replenishmentOrder.complete filters by orderId, emits adjust + restock (ver+1) + stockMovement + shelf adjust
+	// Verify replenishmentOrder.complete filters by orderId, emits adjust + restock (ver+1) + shelf adjust (no stockMovement CreateEffect insert)
 	var completeProg *scriptcontract.Program
 	for _, act := range byName["replenishmentOrder"].WriteRules.Actions {
 		if act.Key == "complete" && act.ScriptEffect != nil && act.ScriptEffect.BindScript != nil {
@@ -312,17 +312,19 @@ func TestVendorManagedInventoryDefinitionTool(t *testing.T) {
 		t.Fatalf("expected params.orderId=900 filter, got %#v", capturedOrderFilter)
 	}
 	compMuts, _ := compOut["mutations"].([]map[string]any)
-	if len(compMuts) != 4 {
-		t.Fatalf("expected 4 mutations (adjust + restock + stockMovement + shelf), got %d: %#v", len(compMuts), compOut["mutations"])
+	if len(compMuts) != 3 {
+		t.Fatalf("expected 3 mutations (adjust + restock + shelf), got %d: %#v", len(compMuts), compOut["mutations"])
 	}
 	if compMuts[1]["operation"] != "action" || compMuts[1]["action"] != "restock" || compMuts[1]["expectedVersion"] != "4" {
 		t.Fatalf("expected restock with expectedVersion=4 (ver+1), got %#v", compMuts[1])
 	}
-	if compMuts[2]["entity"] != "/inventory/stockMovement" || compMuts[2]["operation"] != "insert" {
-		t.Fatalf("expected stockMovement insert, got %#v", compMuts[2])
+	if compMuts[2]["entity"] != "/inventory/shelf" || compMuts[2]["adjustments"].([]map[string]any)[0]["delta"] != int64(10) {
+		t.Fatalf("expected shelf adjust clamped to remaining capacity 10, got %#v", compMuts[2])
 	}
-	if compMuts[3]["entity"] != "/inventory/shelf" || compMuts[3]["adjustments"].([]map[string]any)[0]["delta"] != int64(10) {
-		t.Fatalf("expected shelf adjust clamped to remaining capacity 10, got %#v", compMuts[3])
+	for _, m := range compMuts {
+		if m["entity"] == "/inventory/stockMovement" {
+			t.Fatalf("order-complete must not insert into CreateEffect-bearing stockMovement: %#v", m)
+		}
 	}
 
 	// Verify slice reference rules are preserved on store & storeInventory, and builtin blocks on consignmentNote
