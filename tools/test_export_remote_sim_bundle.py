@@ -99,10 +99,10 @@ class ExportRemoteSimBundleTests(unittest.TestCase):
                 self.assertIn("magic-sim-bundle/magicTest/applications/common/mqtt_transport.py", names)
                 self.assertIn("magic-sim-bundle/magicTest/load/run_load.py", names)
                 self.assertIn("magic-sim-bundle/magicTest/load/apm_client.py", names)
-                self.assertIn("magic-sim-bundle/magicPlatform/apps/models/device-management/package/package.zip", names)
-                self.assertIn("magic-sim-bundle/magicPlatform/apps/models/chess-room-booking/package/package.zip", names)
-                self.assertIn("magic-sim-bundle/magicPlatform/apps/models/vendor-managed-inventory/package/package.zip", names)
-                self.assertIn("magic-sim-bundle/magicPlatform/apps/models/member-loyalty/package/package.zip", names)
+                self.assertIn("magic-sim-bundle/magicPlatform/apps/model-apps/device-management/package/package.zip", names)
+                self.assertIn("magic-sim-bundle/magicPlatform/apps/model-apps/chess-room-booking/package/package.zip", names)
+                self.assertIn("magic-sim-bundle/magicPlatform/apps/model-apps/vendor-managed-inventory/package/package.zip", names)
+                self.assertIn("magic-sim-bundle/magicPlatform/apps/model-apps/member-loyalty/package/package.zip", names)
                 self.assertIn("magic-sim-bundle/magicPlatform/scripts/deployment-health.sh", names)
 
                 for forbidden_sub in ("__pycache__", ".pyc", "test_e2e_runtime.py", "test_simulator.py", "test_load.py", "validate.go.txt", "leaked.key", "/reports/", "/tests/", "unpacked"):

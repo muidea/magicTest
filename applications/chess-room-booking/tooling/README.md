@@ -9,7 +9,7 @@ python3 -B ~/codespace/magicTest/applications/chess-room-booking/tooling/package
 python3 -B ~/codespace/magicTest/applications/chess-room-booking/tooling/package_tool.py build \
   --output-dir /tmp/chess-room-booking-package-next
 python3 -B ~/codespace/magicTest/applications/chess-room-booking/tooling/package_tool.py inspect \
-  --package ~/dataspace/magicPlatform/apps/models/chess-room-booking/package/package.zip
+  --package ~/dataspace/magicPlatform/apps/model-apps/chess-room-booking/package/package.zip
 ```
 
 官方 Runner codec 通过 Go overlay 执行 Build／Parse／ParseUnpacked、确定性、24 页页面能力校验、双多文件 Go 功能块计算与公共 ORM Schema 预检；无数据库连接或正式发布证明。

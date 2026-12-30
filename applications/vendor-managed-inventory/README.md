@@ -1,6 +1,6 @@
 # 供应商库存与补货管理验证与生命周期套件（`vendor-managed-inventory`）
 
-本目录集中维护**供应商库存与补货管理**模拟应用的离线校验与构包脚本、安装部署适配、4 域分域模拟工具、MQTT 场景与 E2E 编排入口；权威模型定义、当前设计说明与候选包归档于 供应商库存与补货管理模型资产（`magicPlatform/apps/models/vendor-managed-inventory/README.md`）。合作伙伴与会员积分域已拆分为独立模拟应用 `member-loyalty`。
+本目录集中维护**供应商库存与补货管理**模拟应用的离线校验与构包脚本、安装部署适配、4 域分域模拟工具、MQTT 场景与 E2E 编排入口；权威模型定义、当前设计说明与候选包归档于 供应商库存与补货管理模型资产（`magicPlatform/apps/model-apps/vendor-managed-inventory/README.md`）。合作伙伴与会员积分域已拆分为独立模拟应用 `member-loyalty`。
 
 - 统一入口：[app_cli.py](app_cli.py) / 声明与适配：[app_spec.py](app_spec.py) / MQTT 场景：[mqtt_scenario.py](mqtt_scenario.py)
 - 底层工具：[tooling/package_tool.py](tooling/package_tool.py) · [tooling/package_codec_test.go.txt](tooling/package_codec_test.go.txt) · [tooling/simulation_tool.py](tooling/simulation_tool.py)

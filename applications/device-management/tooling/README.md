@@ -46,7 +46,7 @@ python3 -B ~/codespace/magicTest/applications/device-management/tooling/validate
 | [操作指南](simulator-usage.md) | 继续当前运行、新建运行、参数、产物及故障恢复 |
 | [分类改名样例](examples/category-rename.json) / [名称恢复样例](examples/category-restore.json) | 复制到自己的运行目录后，用update提交；包含修改前置值 |
 | [实现目录](simulator) | 配置、HTTP客户端、冻结计划、SQLite日志与执行器 |
-| 设计（`magicPlatform/apps/models/device-management/design/simulator-design.md`） / 验收要求（`magicPlatform/apps/models/device-management/design/data-integration-acceptance.md`） | 行为合同、已知缺口与完整应用验收范围 |
+| 设计（`magicPlatform/apps/model-apps/device-management/design/simulator-design.md`） / 验收要求（`magicPlatform/apps/model-apps/device-management/design/data-integration-acceptance.md`） | 行为合同、已知缺口与完整应用验收范围 |
 
 凭据和所有运行产物保存在本机独立状态目录，不要复制进本仓库。
 
@@ -77,6 +77,6 @@ python3 -I -m unittest discover \
   -s ~/codespace/magicTest/applications/device-management/tooling -p 'test_*.py'
 ```
 
-测试文件与工具相邻保留，便于现有导入和独立运行。正式模型包的来源和更新流程见模型包说明（`magicPlatform/apps/models/device-management/package/README.md`）。
+测试文件与工具相邻保留，便于现有导入和独立运行。正式模型包的来源和更新流程见模型包说明（`magicPlatform/apps/model-apps/device-management/package/README.md`）。
 
 [返回设备管理](../README.md)

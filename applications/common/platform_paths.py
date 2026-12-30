@@ -14,18 +14,18 @@ def _resolve_platform_candidate(path: Path | str | None) -> Path | None:
     if not path:
         return None
     candidate = Path(path).expanduser().resolve()
-    if (candidate / "apps/models").is_dir():
+    if (candidate / "apps/model-apps").is_dir():
         return candidate
     return None
 
 
 def resolve_platform_root(explicit: Path | str | None = None) -> Path:
-    """Locate magicPlatform checkout holding authoritative apps/models assets."""
+    """Locate magicPlatform checkout holding authoritative apps/model-apps assets."""
     if explicit:
         found = _resolve_platform_candidate(explicit)
         if found is not None:
             return found
-        raise FileNotFoundError(f"magicPlatform apps/models not found under {explicit}")
+        raise FileNotFoundError(f"magicPlatform apps/model-apps not found under {explicit}")
 
     for candidate in (
         os.environ.get("MAGICPLATFORM_ROOT"),
@@ -37,13 +37,13 @@ def resolve_platform_root(explicit: Path | str | None = None) -> Path:
         if found is not None:
             return found
     raise FileNotFoundError(
-        "magicPlatform apps/models not found; set MAGICPLATFORM_ROOT or checkout sibling magicPlatform/magicplatform"
+        "magicPlatform apps/model-apps not found; set MAGICPLATFORM_ROOT or checkout sibling magicPlatform/magicplatform"
     )
 
 
 def resolve_app_model_root(app_name: str, explicit: Path | str | None = None) -> Path:
-    """Locate apps/models/<app_name> inside magicPlatform."""
-    model_root = resolve_platform_root(explicit) / "apps/models" / app_name
+    """Locate apps/model-apps/<app_name> inside magicPlatform."""
+    model_root = resolve_platform_root(explicit) / "apps/model-apps" / app_name
     if not (model_root / "definition").is_dir():
         raise FileNotFoundError(f'authoritative model definition missing: {model_root / "definition"}')
     return model_root

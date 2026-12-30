@@ -1,6 +1,6 @@
 # 渠道会员积分中心验证与生命周期套件（`member-loyalty`）
 
-本目录集中维护**渠道会员积分中心**模拟应用的离线校验与构包脚本、安装部署适配、HTTP/MQTT 模拟工具与 E2E 编排入口；权威模型定义、当前设计说明与候选包归档于 渠道会员积分中心模型资产（`magicPlatform/apps/models/member-loyalty/README.md`）。本应用与 `vendor-managed-inventory` 仅通过外部业务编码（`externalStoreCode`/`externalOrderNo`）松耦合联动。
+本目录集中维护**渠道会员积分中心**模拟应用的离线校验与构包脚本、安装部署适配、HTTP/MQTT 模拟工具与 E2E 编排入口；权威模型定义、当前设计说明与候选包归档于 渠道会员积分中心模型资产（`magicPlatform/apps/model-apps/member-loyalty/README.md`）。本应用与 `vendor-managed-inventory` 仅通过外部业务编码（`externalStoreCode`/`externalOrderNo`）松耦合联动。
 
 - 统一入口：[app_cli.py](app_cli.py) / 声明与适配：[app_spec.py](app_spec.py) / MQTT 场景：[mqtt_scenario.py](mqtt_scenario.py)
 - 底层工具：[tooling/package_tool.py](tooling/package_tool.py) · [tooling/package_codec_test.go.txt](tooling/package_codec_test.go.txt) · [tooling/simulation_tool.py](tooling/simulation_tool.py)

@@ -351,9 +351,9 @@ def write_bundle(destination: Path, files: dict[str, bytes]):
     (destination / "SHA256SUMS").write_text(f"{checksum}  package.zip\n", encoding="utf-8")
     (destination / "README.md").write_text(
         "# 渠道会员积分中心候选模型包\n\n"
-        "- [package.zip](~/dataspace/magicPlatform/apps/models/member-loyalty/package/package.zip)\n"
-        "- [source-checks.json](~/dataspace/magicPlatform/apps/models/member-loyalty/package/source-checks.json)\n"
-        "- [schema-preflight.json](~/dataspace/magicPlatform/apps/models/member-loyalty/package/schema-preflight.json)\n",
+        "- [package.zip](package.zip)\n"
+        "- [source-checks.json](source-checks.json)\n"
+        "- [schema-preflight.json](schema-preflight.json)\n",
         encoding="utf-8",
     )
 

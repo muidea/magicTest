@@ -21,6 +21,6 @@
 
 完成后预期：location 3、category 1、device 1、telemetry 10、alarm 9、maintenance 0；告警 major 3／critical 2／minor 4，状态 open 9；设备在线率 0/1=0%，维护设备 0。最近告警仅显示 5 条不能当成告警总数。全部重放增量应为 0／0；同设备同时间改变指标必须冲突。acknowledge／resolve 后重试不得重置告警状态。所有期望仅在合法授权且可靠 effect 完成后核对。
 
-当前仅可运行[离线验证器](../../tooling/validate_threshold_candidate.py)。旧模拟器仍会创建告警，禁止将旧 backfill／collect 用于本场景；新的 telemetry-only 模式及可靠 effect 消费者仍待实现。分组检查与恢复、授权、隔离条件见自动告警设计（`magicPlatform/apps/models/device-management/design/threshold-alarms.md`）。
+当前仅可运行[离线验证器](../../tooling/validate_threshold_candidate.py)。旧模拟器仍会创建告警，禁止将旧 backfill／collect 用于本场景；新的 telemetry-only 模式及可靠 effect 消费者仍待实现。分组检查与恢复、授权、隔离条件见自动告警设计（`magicPlatform/apps/model-apps/device-management/design/threshold-alarms.md`）。
 
 [返回固定样例说明](../README.md)

@@ -21,7 +21,7 @@ import common.platform_paths as pp
 
 
 def _make_platform(root: Path) -> Path:
-    (root / "apps/models").mkdir(parents=True, exist_ok=True)
+    (root / "apps/model-apps").mkdir(parents=True, exist_ok=True)
     return root.resolve()
 
 
@@ -53,13 +53,13 @@ class PlatformPathsTests(unittest.TestCase):
                     self.assertEqual(pp.resolve_platform_root(), sibling_camel)
 
                 # 3. Sibling lowercase magicplatform beats ~/dataspace/magicPlatform.
-                (sibling_camel / "apps/models").rmdir()
+                (sibling_camel / "apps/model-apps").rmdir()
                 with mock.patch.dict(os.environ, {}, clear=False):
                     os.environ.pop("MAGICPLATFORM_ROOT", None)
                     self.assertEqual(pp.resolve_platform_root(), sibling_lower)
 
                 # 4. Fallback to ~/dataspace/magicPlatform when no sibling exists.
-                (sibling_lower / "apps/models").rmdir()
+                (sibling_lower / "apps/model-apps").rmdir()
                 with mock.patch.dict(os.environ, {}, clear=False):
                     os.environ.pop("MAGICPLATFORM_ROOT", None)
                     self.assertEqual(pp.resolve_platform_root(), legacy_home)

@@ -397,9 +397,9 @@ def write_bundle(destination, files):
     (destination / 'SHA256SUMS').write_text(f'{checksum}  package.zip\n')
     (destination / 'README.md').write_text(
         '# 棋牌室多商户预订候选模型包\n\n'
-        '- [package.zip](~/dataspace/magicPlatform/apps/models/chess-room-booking/package/package.zip)\n'
-        '- [source-checks.json](~/dataspace/magicPlatform/apps/models/chess-room-booking/package/source-checks.json)\n'
-        '- [schema-preflight.json](~/dataspace/magicPlatform/apps/models/chess-room-booking/package/schema-preflight.json)\n',
+        '- [package.zip](package.zip)\n'
+        '- [source-checks.json](source-checks.json)\n'
+        '- [schema-preflight.json](schema-preflight.json)\n',
         encoding='utf-8',
     )
 

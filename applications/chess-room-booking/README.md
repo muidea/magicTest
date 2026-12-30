@@ -1,6 +1,6 @@
 # 棋牌室多商户预订验证与生命周期套件（`chess-room-booking`）
 
-本目录集中维护**棋牌室多商户预订**模拟应用的合成夹具、准入合同快照、离线校验与构包脚本、安装部署适配、HTTP/MQTT 模拟工具与 E2E 编排入口；权威模型定义、当前设计说明与候选包归档于 棋牌室预订模型资产（`magicPlatform/apps/models/chess-room-booking/README.md`）。
+本目录集中维护**棋牌室多商户预订**模拟应用的合成夹具、准入合同快照、离线校验与构包脚本、安装部署适配、HTTP/MQTT 模拟工具与 E2E 编排入口；权威模型定义、当前设计说明与候选包归档于 棋牌室预订模型资产（`magicPlatform/apps/model-apps/chess-room-booking/README.md`）。
 
 - 统一入口：[app_cli.py](app_cli.py) / 声明与适配：[app_spec.py](app_spec.py) / MQTT 场景：[mqtt_scenario.py](mqtt_scenario.py)
 - 夹具与工具文档：[fixtures/README.md](fixtures/README.md) · [tooling/README.md](tooling/README.md)

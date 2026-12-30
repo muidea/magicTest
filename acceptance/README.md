@@ -10,7 +10,7 @@
 - [卸载中断恢复 Runbook](uninstall-interruption-runbook.md)：`F033-003` 独立卸载中断恢复夹具与检核边界。
 - [脚本复用要求](test-reuse-map.md)、[资产清单](../regression/inventory.json)和[只读导航](../regression_inventory.py)：定位候选入口、已复核范围与缺口，不代表脚本已就绪或业务已通过。
 - [报告与生成工具](../tools/platform_acceptance.py)：默认按 `standard` 判定，`abnormal` 与 `special` 各自单列，`catalogCoverage` 始终保留完整目录覆盖情况；通过正向常规不能冒充异常或整体通过。
-- [设备管理应用验证套件](../applications/device-management/README.md)与[棋牌室预订应用验证套件](../applications/chess-room-booking/README.md)：各自维护应用夹具、模拟器与 Live E2E 脚本，权威定义位于模型应用资产目录（`magicPlatform/apps/models/README.md`）。
+- [设备管理应用验证套件](../applications/device-management/README.md)与[棋牌室预订应用验证套件](../applications/chess-room-booking/README.md)：各自维护应用夹具、模拟器与 Live E2E 脚本，权威定义位于模型应用资产目录（`magicPlatform/apps/model-apps/README.md`）。
 
 全部步骤、预期及必要性只维护在目录中，表格和专项清单不得复制成另一套手工正文。外部条件不足不阻断常规完成；常规脚本、夹具或正式合同缺失仍须受阻，不得通过移组或静默跳过取得通过。
 

@@ -643,7 +643,7 @@ def preview_endpoint_authority(
 
 
 def package_zip_path(platform_root: Path, app_key: str) -> Path:
-    return platform_root / "apps/models" / app_key / "package/package.zip"
+    return platform_root / "apps/model-apps" / app_key / "package/package.zip"
 
 
 def package_sha256(zip_path: Path) -> str:

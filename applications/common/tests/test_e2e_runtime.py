@@ -46,10 +46,10 @@ class AppsE2ERuntimeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="apps-e2e-badpkg-") as temp:
             fake_platform = Path(temp) / "magicPlatform"
             shutil.copytree(
-                real_platform / "apps/models/device-management/definition",
-                fake_platform / "apps/models/device-management/definition",
+                real_platform / "apps/model-apps/device-management/definition",
+                fake_platform / "apps/model-apps/device-management/definition",
             )
-            pkg_dir = fake_platform / "apps/models/device-management/package"
+            pkg_dir = fake_platform / "apps/model-apps/device-management/package"
             pkg_dir.mkdir(parents=True)
             (pkg_dir / "package.zip").write_bytes(b"not-a-valid-bundle")
             (pkg_dir / "SHA256SUMS").write_text("0" * 64 + "  package.zip\n", encoding="utf-8")

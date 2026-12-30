@@ -6,7 +6,7 @@
 
 后文 fixed-v1／A/B/C 数据及 oracle 保留原定义；current-window-v1 属于现场 V2 模拟器。三种数据场景的时间窗口、记录数及告警来源不得混用；新版阈值样例不覆盖原全功能验收。
 
-状态：模型正式包已归档至模型应用资产（`magicPlatform/apps/models/device-management/README.md`）；下列A/B/C固定样例保留原字节供离线回归。离线逻辑数据、正式GET导出适配器及回读规范化/ID映射工具已有源码和离线回归；受控样例初始化、实际全量owner导出、未知恢复、精确清理和带数据Live仍待验证。所有记录为虚构验收样例，不是实际设备或人员历史。见当前就绪清单（`magicPlatform/apps/models/device-management/design/package-readiness.md`）。
+状态：模型正式包已归档至模型应用资产（`magicPlatform/apps/model-apps/device-management/README.md`）；下列A/B/C固定样例保留原字节供离线回归。离线逻辑数据、正式GET导出适配器及回读规范化/ID映射工具已有源码和离线回归；受控样例初始化、实际全量owner导出、未知恢复、精确清理和带数据Live仍待验证。所有记录为虚构验收样例，不是实际设备或人员历史。见当前就绪清单（`magicPlatform/apps/model-apps/device-management/design/package-readiness.md`）。
 
 ## 产物
 
