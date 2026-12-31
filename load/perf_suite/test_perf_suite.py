@@ -241,7 +241,8 @@ class PerfSuiteAndPgApmTests(unittest.TestCase):
                 json.dumps({
                     "stages": [{
                         "concurrency": 4, "qps": 50.0, "totalRequests": 1000, "failedRequests": 900,
-                        "bizErrorCount": 0, "httpStatusCounts": {"200": 100, "429": 900},
+                        "httpStatusCounts": {"200": 100, "429": 900},
+                        "businessErrorCodes": {},
                         "transportErrors": {}, "latencyMs": {"p50": 1.2, "p95": 1.5, "p99": 2.9},
                     }]
                 }),
@@ -252,9 +253,23 @@ class PerfSuiteAndPgApmTests(unittest.TestCase):
             (err_dir / "report.json").write_text(
                 json.dumps({
                     "stages": [{
-                        "concurrency": 4, "qps": 100.0, "totalRequests": 100, "failedRequests": 5,
-                        "bizErrorCount": 0, "httpStatusCounts": {"200": 95, "500": 5},
-                        "transportErrors": {}, "latencyMs": {"p50": 2.0, "p95": 4.0, "p99": 8.0},
+                        "concurrency": 4, "qps": 100.0, "totalRequests": 100, "failedRequests": 22,
+                        "httpStatusCounts": {"200": 93, "500": 5},
+                        "businessErrorCodes": {"5": 12, "6": 3},
+                        "transportErrors": {"TimeoutError": 2},
+                        "latencyMs": {"p50": 2.0, "p95": 4.0, "p99": 8.0},
+                    }]
+                }),
+                encoding="utf-8",
+            )
+            gzip_dir = root / "cur" / "03b-apps-runtime-read-gzip"
+            gzip_dir.mkdir(parents=True)
+            (gzip_dir / "report.json").write_text(
+                json.dumps({
+                    "stages": [{
+                        "concurrency": 8, "qps": 390.0, "totalRequests": 100, "failedRequests": 4,
+                        "bizErrorCount": 4, "httpStatusCounts": {"200": 100},
+                        "latencyMs": {"p50": 9.0, "p95": 16.0, "p99": 19.0},
                     }]
                 }),
                 encoding="utf-8",
@@ -263,11 +278,19 @@ class PerfSuiteAndPgApmTests(unittest.TestCase):
             by_name = {r["scenario"]: r for r in summary2["scenarios"]}
             self.assertEqual(by_name["05-gateway-device-read"]["http429Requests"], 900)
             self.assertEqual(by_name["05-gateway-device-read"]["unexpectedFailures"], 0)
-            self.assertEqual(by_name["02-public-branding"]["unexpectedFailures"], 5)
+            self.assertEqual(by_name["05-gateway-device-read"]["bizErrors"], 0)
+            self.assertEqual(by_name["05-gateway-device-read"]["transportErrors"], 0)
+            self.assertEqual(by_name["02-public-branding"]["bizErrors"], 15)
+            self.assertEqual(by_name["02-public-branding"]["transportErrors"], 2)
+            self.assertEqual(by_name["02-public-branding"]["unexpectedFailures"], 22)
+            self.assertEqual(by_name["03b-apps-runtime-read-gzip"]["bizErrors"], 4)
+            self.assertEqual(by_name["03b-apps-runtime-read-gzip"]["transportErrors"], 0)
+            self.assertEqual(by_name["03b-apps-runtime-read-gzip"]["unexpectedFailures"], 4)
             md2 = summarize_suite.render_markdown(summary2)
             self.assertIn("非预期失败/总请求", md2)
             self.assertIn("0/1000 (429: 900)", md2)
-            self.assertIn("5/100", md2)
+            self.assertIn("22/100", md2)
+            self.assertIn("4/100", md2)
 
     def test_perf_suite_and_pg_apm_no_hardcoded_host_or_secrets(self) -> None:
         banned = re.compile(r"192\.168\.13\.47|yuxiang@123|Supos1304|sk_[A-Za-z0-9]{8,}|/home/fedquery|20261229|20261230|ns_320e00e73a7d24a9")

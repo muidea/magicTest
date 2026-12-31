@@ -23,6 +23,19 @@ DEFAULT_SCENARIOS = (
 )
 
 
+def _stage_biz_errors(stage: dict[str, Any]) -> int:
+    if stage.get("bizErrorCount") is not None:
+        return int(stage["bizErrorCount"])
+    return sum(int(v) for v in (stage.get("businessErrorCodes") or {}).values())
+
+
+def _stage_transport_errors(stage: dict[str, Any]) -> int:
+    raw = stage.get("transportErrors")
+    if isinstance(raw, dict):
+        return sum(int(v) for v in raw.values())
+    return int(raw or 0)
+
+
 def _extract_scenario_summary(report_path: Path) -> dict[str, Any] | None:
     if not report_path.is_file():
         return None
@@ -33,8 +46,8 @@ def _extract_scenario_summary(report_path: Path) -> dict[str, Any] | None:
     best = max(stages, key=lambda s: float(s.get("qps") or 0.0))
     failed_requests = sum(int(s.get("failedRequests") or 0) for s in stages)
     http_429_requests = sum(int((s.get("httpStatusCounts") or {}).get("429") or 0) for s in stages)
-    biz_errors = sum(int(s.get("bizErrorCount") or 0) for s in stages)
-    transport_errors = sum(sum(int(v) for v in (s.get("transportErrors") or {}).values()) for s in stages)
+    biz_errors = sum(_stage_biz_errors(s) for s in stages)
+    transport_errors = sum(_stage_transport_errors(s) for s in stages)
     unexpected_failures = max(0, failed_requests - http_429_requests)
     return {
         "scenario": report_path.parent.name,
