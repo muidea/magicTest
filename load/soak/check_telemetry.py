@@ -18,6 +18,19 @@ def summarize_telemetry(state_dir: Path) -> str:
 
     lines_out.append("FILES: " + str(sorted(p.name for p in base.iterdir())))
 
+    live_path = base / "live_status.json"
+    if live_path.is_file():
+        ls = json.loads(live_path.read_text(encoding="utf-8"))
+        lines_out.append(
+            f"LIVE_STATUS: pid={ls.get('pid')} state={ls.get('state')} "
+            f"elapsed={ls.get('elapsedSeconds')}/{ls.get('targetDurationSeconds')}s ({ls.get('progressPct')}%) "
+            f"tot={ls.get('totalRequests')} avgRps={ls.get('avgRps')} "
+            f"s4xx={ls.get('s4xxUnexpected')} s5xx={ls.get('s5xxUnexpected')} "
+            f"transport={ls.get('transportErrors')} ssi={ls.get('ssiConflicts')} nonSsi={ls.get('nonSsiAppErrors')} "
+            f"tokRefresh={ls.get('tokenRefreshes')}/{ls.get('tokenRefreshFailures')} "
+            f"pulses={ls.get('pulsesCompleted')} abort={ls.get('abortReason')}"
+        )
+
     samples_path = base / "samples.jsonl"
     samples = [json.loads(l) for l in samples_path.read_text(encoding="utf-8").splitlines() if l.strip()] if samples_path.exists() else []
     lines_out.append(f"SAMPLES_COUNT={len(samples)}")
@@ -31,7 +44,8 @@ def summarize_telemetry(state_dir: Path) -> str:
             f"p95ms={p.get('traefikP95Ms')} p99ms={p.get('traefikP99Ms')} "
             f"gw5xx={p.get('traefikGw5xx5m')} deadlocks={p.get('pgDeadlocksTotal')} "
             f"diskGB={round((h.get('rootFreeBytes') or 0)/1e9, 2)} "
-            f"pgStates={h.get('pgActivityStates')} longIdle={h.get('pgLongIdleInTxCount')} "
+            + (f"pgDataGB={round(h['pgDataFreeBytes']/1e9, 2)} " if h.get("pgDataFreeBytes") is not None else "")
+            + f"pgStates={h.get('pgActivityStates')} longIdle={h.get('pgLongIdleInTxCount')} "
             f"logMB={round((h.get('dockerContainerLogsBytes') or 0)/1048576, 2)} "
             f"restarts={sum(v.get('restartCount', 0) for v in cs.values())} "
             f"oom={any(v.get('oomKilled', False) for v in cs.values())} "

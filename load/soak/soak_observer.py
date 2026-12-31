@@ -44,6 +44,8 @@ def run(cmd):
     return subprocess.check_output(cmd, text=True)
 
 df_out = run(["df", "-B1", "/"]).strip().splitlines()[-1].split()
+pg_mount = run(["docker", "inspect", "postgres", "--format", '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Source}}{{end}}{{end}}']).strip() or "/"
+pg_df_out = run(["df", "-B1", pg_mount]).strip().splitlines()[-1].split()
 du_out = run(["du", "-sb", "/var/lib/docker/containers"]).strip().split()[0]
 
 insp_raw = run(["docker", "inspect", *""" + repr(list(CONTAINERS)) + r"""])
@@ -102,6 +104,11 @@ print(json.dumps({
     "rootUsedBytes": int(df_out[2]),
     "rootFreeBytes": int(df_out[3]),
     "rootUsedPct": df_out[4],
+    "pgDataMount": pg_df_out[5] if len(pg_df_out) >= 6 else pg_mount,
+    "pgDataTotalBytes": int(pg_df_out[1]),
+    "pgDataUsedBytes": int(pg_df_out[2]),
+    "pgDataFreeBytes": int(pg_df_out[3]),
+    "pgDataUsedPct": pg_df_out[4],
     "dockerContainerLogsBytes": int(du_out),
     "containers": insp,
     "dockerStats": stats,
@@ -125,22 +132,51 @@ def _collect_ssh_telemetry(
 ) -> dict[str, Any]:
     import pexpect  # lazy import so offline unit tests work without pexpect
     cmd = f"ssh -o StrictHostKeyChecking=no -o ConnectTimeout=10 {ssh_user}@{host} bash -s"
-    child = pexpect.spawn(cmd, timeout=35, encoding="utf-8")
-    try:
-        idx = child.expect([r"[Pp]assword:", pexpect.EOF, pexpect.TIMEOUT])
-        if idx == 0:
-            child.sendline(pw)
-            child.send(_build_remote_inspect_sh(apps_db=apps_db))
-            child.sendeof()
-            child.expect(pexpect.EOF)
-        raw = child.before or ""
-        for line in reversed(raw.splitlines()):
-            s = line.strip()
-            if s.startswith("{") and s.endswith("}"):
-                return json.loads(s)
-        raise RuntimeError(f"Failed to parse SSH telemetry JSON (tail={raw[-300:]!r})")
-    finally:
-        child.close()
+    last_exc: Exception | None = None
+    for attempt in range(2):
+        child = pexpect.spawn(cmd, timeout=45, encoding="utf-8")
+        try:
+            idx = child.expect([r"[Pp]assword:", pexpect.EOF, pexpect.TIMEOUT])
+            if idx == 0:
+                child.sendline(pw)
+                child.send(_build_remote_inspect_sh(apps_db=apps_db))
+                child.sendeof()
+                child.expect(pexpect.EOF)
+            elif idx == 2:
+                raise RuntimeError("SSH telemetry timed out waiting for password prompt")
+            raw = child.before or ""
+            for line in reversed(raw.splitlines()):
+                s = line.strip()
+                if s.startswith("{") and s.endswith("}"):
+                    return json.loads(s)
+            raise RuntimeError(f"Failed to parse SSH telemetry JSON (tail={raw[-300:]!r})")
+        except (pexpect.TIMEOUT, pexpect.EOF, RuntimeError) as exc:
+            last_exc = exc
+            if attempt == 0:
+                time.sleep(2.0)
+                continue
+        finally:
+            child.close()
+    assert last_exc is not None
+    raise last_exc
+
+
+def evaluate_circuit_breaker(ssh_data: dict[str, Any]) -> list[str]:
+    """Evaluate disk, container restart/OOM, and liveness circuit breaker rules."""
+    abort_reasons: list[str] = []
+    free_bytes = int(ssh_data.get("rootFreeBytes") or 0)
+    if free_bytes < 5 * 1024**3:
+        abort_reasons.append(f"disk_free_below_5GiB:{free_bytes}")
+    if "pgDataFreeBytes" in ssh_data and ssh_data.get("pgDataFreeBytes") is not None:
+        pg_free_bytes = int(ssh_data["pgDataFreeBytes"])
+        if pg_free_bytes < 5 * 1024**3:
+            abort_reasons.append(f"pg_data_disk_free_below_5GiB:{pg_free_bytes}")
+    for cname, info in (ssh_data.get("containers") or {}).items():
+        if int(info.get("restartCount") or 0) > 0 or bool(info.get("oomKilled")):
+            abort_reasons.append(f"container_restart_or_oom:{cname}")
+        if not info.get("running"):
+            abort_reasons.append(f"container_not_running:{cname}")
+    return abort_reasons
 
 
 def _collect_prom_telemetry(client: PrometheusClient, now_ts: float) -> dict[str, Any]:
@@ -209,15 +245,7 @@ def collect_sample(
     prom_data = _collect_prom_telemetry(prom, now_ts)
     ssh_data = _collect_ssh_telemetry(target_ip, ssh_pw, ssh_user=ssh_user, apps_db=apps_db)
 
-    abort_reasons: list[str] = []
-    free_bytes = int(ssh_data.get("rootFreeBytes") or 0)
-    if free_bytes < 5 * 1024**3:
-        abort_reasons.append(f"disk_free_below_5GiB:{free_bytes}")
-    for cname, info in (ssh_data.get("containers") or {}).items():
-        if int(info.get("restartCount") or 0) > 0 or bool(info.get("oomKilled")):
-            abort_reasons.append(f"container_restart_or_oom:{cname}")
-        if not info.get("running"):
-            abort_reasons.append(f"container_not_running:{cname}")
+    abort_reasons = evaluate_circuit_breaker(ssh_data)
 
     sample = {
         "ts": round(now_ts, 3),

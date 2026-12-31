@@ -59,6 +59,7 @@ GATEWAY_SERVICE_TO_APP: dict[str, str] = {
 
 DEFAULT_SUBSCRIBER_ACCOUNT = "soak-gw-subscriber"
 DEFAULT_ROLE_TEMPLATES = ("builtin-portal-base", "builtin-portal-services")
+DEFAULT_LEASE_TERM_DAYS = 30
 DESIRED_SCOPES = (
     "openid profile "
     "magicrunner.usage.apps.runtime.read "
@@ -111,6 +112,7 @@ def _ensure_subscriber_gateway_keys(
     timeout: int,
     subscriber_account: str = DEFAULT_SUBSCRIBER_ACCOUNT,
     subscriber_role_templates: tuple[str, ...] = DEFAULT_ROLE_TEMPLATES,
+    lease_term_days: int = DEFAULT_LEASE_TERM_DAYS,
 ) -> dict[str, dict[str, Any]]:
     sub_pw_path = secrets_dir / f"{subscriber_account}.password"
     accounts = dr._list_all_pages(admin_session, f"/api/v1/web/proxy/cas/namespaces/{namespace}/accounts/")
@@ -173,7 +175,7 @@ def _ensure_subscriber_gateway_keys(
             sub_res = sub_session.proxy_json(
                 "POST",
                 "/api/v1/web/proxy/portal/service/subscriptions/",
-                payload={"requestId": req_id, "service": svc_id, "leaseTerm": 7},
+                payload={"requestId": req_id, "service": svc_id, "leaseTerm": int(lease_term_days)},
             )
             outcome = sub_res.get("value") or {}
             if outcome.get("phase") not in (None, "complete"):
@@ -254,6 +256,12 @@ def main(argv: list[str] | None = None) -> int:
         default=",".join(DEFAULT_ROLE_TEMPLATES),
         help="Comma-separated CAS builtin role template keys for portal subscriber",
     )
+    parser.add_argument(
+        "--lease-term-days",
+        type=int,
+        default=DEFAULT_LEASE_TERM_DAYS,
+        help="Portal subscription lease term in days (default: 30; must exceed soak duration)",
+    )
     parser.add_argument("--timeout", type=int, default=30)
     parser.add_argument(
         "--refresh-only",
@@ -261,6 +269,8 @@ def main(argv: list[str] | None = None) -> int:
         help="Refresh all 4 operator tokens rapidly via PKCE using cached clientIds & local passwords",
     )
     args = parser.parse_args(argv)
+    if args.lease_term_days < 1:
+        raise ValueError(f"--lease-term-days must be >= 1, got {args.lease_term_days}")
 
     os.environ["MAGICTEST_TARGET_ADDRESS"] = args.target_address
     from common import deploy_runtime as dr
@@ -334,6 +344,7 @@ def main(argv: list[str] | None = None) -> int:
         timeout=args.timeout,
         subscriber_account=args.subscriber_account,
         subscriber_role_templates=tuple(x.strip() for x in args.role_templates.split(",") if x.strip()),
+        lease_term_days=args.lease_term_days,
     )
 
     existing_clients = dr._list_all_pages(admin_session, f"/api/v1/web/proxy/cas/namespaces/{args.namespace}/oauth/clients/")
@@ -461,6 +472,7 @@ def main(argv: list[str] | None = None) -> int:
         "namespace": args.namespace,
         "subscriberAccount": args.subscriber_account,
         "roleTemplates": [x.strip() for x in args.role_templates.split(",") if x.strip()],
+        "leaseTermDays": int(args.lease_term_days),
         "provisionedAtUtc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "lastRefreshUtc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "minTokenTtlSeconds": min_ttl,

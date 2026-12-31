@@ -16,7 +16,7 @@ MAGICTEST_DIR = Path(__file__).resolve().parents[2]
 if str(MAGICTEST_DIR) not in sys.path:
     sys.path.insert(0, str(MAGICTEST_DIR))
 
-from load.soak import check_telemetry, soak_common, soak_report  # noqa: E402
+from load.soak import check_telemetry, soak_common, soak_observer, soak_provision, soak_report  # noqa: E402
 
 
 class SoakSuiteTests(unittest.TestCase):
@@ -86,6 +86,10 @@ class SoakSuiteTests(unittest.TestCase):
                         "rootTotalBytes": 50 * 1024**3,
                         "rootUsedBytes": 20 * 1024**3 + idx * 10 * 1024**2,
                         "rootFreeBytes": 30 * 1024**3 - idx * 10 * 1024**2,
+                        "pgDataMount": "/pgdata",
+                        "pgDataTotalBytes": 500 * 1024**3,
+                        "pgDataUsedBytes": 20 * 1024**3 + idx * 25 * 1024**2,
+                        "pgDataFreeBytes": 480 * 1024**3 - idx * 25 * 1024**2,
                         "dockerContainerLogsBytes": 1024**2 * (idx + 1),
                         "pgDbSizesBytes": {
                             "magicplatform_db": (30 + idx * 5) * 1024**2,
@@ -111,23 +115,79 @@ class SoakSuiteTests(unittest.TestCase):
             (state / "telemetry/reconcile.jsonl").write_text(
                 json.dumps({"allPassed": True, "failures": []}) + "\n", encoding="utf-8"
             )
+            (state / "telemetry/live_status.json").write_text(
+                json.dumps({
+                    "pid": 12345,
+                    "state": "running",
+                    "elapsedSeconds": 60.0,
+                    "targetDurationSeconds": 604800,
+                    "progressPct": 0.01,
+                    "totalRequests": 10000,
+                    "avgRps": 166.7,
+                    "s4xxUnexpected": 0,
+                    "s5xxUnexpected": 0,
+                    "transportErrors": 0,
+                    "ssiConflicts": 1,
+                    "nonSsiAppErrors": 0,
+                    "tokenRefreshes": 1,
+                    "tokenRefreshFailures": 0,
+                    "pulsesCompleted": 0,
+                    "abortReason": None,
+                }),
+                encoding="utf-8",
+            )
 
             rep = soak_report.analyze(state)
             self.assertTrue(rep["gates"]["overallGo"])
             self.assertAlmostEqual(rep["resources"]["pgDbSlopeMiBPerHour"], 25.0, places=1)
+            self.assertAlmostEqual(rep["resources"]["pgDataSlopeMiBPerHour"], 25.0, places=1)
+            self.assertIsNotNone(rep["resources"]["projected7dUsedPct"])
+            self.assertIsNotNone(rep["resources"]["projected7dPgDataUsedPct"])
             rep["targetLabel"] = "https://panel.example.test/portal/ (10.0.0.10)"
             md = soak_report.render_markdown(rep, "unit-test")
             self.assertIn("10.0.0.10", md)
             self.assertIn("PASS", md)
+            self.assertIn("/pgdata", md)
+            self.assertIn("7 天后", md)
             self.assertNotIn("192.168.13.47", md)
+
+            # 7-day verdict wording
+            rep["summary"]["elapsedSeconds"] = 604800.0
+            md_7d = soak_report.render_markdown(rep, "7d-soak")
+            self.assertIn("通过全部长期稳定性验收门禁", md_7d)
+            self.assertNotIn("Phase 2", md_7d)
 
             # check_telemetry smoke
             summary = check_telemetry.summarize_telemetry(state)
             self.assertIn("SAMPLES_COUNT=3", summary)
             self.assertIn("RECONCILE_COUNT=1 passed=1/1", summary)
+            self.assertIn("LIVE_STATUS:", summary)
+            self.assertIn("pgDataGB=", summary)
+
+    def test_soak_7d_hardening_helpers(self) -> None:
+        self.assertEqual(soak_provision.DEFAULT_LEASE_TERM_DAYS, 30)
+        sh = soak_observer._build_remote_inspect_sh()
+        self.assertIn("pgDataFreeBytes", sh)
+        self.assertIn("pgDataMount", sh)
+
+        ok_data = {
+            "rootFreeBytes": 10 * 1024**3,
+            "pgDataFreeBytes": 100 * 1024**3,
+            "containers": {"magicbase": {"running": True, "restartCount": 0, "oomKilled": False}},
+        }
+        self.assertEqual(soak_observer.evaluate_circuit_breaker(ok_data), [])
+
+        low_pg = dict(ok_data, pgDataFreeBytes=2 * 1024**3)
+        reasons = soak_observer.evaluate_circuit_breaker(low_pg)
+        self.assertEqual(len(reasons), 1)
+        self.assertTrue(reasons[0].startswith("pg_data_disk_free_below_5GiB:"))
 
     def test_soak_cli_help_flags(self) -> None:
         soak_dir = MAGICTEST_DIR / "load/soak"
+        expected_flags = {
+            "soak_provision.py": "--lease-term-days",
+            "soak_runner.py": "--gw-per-svc-rps",
+        }
         for name in (
             "soak_provision.py",
             "soak_preflight.py",
@@ -145,6 +205,8 @@ class SoakSuiteTests(unittest.TestCase):
             )
             self.assertEqual(res.returncode, 0, msg=f"{name} --help failed: {res.stderr}")
             self.assertIn("--state-dir", res.stdout, msg=f"{name} missing --state-dir")
+            if name in expected_flags:
+                self.assertIn(expected_flags[name], res.stdout, msg=f"{name} missing {expected_flags[name]}")
 
     def test_soak_no_hardcoded_host_or_secrets(self) -> None:
         soak_dir = MAGICTEST_DIR / "load/soak"

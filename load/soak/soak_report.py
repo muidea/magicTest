@@ -163,6 +163,29 @@ def analyze(state_dir: Path) -> dict[str, Any]:
     root_used_gib = round(float(last_host.get("rootUsedBytes") or 0) / (1024**3), 2)
     proj_24h_used_gib = round(root_used_gib + max(0.0, disk_slope_mib_h) * 24.0 / 1024.0, 2)
     proj_24h_pct = round((proj_24h_used_gib / root_total_gib) * 100.0, 2) if root_total_gib > 0 else None
+    proj_7d_used_gib = round(root_used_gib + max(0.0, disk_slope_mib_h) * 168.0 / 1024.0, 2)
+    proj_7d_pct = round((proj_7d_used_gib / root_total_gib) * 100.0, 2) if root_total_gib > 0 else None
+
+    pg_data_pts = [
+        (s["ts"] - t0_s, float(s["host"]["pgDataUsedBytes"]) / (1024**2))
+        for s in samples
+        if s.get("host", {}).get("pgDataUsedBytes") is not None
+    ]
+    pg_data_mount = last_host.get("pgDataMount")
+    pg_data_total_gib = round(float(last_host["pgDataTotalBytes"]) / (1024**3), 2) if last_host.get("pgDataTotalBytes") is not None else None
+    pg_data_used_gib = round(float(last_host["pgDataUsedBytes"]) / (1024**3), 2) if last_host.get("pgDataUsedBytes") is not None else None
+    pg_data_free_gib = round(float(last_host["pgDataFreeBytes"]) / (1024**3), 2) if last_host.get("pgDataFreeBytes") is not None else None
+    pg_data_slope_mib_h = (_linear_slope_per_hour(pg_data_pts) or 0.0) if pg_data_pts else None
+    proj_7d_pg_data_used_gib = (
+        round(pg_data_used_gib + max(0.0, pg_data_slope_mib_h) * 168.0 / 1024.0, 2)
+        if pg_data_used_gib is not None and pg_data_slope_mib_h is not None
+        else None
+    )
+    proj_7d_pg_data_pct = (
+        round((proj_7d_pg_data_used_gib / pg_data_total_gib) * 100.0, 2)
+        if proj_7d_pg_data_used_gib is not None and pg_data_total_gib and pg_data_total_gib > 0
+        else None
+    )
 
     max_restarts = max(
         (int(info.get("restartCount") or 0) for s in samples for info in (s.get("host", {}).get("containers") or {}).values()),
@@ -243,6 +266,15 @@ def analyze(state_dir: Path) -> dict[str, Any]:
             "dockerLogSlopeMiBPerHour": log_slope_mib_h,
             "projected24hUsedGiB": proj_24h_used_gib,
             "projected24hUsedPct": proj_24h_pct,
+            "projected7dUsedGiB": proj_7d_used_gib,
+            "projected7dUsedPct": proj_7d_pct,
+            "pgDataMount": pg_data_mount,
+            "pgDataTotalGiB": pg_data_total_gib,
+            "pgDataUsedGiB": pg_data_used_gib,
+            "pgDataFreeGiB": pg_data_free_gib,
+            "pgDataSlopeMiBPerHour": pg_data_slope_mib_h,
+            "projected7dPgDataUsedGiB": proj_7d_pg_data_used_gib,
+            "projected7dPgDataUsedPct": proj_7d_pg_data_pct,
             "maxRestarts": max_restarts,
             "anyOom": any_oom,
             "maxPgDeadlocks": max_deadlocks,
@@ -270,7 +302,10 @@ def render_markdown(rep: dict[str, Any], phase_label: str) -> str:
     res = rep["resources"]
     g = rep["gates"]
     rec = rep["reconcile"]
-    verdict = "**GO（通过全部校准门槛，可放行 Phase 2 12–24h 无人值守长跑）**" if g["overallGo"] else "**NO-GO（存在未达标门禁项，需排查后再进入 Phase 2）**"
+    if float(s.get("elapsedSeconds") or 0.0) >= 43200.0:
+        verdict = "**GO（通过全部长期稳定性验收门禁）**" if g["overallGo"] else "**NO-GO（存在未达标门禁项，需排查分析）**"
+    else:
+        verdict = "**GO（通过全部校准门槛，可放行 Phase 2 12–24h 无人值守长跑）**" if g["overallGo"] else "**NO-GO（存在未达标门禁项，需排查后再进入 Phase 2）**"
 
     ssi_conflicts = int(s.get("ssiConflicts") or 0)
     ssi_rate_pct = (ssi_conflicts / max(1, s["totalRequests"])) * 100.0
@@ -332,7 +367,14 @@ def render_markdown(rep: dict[str, Any], phase_label: str) -> str:
         "## 4. 主机 CPU、容器内存斜率与 PostgreSQL / 磁盘增长外推",
         "",
         f"- **Host CPU**：均值 **`{res['hostCpuAvgPct']}%`**，峰值 **`{res['hostCpuPeakPct']}%`**（目标稳态档位 `25%–40%`）。",
-        f"- **磁盘与增速外推**：当前 `/` 已用 `{res['rootUsedGiB']} / {res['rootTotalGiB']} GiB`（剩余 `{res['rootFreeGiB']} GiB`）；整机磁盘增速 `{res['diskSlopeMiBPerHour']} MiB/h`，PG 数据库合计增速 `{res['pgDbSlopeMiBPerHour']} MiB/h`，Docker 容器日志增速 `{res['dockerLogSlopeMiBPerHour']} MiB/h`；外推 **24 小时后 `/` 占用 `{res['projected24hUsedGiB']} GiB`（`{res['projected24hUsedPct']}%`）**。",
+        f"- **磁盘与增速外推**：当前 `/` 已用 `{res['rootUsedGiB']} / {res['rootTotalGiB']} GiB`（剩余 `{res['rootFreeGiB']} GiB`）；整机磁盘增速 `{res['diskSlopeMiBPerHour']} MiB/h`，PG 数据库合计增速 `{res['pgDbSlopeMiBPerHour']} MiB/h`，Docker 容器日志增速 `{res['dockerLogSlopeMiBPerHour']} MiB/h`；外推 **24 小时后 `/` 占用 `{res['projected24hUsedGiB']} GiB`（`{res['projected24hUsedPct']}%`）**、**7 天后 `/` 占用 `{res.get('projected7dUsedGiB')} GiB`（`{res.get('projected7dUsedPct')}%`）**。",
+        *(
+            [
+                f"- **PG 数据分区（`{res['pgDataMount']}`）**：已用 `{res['pgDataUsedGiB']} / {res['pgDataTotalGiB']} GiB`（剩余 `{res['pgDataFreeGiB']} GiB`），增速 `{res['pgDataSlopeMiBPerHour']} MiB/h`，外推 **7 天后占用 `{res['projected7dPgDataUsedGiB']} GiB`（`{res['projected7dPgDataUsedPct']}%`）**。"
+            ]
+            if res.get("pgDataTotalGiB") is not None
+            else []
+        ),
         f"- **PG 应用库元组统计（末次快照）**：`n_live_tup={res['finalPgTuples'].get('live')}`、`n_dead_tup={res['finalPgTuples'].get('dead')}`、`autovacuum_count={res['finalPgTuples'].get('autovacuumCount')}`。",
         "",
         "| 容器名称 | 初始内存 (MiB) | 结束内存 (MiB) | 峰值内存 (MiB) | 线性趋势斜率 (MiB/h) |",

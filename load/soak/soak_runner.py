@@ -290,7 +290,7 @@ def _gateway_worker_proc(
     refs = manifest["gatewayRefs"]
     updatables = {k: dict(v) for k, v in manifest["dUpdatables"].items()}
     upd_locks = {k: threading.Lock() for k in updatables}
-    run_tag = time.strftime("%H%M%S", time.gmtime())
+    run_tag = time.strftime("%Y%m%d%H%M%S", time.gmtime())
 
     crb_order_state = {
         "orderId": refs["crbOrderId"],
@@ -642,6 +642,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ssh-user", default="root")
     parser.add_argument("--duration-seconds", type=int, default=7200)
     parser.add_argument("--scale", type=float, default=1.0, help="Steady RPS multiplier (1.0 => ~215 RPS)")
+    parser.add_argument("--gw-per-svc-rps", type=float, default=0.80, help="Steady Gateway RPS per service (default: 0.80; tune <=0.70 for 7d dailyQuota headroom)")
     parser.add_argument("--panel-procs", type=int, default=6)
     parser.add_argument("--panel-threads-per-proc", type=int, default=6)
     parser.add_argument("--pulse-interval-seconds", type=int, default=1800)
@@ -654,6 +655,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--token-refresh-interval-seconds", type=int, default=300)
     parser.add_argument("--max-5xx-per-bucket", type=int, default=15)
     args = parser.parse_args(argv)
+    if args.gw_per_svc_rps <= 0:
+        raise ValueError(f"--gw-per-svc-rps must be > 0, got {args.gw_per_svc_rps}")
 
     state_dir = args.state_dir.expanduser().resolve()
     tel_dir = state_dir / "telemetry"
@@ -691,7 +694,7 @@ def main(argv: list[str] | None = None) -> int:
     total_panel_threads = max(1, args.panel_procs * args.panel_threads_per_proc)
     steady_panel_per_thread = (206.0 * args.scale) / total_panel_threads
     c2_rps = 3.0 * args.scale
-    gw_per_svc_rps = 0.80  # Strictly bounded under dailyQuota=100,000
+    gw_per_svc_rps = float(args.gw_per_svc_rps)  # Strictly bounded under dailyQuota=100,000
 
     procs: list[mp.Process] = []
     for p_idx in range(args.panel_procs):
@@ -778,6 +781,39 @@ def main(argv: list[str] | None = None) -> int:
 
     error_samples_count = 0
     error_samples_path = tel_dir / "error_samples.jsonl"
+    live_status_path = tel_dir / "live_status.json"
+    tok_lock = threading.Lock()
+    obs_lock = threading.Lock()
+    rec_lock = threading.Lock()
+
+    def write_live_status(state: str = "running") -> None:
+        elapsed = round(max(0.0, time.monotonic() - start_mono), 2)
+        target_d = max(1, int(args.duration_seconds))
+        doc = {
+            "pid": os.getpid(),
+            "state": state,
+            "startedAtUtc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(start_wall)),
+            "updatedAtUtc": sc.utc_iso(),
+            "elapsedSeconds": elapsed,
+            "targetDurationSeconds": int(args.duration_seconds),
+            "progressPct": round(min(100.0, (elapsed / target_d) * 100.0), 2),
+            "scale": args.scale,
+            "gwPerSvcRps": gw_per_svc_rps,
+            "totalRequests": total_agg["total"],
+            "avgRps": round(total_agg["total"] / max(0.1, elapsed), 2),
+            "s4xxUnexpected": total_agg["s4xxUnexpected"],
+            "s5xxUnexpected": total_agg["s5xxUnexpected"],
+            "transportErrors": total_agg["transportErr"],
+            "ssiConflicts": total_agg["ssiConflicts"],
+            "nonSsiAppErrors": total_agg["nonSsiAppErrors"],
+            "tokenRefreshes": token_refreshes,
+            "tokenRefreshFailures": token_refresh_failures,
+            "pulsesCompleted": len([p for p in pulses_log if "endRelS" in p]),
+            "abortReason": abort_reason,
+        }
+        tmp_path = tel_dir / f".live_status.{os.getpid()}.tmp"
+        tmp_path.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp_path, live_status_path)
 
     def record_event(agg: dict[str, Any], ev: tuple, keep_lat: bool = True) -> None:
         nonlocal error_samples_count
@@ -896,19 +932,51 @@ def main(argv: list[str] | None = None) -> int:
 
     def refresh_tokens_job() -> None:
         nonlocal token_refreshes, token_refresh_failures
-        p = subprocess.run(
-            [sys.executable, "-B", str(SCRIPTS_DIR / "soak_provision.py"), "--state-dir", str(state_dir), "--target-address", str(args.target_address or manifest.get("targetAddress") or json.loads((state_dir / "bootstrap/soak-provision-summary.json").read_text(encoding="utf-8"))["targetAddress"]), "--refresh-only"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if p.returncode == 0:
-            token_refreshes += 1
-        else:
+        if not tok_lock.acquire(blocking=False):
+            return
+        try:
+            target_addr = str(
+                args.target_address
+                or manifest.get("targetAddress")
+                or json.loads((state_dir / "bootstrap/soak-provision-summary.json").read_text(encoding="utf-8"))["targetAddress"]
+            )
+            cmd = [
+                sys.executable,
+                "-B",
+                str(SCRIPTS_DIR / "soak_provision.py"),
+                "--state-dir",
+                str(state_dir),
+                "--target-address",
+                target_addr,
+                "--refresh-only",
+            ]
+            last_err = ""
+            for attempt in range(3):
+                try:
+                    p = subprocess.run(
+                        cmd,
+                        capture_output=True,
+                        text=True,
+                        timeout=90,
+                        check=False,
+                    )
+                    if p.returncode == 0:
+                        token_refreshes += 1
+                        return
+                    last_err = (p.stderr or p.stdout or f"rc={p.returncode}").strip()[:300]
+                except Exception as exc:
+                    last_err = str(exc)[:300]
+                if attempt < 2 and not stop_evt.is_set():
+                    time.sleep(5.0)
             token_refresh_failures += 1
+            print(f"[token refresh error] {last_err}", file=sys.stderr)
+        finally:
+            tok_lock.release()
 
     def observe_job(label: str) -> None:
         nonlocal abort_reason
+        if not obs_lock.acquire(blocking=False):
+            return
         try:
             smp = soak_observer.collect_sample(state_dir, apm_url=args.apm_url, target_address=args.target_address, apps_db=args.apps_db, ssh_user=args.ssh_user, label=label)
             if smp["circuitBreaker"]["abort"]:
@@ -916,12 +984,20 @@ def main(argv: list[str] | None = None) -> int:
                 stop_evt.set()
         except Exception as exc:
             print(f"[observer error] {exc}", file=sys.stderr)
+        finally:
+            obs_lock.release()
 
     def reconcile_job() -> None:
+        if not rec_lock.acquire(blocking=False):
+            return
         try:
             soak_reconciler.reconcile_once(state_dir, min_age_seconds=15.0)
         except Exception as exc:
             print(f"[reconciler error] {exc}", file=sys.stderr)
+        finally:
+            rec_lock.release()
+
+    write_live_status("running")
 
     try:
         while not stop_evt.is_set():
@@ -976,6 +1052,7 @@ def main(argv: list[str] | None = None) -> int:
                 flush_subwindow(now_m)
             if (now_m - bkt_start) >= min(300.0, float(args.observe_interval_seconds)):
                 b_rec = flush_bucket(now_m)
+                write_live_status("running")
                 if b_rec["s5xxUnexpected"] > args.max_5xx_per_bucket:
                     abort_reason = f"bucket_5xx_exceeded:{b_rec['s5xxUnexpected']}"
                     stop_evt.set()
@@ -1012,8 +1089,16 @@ def main(argv: list[str] | None = None) -> int:
 
         # Wait >=16s after final write so reconciler picks up final CreateEffect writes
         time.sleep(16.0)
-        final_rec = soak_reconciler.reconcile_once(state_dir, min_age_seconds=5.0)
-        final_obs = soak_observer.collect_sample(state_dir, apm_url=args.apm_url, target_address=args.target_address, apps_db=args.apps_db, ssh_user=args.ssh_user, label="final")
+        try:
+            final_rec = soak_reconciler.reconcile_once(state_dir, min_age_seconds=5.0)
+        except Exception as exc:
+            print(f"[final reconciler error] {exc}", file=sys.stderr)
+            final_rec = {"allPassed": False, "error": str(exc)}
+        try:
+            final_obs = soak_observer.collect_sample(state_dir, apm_url=args.apm_url, target_address=args.target_address, apps_db=args.apps_db, ssh_user=args.ssh_user, label="final")
+        except Exception as exc:
+            print(f"[final observer error] {exc}", file=sys.stderr)
+            final_obs = {"circuitBreaker": {"abort": False, "reasons": [], "error": str(exc)}}
 
         elapsed_s = round(time.monotonic() - start_mono, 2)
         summary = {
@@ -1022,6 +1107,7 @@ def main(argv: list[str] | None = None) -> int:
             "finishedAtUtc": sc.utc_iso(),
             "elapsedSeconds": elapsed_s,
             "scale": args.scale,
+            "gwPerSvcRps": gw_per_svc_rps,
             "aborted": abort_reason is not None,
             "abortReason": abort_reason,
             "totalRequests": total_agg["total"],
@@ -1046,6 +1132,7 @@ def main(argv: list[str] | None = None) -> int:
             "finalCircuitBreaker": final_obs["circuitBreaker"],
         }
         (tel_dir / "run_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        write_live_status("aborted" if abort_reason else "completed")
         print(json.dumps(summary, ensure_ascii=False, indent=2))
 
     return 2 if abort_reason is not None else 0
