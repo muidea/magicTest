@@ -37,6 +37,147 @@ GW_SERVICES_ORDER = (
 )
 
 
+def _merge_abort_reason(existing: str | None, addition: str) -> str:
+    parts: list[str] = []
+    for raw in (existing, addition):
+        if not raw:
+            continue
+        for item in str(raw).split(","):
+            s = item.strip()
+            if s and s not in parts:
+                parts.append(s)
+    return ",".join(parts)
+
+
+def _append_reconcile_failure(state_dir: Path, reason: str) -> dict[str, Any]:
+    rec = {
+        "ts": round(time.time(), 3),
+        "utc": sc.utc_iso(),
+        "matureItemsCount": 0,
+        "checks": {},
+        "allPassed": False,
+        "failures": [reason],
+        "error": reason,
+    }
+    rec_file = state_dir / "telemetry/reconcile.jsonl"
+    rec_file.parent.mkdir(parents=True, exist_ok=True)
+    with rec_file.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    return rec
+
+
+def _run_interruptible_refresh(
+    cmd: list[str],
+    stop_evt,
+    *,
+    attempts: int = 3,
+    per_attempt_timeout_s: float = 90.0,
+    backoff_s: float = 5.0,
+    poll_interval_s: float = 0.2,
+) -> tuple[bool, bool, str]:
+    """Run token refresh subprocess with stop_evt cancellation between and during attempts."""
+    last_err = ""
+    for attempt in range(attempts):
+        if stop_evt.is_set():
+            return False, True, "stopped"
+        proc: subprocess.Popen[str] | None = None
+        try:
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            deadline = time.monotonic() + per_attempt_timeout_s
+            while True:
+                if stop_evt.is_set():
+                    proc.terminate()
+                    try:
+                        proc.communicate(timeout=3.0)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.communicate()
+                    return False, True, "stopped"
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    proc.terminate()
+                    try:
+                        proc.communicate(timeout=3.0)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.communicate()
+                    last_err = f"timeout after {per_attempt_timeout_s}s"
+                    break
+                try:
+                    stdout, stderr = proc.communicate(timeout=min(poll_interval_s, remaining))
+                    if proc.returncode == 0:
+                        return True, False, ""
+                    last_err = (stderr or stdout or f"rc={proc.returncode}").strip()[:300]
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+        except Exception as exc:
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                proc.communicate()
+            last_err = str(exc)[:300]
+        if attempt < attempts - 1:
+            if stop_evt.is_set():
+                return False, True, "stopped"
+            stop_evt.wait(backoff_s)
+            if stop_evt.is_set():
+                return False, True, "stopped"
+    return False, False, last_err
+
+
+def _run_final_shutdown_checks(
+    state_dir: Path,
+    *,
+    rec_lock: threading.Lock,
+    obs_lock: threading.Lock,
+    abort_reason: str | None,
+    reconcile_fn,
+    observe_fn,
+    rec_lock_timeout_s: float = 30.0,
+    obs_lock_timeout_s: float = 45.0,
+) -> tuple[dict[str, Any], dict[str, Any], str | None]:
+    """Run final reconcile/observe under non-reentrant locks and propagate errors/aborts into abort_reason."""
+    if rec_lock.acquire(timeout=rec_lock_timeout_s):
+        try:
+            final_rec = reconcile_fn()
+        except Exception as exc:
+            err_txt = f"final_reconcile_error:{exc}"
+            print(f"[final reconciler error] {err_txt}", file=sys.stderr)
+            _append_reconcile_failure(state_dir, err_txt)
+            final_rec = {"allPassed": False, "error": err_txt}
+            abort_reason = _merge_abort_reason(abort_reason, err_txt)
+        finally:
+            rec_lock.release()
+    else:
+        err_txt = f"final_reconcile_lock_timeout:{rec_lock_timeout_s}s"
+        print(f"[final reconciler error] {err_txt}", file=sys.stderr)
+        final_rec = {"allPassed": False, "error": err_txt}
+        abort_reason = _merge_abort_reason(abort_reason, err_txt)
+
+    if obs_lock.acquire(timeout=obs_lock_timeout_s):
+        try:
+            final_obs = observe_fn()
+        except Exception as exc:
+            err_txt = f"final_observer_error:{exc}"
+            print(f"[final observer error] {err_txt}", file=sys.stderr)
+            final_obs = {"circuitBreaker": {"abort": True, "reasons": [err_txt], "error": str(exc)}}
+            abort_reason = _merge_abort_reason(abort_reason, err_txt)
+        finally:
+            obs_lock.release()
+    else:
+        err_txt = f"final_observer_lock_timeout:{obs_lock_timeout_s}s"
+        print(f"[final observer error] {err_txt}", file=sys.stderr)
+        final_obs = {"circuitBreaker": {"abort": True, "reasons": [err_txt], "error": err_txt}}
+        abort_reason = _merge_abort_reason(abort_reason, err_txt)
+
+    cb = final_obs.get("circuitBreaker") or {}
+    if cb.get("abort"):
+        cb_reasons = ",".join(str(r) for r in (cb.get("reasons") or [])) or "final_circuit_breaker_abort"
+        abort_reason = _merge_abort_reason(abort_reason, cb_reasons)
+
+    return final_rec, final_obs, abort_reason
+
+
 def _panel_worker_proc(
     proc_idx: int,
     threads_per_proc: int,
@@ -950,26 +1091,13 @@ def main(argv: list[str] | None = None) -> int:
                 target_addr,
                 "--refresh-only",
             ]
-            last_err = ""
-            for attempt in range(3):
-                try:
-                    p = subprocess.run(
-                        cmd,
-                        capture_output=True,
-                        text=True,
-                        timeout=90,
-                        check=False,
-                    )
-                    if p.returncode == 0:
-                        token_refreshes += 1
-                        return
-                    last_err = (p.stderr or p.stdout or f"rc={p.returncode}").strip()[:300]
-                except Exception as exc:
-                    last_err = str(exc)[:300]
-                if attempt < 2 and not stop_evt.is_set():
-                    time.sleep(5.0)
-            token_refresh_failures += 1
-            print(f"[token refresh error] {last_err}", file=sys.stderr)
+            ok, cancelled, last_err = _run_interruptible_refresh(cmd, stop_evt)
+            if ok:
+                token_refreshes += 1
+                return
+            if not cancelled:
+                token_refresh_failures += 1
+                print(f"[token refresh error] {last_err}", file=sys.stderr)
         finally:
             tok_lock.release()
 
@@ -978,9 +1106,11 @@ def main(argv: list[str] | None = None) -> int:
         if not obs_lock.acquire(blocking=False):
             return
         try:
+            if stop_evt.is_set():
+                return
             smp = soak_observer.collect_sample(state_dir, apm_url=args.apm_url, target_address=args.target_address, apps_db=args.apps_db, ssh_user=args.ssh_user, label=label)
             if smp["circuitBreaker"]["abort"]:
-                abort_reason = ",".join(smp["circuitBreaker"]["reasons"])
+                abort_reason = _merge_abort_reason(abort_reason, ",".join(smp["circuitBreaker"]["reasons"]))
                 stop_evt.set()
         except Exception as exc:
             print(f"[observer error] {exc}", file=sys.stderr)
@@ -991,6 +1121,8 @@ def main(argv: list[str] | None = None) -> int:
         if not rec_lock.acquire(blocking=False):
             return
         try:
+            if stop_evt.is_set():
+                return
             soak_reconciler.reconcile_once(state_dir, min_age_seconds=15.0)
         except Exception as exc:
             print(f"[reconciler error] {exc}", file=sys.stderr)
@@ -1089,16 +1221,21 @@ def main(argv: list[str] | None = None) -> int:
 
         # Wait >=16s after final write so reconciler picks up final CreateEffect writes
         time.sleep(16.0)
-        try:
-            final_rec = soak_reconciler.reconcile_once(state_dir, min_age_seconds=5.0)
-        except Exception as exc:
-            print(f"[final reconciler error] {exc}", file=sys.stderr)
-            final_rec = {"allPassed": False, "error": str(exc)}
-        try:
-            final_obs = soak_observer.collect_sample(state_dir, apm_url=args.apm_url, target_address=args.target_address, apps_db=args.apps_db, ssh_user=args.ssh_user, label="final")
-        except Exception as exc:
-            print(f"[final observer error] {exc}", file=sys.stderr)
-            final_obs = {"circuitBreaker": {"abort": False, "reasons": [], "error": str(exc)}}
+        final_rec, final_obs, abort_reason = _run_final_shutdown_checks(
+            state_dir,
+            rec_lock=rec_lock,
+            obs_lock=obs_lock,
+            abort_reason=abort_reason,
+            reconcile_fn=lambda: soak_reconciler.reconcile_once(state_dir, min_age_seconds=5.0),
+            observe_fn=lambda: soak_observer.collect_sample(
+                state_dir,
+                apm_url=args.apm_url,
+                target_address=args.target_address,
+                apps_db=args.apps_db,
+                ssh_user=args.ssh_user,
+                label="final",
+            ),
+        )
 
         elapsed_s = round(time.monotonic() - start_mono, 2)
         summary = {
@@ -1129,6 +1266,7 @@ def main(argv: list[str] | None = None) -> int:
             "tokenRefreshes": token_refreshes,
             "tokenRefreshFailures": token_refresh_failures,
             "finalReconcilePassed": final_rec["allPassed"],
+            "finalReconcileError": final_rec.get("error"),
             "finalCircuitBreaker": final_obs["circuitBreaker"],
         }
         (tel_dir / "run_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

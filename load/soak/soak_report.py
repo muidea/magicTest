@@ -210,6 +210,20 @@ def analyze(state_dir: Path) -> dict[str, Any]:
     rec_total = len(reconciles)
     rec_passed = sum(1 for r in reconciles if r.get("allPassed"))
     rec_failures = [f for r in reconciles for f in (r.get("failures") or [])]
+    final_rec_err = summary.get("finalReconcileError")
+    if final_rec_err:
+        err_entry = str(final_rec_err)
+        if err_entry not in rec_failures:
+            rec_failures.append(err_entry)
+    final_rec_ok = (summary.get("finalReconcilePassed") is not False) and not bool(final_rec_err)
+
+    final_cb = summary.get("finalCircuitBreaker") or {}
+    any_sample_cb_abort = any(bool((s.get("circuitBreaker") or {}).get("abort")) for s in samples)
+    final_cb_ok = (
+        not bool(final_cb.get("abort"))
+        and not bool(final_cb.get("error"))
+        and not any_sample_cb_abort
+    )
 
     unexp_4xx_pct = (summary["s4xxUnexpected"] / max(1, summary["totalRequests"])) * 100.0
     ssi_conflicts = int(summary.get("ssiConflicts") or 0)
@@ -224,7 +238,7 @@ def analyze(state_dir: Path) -> dict[str, Any]:
         and max_restarts == 0
         and not any_oom
     )
-    gate_consistency = rec_total > 0 and rec_passed == rec_total
+    gate_consistency = rec_total > 0 and rec_passed == rec_total and final_rec_ok
     gate_perf = (
         (p95_drift_pct is None or p95_drift_pct <= 20.0)
         and (p99_drift_pct is None or p99_drift_pct <= 20.0)
@@ -234,6 +248,7 @@ def analyze(state_dir: Path) -> dict[str, Any]:
         max_go_slope < 5.0
         and max_deadlocks == 0
         and gate_idle_tx_ok
+        and final_cb_ok
         and (proj_24h_pct is None or proj_24h_pct < 80.0)
     )
 
@@ -291,7 +306,7 @@ def analyze(state_dir: Path) -> dict[str, Any]:
             "dataConsistency": gate_consistency,
             "noPerfDegradation": gate_perf,
             "noResourceLeak": gate_resources,
-            "overallGo": bool(gate_err and gate_consistency and gate_perf and gate_resources and not summary.get("aborted")),
+            "overallGo": bool(gate_err and gate_consistency and gate_perf and gate_resources and final_cb_ok and not summary.get("aborted")),
         },
     }
 

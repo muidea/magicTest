@@ -100,6 +100,83 @@ def decode_jwt_ttl_seconds(token: str) -> int | None:
     return None
 
 
+def _parse_epoch_seconds(raw: Any) -> float | None:
+    if isinstance(raw, bool) or raw is None:
+        return None
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+    elif isinstance(raw, str):
+        s = raw.strip()
+        if not s:
+            return None
+        try:
+            val = float(s)
+        except ValueError:
+            return None
+    else:
+        return None
+    if val <= 0:
+        return None
+    return val / 1000.0 if val >= 1e11 else val
+
+
+def validate_existing_lease(
+    lease_term: dict[str, Any] | None,
+    *,
+    required_days: int,
+    service_key: str,
+    subscriber_account: str,
+    now_ts: float | None = None,
+) -> dict[str, Any]:
+    """Validate an existing active subscription lease covers at least required_days."""
+    lt = lease_term or {}
+    exp_raw = lt.get("expireTime")
+    exp_s = _parse_epoch_seconds(exp_raw)
+    if exp_s is None:
+        raise RuntimeError(
+            f"Existing subscription for {service_key!r} (subscriber={subscriber_account!r}) "
+            f"is missing valid leaseTerm.expireTime={exp_raw!r}; switch --subscriber-account or re-subscribe"
+        )
+    now = time.time() if now_ts is None else float(now_ts)
+    remaining_s = exp_s - now
+    remaining_days = round(remaining_s / 86400.0, 3)
+    exp_utc = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(exp_s))
+    if remaining_s < (float(required_days) * 86400.0 - 60.0):
+        raise RuntimeError(
+            f"Existing subscription for {service_key!r} (subscriber={subscriber_account!r}) "
+            f"has only {remaining_days}d remaining (expireTime={exp_raw}, expireUtc={exp_utc}), "
+            f"less than required --lease-term-days={required_days}; switch --subscriber-account or renew subscription"
+        )
+    return {
+        "leaseExpireTime": exp_raw,
+        "leaseExpireUtc": exp_utc,
+        "leaseRemainingDays": remaining_days,
+    }
+
+
+def _extract_lease_meta(
+    lease_term: dict[str, Any] | None,
+    *,
+    fallback_days: int,
+    now_ts: float | None = None,
+) -> dict[str, Any]:
+    lt = lease_term or {}
+    exp_raw = lt.get("expireTime")
+    exp_s = _parse_epoch_seconds(exp_raw)
+    if exp_s is None:
+        return {
+            "leaseExpireTime": None,
+            "leaseExpireUtc": None,
+            "leaseRemainingDays": float(fallback_days),
+        }
+    now = time.time() if now_ts is None else float(now_ts)
+    return {
+        "leaseExpireTime": exp_raw,
+        "leaseExpireUtc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(exp_s)),
+        "leaseRemainingDays": round((exp_s - now) / 86400.0, 3),
+    }
+
+
 def _ensure_subscriber_gateway_keys(
     dr,
     admin_session,
@@ -178,6 +255,7 @@ def _ensure_subscriber_gateway_keys(
                 payload={"requestId": req_id, "service": svc_id, "leaseTerm": int(lease_term_days)},
             )
             outcome = sub_res.get("value") or {}
+            polled: dict[str, Any] = {}
             if outcome.get("phase") not in (None, "complete"):
                 for _ in range(15):
                     polled = sub_session.proxy_json(
@@ -188,6 +266,25 @@ def _ensure_subscriber_gateway_keys(
                         break
                     time.sleep(1)
             sub_action = "subscribed"
+            new_lt = (
+                polled.get("leaseTerm")
+                or (polled if polled.get("expireTime") is not None else None)
+                or outcome.get("leaseTerm")
+                or (outcome if outcome.get("expireTime") is not None else None)
+            )
+            if not isinstance(new_lt, dict) or _parse_epoch_seconds(new_lt.get("expireTime")) is None:
+                refreshed_svcs = dr._list_all_pages(sub_session, "/api/v1/web/proxy/portal/services/")
+                refreshed_svc = next((s for s in refreshed_svcs if int(s.get("id") or -1) == svc_id), None)
+                if refreshed_svc is not None:
+                    new_lt = refreshed_svc.get("leaseTerm")
+            lease_meta = _extract_lease_meta(new_lt if isinstance(new_lt, dict) else None, fallback_days=int(lease_term_days))
+        else:
+            lease_meta = validate_existing_lease(
+                p_svc.get("leaseTerm"),
+                required_days=int(lease_term_days),
+                service_key=svc_key,
+                subscriber_account=subscriber_account,
+            )
 
         key_path = secrets_dir / f"soak-gw-{svc_key}.api-key"
         endpoint_id = 0
@@ -230,6 +327,9 @@ def _ensure_subscriber_gateway_keys(
             "serviceUrl": f"{base_url}/api/v1/gateway/services/{svc_key}",
             "apiKeyFile": str(key_path),
             "subscription": sub_action,
+            "leaseExpireTime": lease_meta["leaseExpireTime"],
+            "leaseExpireUtc": lease_meta["leaseExpireUtc"],
+            "leaseRemainingDays": lease_meta["leaseRemainingDays"],
             "apiKeyStatus": key_action,
             "endpointId": endpoint_id,
             "endpointTemplateKey": ep_tpl_key,
@@ -464,6 +564,13 @@ def main(argv: list[str] | None = None) -> int:
             "passwordFile": str(pw_path),
         }
 
+    lease_days_vals = [
+        float(v["leaseRemainingDays"])
+        for v in gateway_services.values()
+        if v.get("leaseRemainingDays") is not None
+    ]
+    min_lease_remaining_days = min(lease_days_vals) if lease_days_vals else None
+
     summary = {
         "schemaVersion": "magic-soak.provision-summary/v1",
         "baseUrl": base_url,
@@ -472,7 +579,8 @@ def main(argv: list[str] | None = None) -> int:
         "namespace": args.namespace,
         "subscriberAccount": args.subscriber_account,
         "roleTemplates": [x.strip() for x in args.role_templates.split(",") if x.strip()],
-        "leaseTermDays": int(args.lease_term_days),
+        "requestedLeaseTermDays": int(args.lease_term_days),
+        "minLeaseRemainingDays": min_lease_remaining_days,
         "provisionedAtUtc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "lastRefreshUtc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "minTokenTtlSeconds": min_ttl,
@@ -485,7 +593,8 @@ def main(argv: list[str] | None = None) -> int:
     print(json.dumps({
         "status": "provisioned",
         "subscriberAccount": args.subscriber_account,
-        "gatewayServices": {k: {"sub": v["subscription"], "key": v["apiKeyStatus"]} for k, v in gateway_services.items()},
+        "minLeaseRemainingDays": min_lease_remaining_days,
+        "gatewayServices": {k: {"sub": v["subscription"], "key": v["apiKeyStatus"], "leaseRemainingDays": v["leaseRemainingDays"]} for k, v in gateway_services.items()},
         "operators": {k: {"account": v["operatorAccount"], "tokenBytes": v["tokenBytes"], "ttl": v["tokenTtlSeconds"]} for k, v in operators_summary.items()},
         "minTokenTtlSeconds": min_ttl,
         "recommendedRefreshIntervalSeconds": min(1200, int(min_ttl * 0.5)) if min_ttl else 1200,
