@@ -1,6 +1,6 @@
 # 回归脚本复用要求
 
-用例定义、必要性、操作与预期唯一维护在[用例目录](platform-catalog.json)，可读表、[异常测试清单](platform-abnormal-cases.md)和[条件专项清单](platform-special-cases.md)均由[生成工具](../tools/platform_acceptance.py)生成，execution分组只维护在同一目录中。当前为71类功能、245条必需用例；两个模拟应用单列。
+用例定义、必要性、操作与预期唯一维护在[用例目录](platform-catalog.json)，可读表、[异常测试清单](platform-abnormal-cases.md)和[条件专项清单](platform-special-cases.md)均由[生成工具](../tools/platform_acceptance.py)生成，execution分组只维护在同一目录中。当前为71类功能、245条必需用例；四款标准模拟应用单列。
 
 具体候选文件、统一入口target及限制维护在[资产清单](../regression/inventory.json)，用[只读导航工具](../regression_inventory.py)查看。候选文件存在不表示本用例已有完整脚本；源码回归、隔离集成、浏览器及部署业务证据分别表达。
 

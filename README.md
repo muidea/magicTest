@@ -2,18 +2,18 @@
 
 Node.js浏览器工具统一使用用户级Playwright `1.65.0`（入口为`~/.local/bin/playwright`，Node API位于`~/.local/share/playwright`），仓库不再携带第二份Playwright依赖。首次准备执行`~/.local/bin/playwright install chromium`；所有Node执行器通过`regression/playwright.cjs`加载同一份API和用户缓存浏览器。该Node.js依赖不替代Python浏览器套件所需的Python包。
 
-本仓库与模型与文档源仓库 magicPlatform（`magicPlatform/README.md`）配合即可在任意干净环境独立完成平台与双应用验证：
+本仓库与模型与文档源仓库 magicPlatform（`magicPlatform/README.md`）配合即可在任意干净环境独立完成平台与四款标准模拟应用验证：
 
 - [验收用例目录与台账](acceptance/README.md)：唯一用例目录 `platform-catalog.json`、生成视图与中断运行手册。
 - [模拟应用验证套件](applications/README.md)：按单应用组织的设备管理、棋牌室预订、供应商库存与补货管理、渠道会员积分中心全套验证夹具、离线校验器、HTTP/MQTT 模拟器与 E2E 入口（[manage_apps.py](applications/manage_apps.py)、`applications/<app>/app_cli.py` 及公共引擎 `applications/common/`），配合[远端模拟包导出器](tools/export_remote_sim_bundle.py)导出跨机最小运行包；权威模型包位于模型应用资产目录（`magicPlatform/apps/model-apps/README.md`），跨机流程见跨机器部署与验证操作指南（`magicPlatform/docs/technical/cross-machine-deployment-and-verification-guide.md`）。
 - [本地验收报告目录](reports/README.md)：默认输出目录（本地报告不提交 Git，全量回归前自动清理旧轮次）。
 
-平台基本功能以交付可重复执行的完整场景、逐条用例及配套脚本为目标，统一要求见平台全量功能回归说明（`magicPlatform/docs/technical/platform-functional-regression.md`），两个模拟应用单列。正式回归材料只描述当前功能、环境准备、操作断言、清理和执行方式，不包含过去的临时阶段记录。
+平台基本功能以交付可重复执行的完整场景、逐条用例及配套脚本为目标，统一要求见平台全量功能回归说明（`magicPlatform/docs/technical/platform-functional-regression.md`），四款标准模拟应用单列。正式回归材料只描述当前功能、环境准备、操作断言、清理和执行方式，不包含过去的临时阶段记录。
 
 [资产清单](regression/inventory.json)是开发整理资料，保留有效用例编号，按14个主场景查找71类功能、245条必需用例的候选脚本和缺口；清单存在不代表完整脚本套件已经交付。默认常规回归（`standard`）执行正向功能、交互与非破坏性验证（184个分项，覆盖66类功能；包含不产生破坏性的权限隔离、分页聚合及合法输入/引用保护拒绝），破坏性与故障异常测试（`abnormal`，28个分项，覆盖24类功能）与条件专项（`special`，75个分项，覆盖36类功能）各自单列并单独触发；全量共162条仅`standard`、8条仅`abnormal`、33条仅`special`、22条`standard+special`混合、20条`abnormal+special`混合，完整目录仍为245条／287个分项。需独立嵌套 Docker 守护进程的11项非正常业务/部署运维与故障注入用例（`F057-005`、`F059-002`、`F060-001/002`、`F061-001/002/003`、`F062-001/003`、`F063-001/002`）归入条件专项待办项（`isolated-daemon`），后续使用单独环境执行，不作为正常功能验收；其余故障注入、中断、损坏制品、并发冲突与全局策略破坏等测试归入`abnormal`，通过 `platform-abnormal` 独立回归。
 
 ```sh
-cd ~/codespace/magicTest
+# 在 magicTest 仓库根目录执行（仅检出 magicTest 与 magicPlatform 时可附加 --skip-missing-sibling-repos）
 python3 regression_inventory.py --check
 python3 regression_inventory.py --case F033-001
 python3 regression_inventory.py --scenario R10
@@ -38,12 +38,12 @@ python3 regression_inventory.py --json
 ```json
 {
   "credentials": "~/.local/state/magicTest/regression-credentials.json",
-  "output": "~/codespace/magicTest/reports/<current-run>/standard"
+  "output": "reports/<current-run>/standard"
 }
 ```
 
 ```sh
-cd ~/codespace/magicTest
+# 在 magicTest 仓库根目录执行
 python3 -B run_tests.py --target platform-standard --dry-run
 MAGICTEST_REGRESSION_CONFIG=~/.local/state/magicTest/regression-config.json python3 -B run_tests.py --target platform-standard
 # 异常测试验证单独触发：
@@ -62,7 +62,7 @@ MAGICTEST_REGRESSION_CONFIG=~/.local/state/magicTest/regression-config.json pyth
 
 直接执行`python3 -B regression/run_standard.py --suite standard --config <private-config> --dry-run`或`--suite abnormal`可只读核对实际选择，不访问部署。当前入口仍有尚未实现的分项，运行入口存在不代表完整套件交付。
 
-每次在已登记运行目录下生成唯一子目录，保留`inputs.json`、`health-before`、`browser`、`health-after`、`results.json`和`report.json`。`~/codespace/magicTest/reports/` 下所有验证过程产生的文件仅留在本地，统一不提交 Git；每次执行全量回归（省略 `cases` 且非 `--dry-run`）时，编排工具会在写新目录前自动清理 `reports/` 与历史轮次目录下的旧数据（同轮全量 `abnormal` 保留同轮 `standard/`；定向子集复验 `--cases` 与 `--dry-run` 不触发清理）。报告校验逐例证据摘要；只有所选分组全部分项通过、部署身份不变、前后健康、本次资源已独立确认清理且执行器成功，才返回成功。定向执行也报告所选分组完整覆盖率，其余项显示未执行；非零退出需根据逐例状态区分受阻、工具错误和产品失败。私密恢复状态自动留在仓库外，位置打印到终端，不归档其内容。当前浏览器夹具清理不代表历史基础设施登记器已全局核销。
+每次在已登记运行目录下生成唯一子目录，保留`inputs.json`、`health-before`、`browser`、`health-after`、`results.json`和`report.json`。`reports/` 下所有验证过程产生的文件仅留在本地，统一不提交 Git；每次执行全量回归（省略 `cases` 且非 `--dry-run`）时，编排工具会在写新目录前自动清理 `reports/` 与历史轮次目录下的旧数据（同轮全量 `abnormal` 保留同轮 `standard/`；定向子集复验 `--cases` 与 `--dry-run` 不触发清理）。报告校验逐例证据摘要；只有所选分组全部分项通过、部署身份不变、前后健康、本次资源已独立确认清理且执行器成功，才返回成功。定向执行也报告所选分组完整覆盖率，其余项显示未执行；非零退出需根据逐例状态区分受阻、工具错误和产品失败。私密恢复状态自动留在仓库外，位置打印到终端，不归档其内容。当前浏览器夹具清理不代表历史基础设施登记器已全局核销。
 
 同一HTTPS origin的常规执行串行进行。编排工具从预检到清理／报告持有本机排他锁，重复启动在业务操作前明确拒绝；不同用例的独立租户仍可能共享平台OAuth客户端，不能据此并发启动整组夹具。直接调用子执行器须由调用方保障同环境互斥；锁不协调其他机器或平台管理操作。
 
@@ -144,8 +144,9 @@ F031-003使用同一隔离夹具验证包清理预览后新增申请：实际删
 离线[模型夹具生成工具](regression/model_fixture.py)接收当前`ApplicationModelArtifact`非秘密JSON，经仓外Go overlay调用Runner当前正式`Build`/`Parse`，默认vendor、关闭自动网络下载，核对确定性、回读摘要与可移植身份；输出目录必须新建且位于源码仓外。它不创建发布历史、上传引用或安装，源码成功不能替代部署验收。使用：
 
 ```bash
-python3 -B ~/codespace/magicTest/regression/model_fixture.py \
-  --runner ~/codespace/magicRunner \
+# 在 magicTest 仓库根目录执行
+python3 -B regression/model_fixture.py \
+  --runner <path-to-magicRunner> \
   --artifact /tmp/current-nonsecret-artifact.json \
   --output /tmp/new-portable-fixture
 ```
@@ -212,8 +213,8 @@ python3 -B -m unittest regression.test_run_standard
 登录布局及共享拒绝登录分支统一使用[登录就绪工具](regression/login_readiness.cjs)，有界等待真实 CAS 表单与明确凭据错误反馈；`networkidle` 不代表初始化或交互就绪。失败时在关闭上下文前采集路径、状态、耗时、可见性和截图，不记录查询参数、请求体、凭据或浏览器错误正文；取证失败保留原异常，不重发认证命令。错误密码、注册审核、密码重置与账号禁用共用该门禁，隔离延迟DOM测试和真实认证回归分别记账。
 
 ```sh
-node ~/codespace/magicTest/regression/standard.cjs --dry-run true
-node ~/codespace/magicTest/regression/standard.cjs --dry-run true --cases F001-004,F065-003
+node regression/standard.cjs --dry-run true
+node regression/standard.cjs --dry-run true --cases F001-004,F065-003
 ```
 
 实际执行必须传入`--credentials`、`--private-state`、`--output`、`--baseline-health`；可用`--case`或`--cases`筛选分项。凭据为仓库外权限受限的JSON文件，字段为明确HTTPS的`origin`、原账号所在`namespace`、`account`及`password`；秘密和浏览器状态不得提交。`--baseline-health`使用报告工具采集的当前部署结果。`--output`指向应用资料仓库当前登记运行下的新执行目录，不能覆盖既有结果；已完成清理的私密fixture状态不再复用，新执行另用私密状态目录。正常退出仍需核对逐例结果及cleanup证据，退出码2表示未全部通过或清理未完成。
@@ -241,14 +242,14 @@ F003-001 先证明目标受保护入口可访问；租户不可用时，访问�
 
 | 测试目标 | 说明 | 主要目录 |
 | --- | --- | --- |
-| `foundation` | 会话、请求封装和测试基础设施自身验证 | `~/codespace/magicTest/session` |
-| `auth` | CAS 认证、账号、角色、命名空间、注册审核 | `~/codespace/magicTest/cas` |
-| `ui` | 真实浏览器层面的注册、登录与页面入口验收 | `~/codespace/magicTest/ui` |
-| `file` | 文件服务基础能力验证 | `~/codespace/magicTest/file` |
-| `platform-core` | `magicBase` 平台核心接口回归 | `~/codespace/magicTest/platform` |
-| `panel-api` | `magicPanel` / `portal` 控制面与消费面接口回归 | `~/codespace/magicTest/panel` |
-| `business-scenario` | 业务应用级场景与模块回归 | `~/codespace/magicTest/vmi` |
-| `load` | 并发、热点、老化等压测入口 | `~/codespace/magicTest/vmi` |
+| `foundation` | 会话、请求封装和测试基础设施自身验证 | `session` |
+| `auth` | CAS 认证、账号、角色、命名空间、注册审核 | `cas` |
+| `ui` | 真实浏览器层面的注册、登录与页面入口验收 | `ui` |
+| `file` | 文件服务基础能力验证 | `file` |
+| `platform-core` | `magicBase` 平台核心接口回归 | `platform` |
+| `panel-api` | `magicPanel` / `portal` 控制面与消费面接口回归 | `panel` |
+| `business-scenario` | 业务应用级场景与模块回归 | `vmi` |
+| `load` | 并发、热点、老化等压测入口 | `vmi` |
 
 这次整理后的原则是：
 
@@ -270,8 +271,7 @@ F003-001 先证明目标受保护入口可访问；租户不可用时，访问�
 ### 2.1 查看测试目标
 
 ```bash
-cd ~/codespace/magicTest
-source ~/codespace/venv/bin/activate
+# 在 magicTest 仓库根目录执行（按需激活本地虚拟环境）
 python3 run_tests.py --list-goals
 ```
 
@@ -441,7 +441,7 @@ python3 run_tests.py --preset business-prepare-users --env MAGICTEST_TENANT_TARG
 # 1. 预览计划（不发网络请求）
 python3 -B run_tests.py --target platform-load
 
-# 2. 复用双模拟应用冷启动 state-dir 对 Gateway 或 Apps 发压并拉取平台 APM
+# 2. 复用模拟应用冷启动 state-dir 对 Gateway 或 Apps 发压并拉取平台 APM
 python3 -B load/run_load.py \
   --from-sim-state ~/.local/state/magic-sim \
   --sim-app device-management --sim-scenario gateway-read \
@@ -465,11 +465,11 @@ python3 run_tests.py --preset load-aging
 
 ## 4. 现有目录的职责
 
-### `~/codespace/magicTest/session`
+### `session`
 
 只放测试基础设施和 `MagicSession` 相关验证，不承载业务接口回归。
 
-### `~/codespace/magicTest/cas`
+### `cas`
 
 只放认证与注册治理相关测试：
 
@@ -478,7 +478,7 @@ python3 run_tests.py --preset load-aging
 - 账号 / 角色 / 端点 / 命名空间
 - 注册模板 / 注册策略 / 注册审核
 
-### `~/codespace/magicTest/ui`
+### `ui`
 
 只放真实浏览器层面的页面链路验收：
 
@@ -487,13 +487,13 @@ python3 run_tests.py --preset load-aging
 - 审核后登录
 - 登录后进入 portal 首页
 
-当前 `ui` 测试是可选增强套件，依赖 Playwright；日常接口回归仍以 `~/codespace/magicTest/cas` 和 `~/codespace/magicTest/panel` 为主。
+当前 `ui` 测试是可选增强套件，依赖 Playwright；日常接口回归仍以 `cas` 和 `panel` 为主。
 
-### `~/codespace/magicTest/file`
+### `file`
 
 只放 `magicFile` 相关基础回归。
 
-### `~/codespace/magicTest/platform`
+### `platform`
 
 只放 `magicBase` 平台核心接口：
 
@@ -504,7 +504,7 @@ python3 run_tests.py --preset load-aging
 - operation_log
 - totalizator
 
-### `~/codespace/magicTest/panel`
+### `panel`
 
 只放 `magicplatform` 当前控制面 / 消费面接口回归：
 
@@ -514,7 +514,7 @@ python3 run_tests.py --preset load-aging
 - profile / system context
 - 服务访问主链
 
-### `~/codespace/magicTest/vmi`
+### `vmi`
 
 只放具体业务应用级验证与压测：
 
@@ -569,13 +569,13 @@ python3 run_tests.py --preset load-aging
 
 内置包权限与申请准入由[原生提供方执行器](regression/native_provider_access_cases.cjs)核对默认空间和运维权限的双门禁、普通作者原生预检正控、Base/Gateway真实包的读取／申请／删除拒绝、非法目标空间和模型包摘要。HTTP401只有同时命中精确code5权限文案并通过独立会话确认时才属于目标拒绝；一般认证失败不能充当通过。缺少已有内置镜像或配置配套时保持部分验证，不构建产品镜像补造前提。
 
-原生包重复交付由 `~/codespace/magicTest/regression/native_package_cases.cjs` 覆盖 F026-003：确认原构建后主动重复同输入，逐字段核对原包、完整目录及 ZIP；修改组件 Env 和应用发布版本后生成独立摘要，分别清理新包并证明旧包保持。未知构建不作为重复场景重发，恢复绑定原命令和回执。初始运行格式仍为 v1，应用发布版本变化不递增格式标识。
+原生包重复交付由 `regression/native_package_cases.cjs` 覆盖 F026-003：确认原构建后主动重复同输入，逐字段核对原包、完整目录及 ZIP；修改组件 Env 和应用发布版本后生成独立摘要，分别清理新包并证明旧包保持。未知构建不作为重复场景重发，恢复绑定原命令和回执。初始运行格式仍为 v1，应用发布版本变化不递增格式标识。
 
 F026-001 使用同一原生包执行器完成多组件预检、构建、下载、ZIP 内置图标／应用发布版本／组件依赖回读，再由 File `application-deployment-package` 上传引用进入正式导入。相同摘要的导入必须返回原包；上传或导入结果未知时保留原 File 意图及包，禁止重发。文件型图标与安装运行分别由对应专项场景覆盖。
 
-F038-003 由 `~/codespace/magicTest/regression/service_cases.cjs` 使用两个真实已安装实例的能力，分别让其他租户服务管理员执行正式汇聚。先证明请求者自己的服务写权限，再核对精确 scoped NotFound、原主体会话和源／请求者／另一租户完整治理目录保持；认证、权限和依赖错误不能替代能力归属拒绝。未知汇聚保留原命令。
+F038-003 由 `regression/service_cases.cjs` 使用两个真实已安装实例的能力，分别让其他租户服务管理员执行正式汇聚。先证明请求者自己的服务写权限，再核对精确 scoped NotFound、原主体会话和源／请求者／另一租户完整治理目录保持；认证、权限和依赖错误不能替代能力归属拒绝。未知汇聚保留原命令。
 
-F027-001 由 `~/codespace/magicTest/regression/installation_request_cases.cjs` 使用仅发布／申请权限的普通账号提交模型及真实原生包申请，省略实例标识、名称和承载选择；核对自动生成身份、原申请者及审批前无执行事实，再按原账号、原请求条件版本撤回清理。原申请者秘密只保留仓外私密状态；未知命令保留账号和原意图，不改由管理员续办。
+F027-001 由 `regression/installation_request_cases.cjs` 使用仅发布／申请权限的普通账号提交模型及真实原生包申请，省略实例标识、名称和承载选择；核对自动生成身份、原申请者及审批前无执行事实，再按原账号、原请求条件版本撤回清理。原申请者秘密只保留仓外私密状态；未知命令保留账号和原意图，不改由管理员续办。
 
 [原生配置边界执行器](regression/native_validation_cases.cjs)覆盖 F023-002 的13种端口、挂载及敏感字面量输入，逐项走草稿校验、预检和真实构包拒绝入口，独立确认原包目录保持。敏感探针在证据脱敏前核对原始响应，返回错误同时回显明文仍判失败，不能以报告脱敏代替产品响应安全。
 

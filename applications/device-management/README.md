@@ -14,7 +14,7 @@
 ## 2. 应用定义与打包
 
 ```sh
-cd ~/codespace/magicTest
+# 在 magicTest 仓库根目录执行
 python3 -B applications/device-management/app_cli.py info
 python3 -B applications/device-management/app_cli.py define check
 python3 -B applications/device-management/app_cli.py define auth-check
@@ -24,7 +24,7 @@ python3 -B applications/device-management/app_cli.py define build
 ## 3. 安装部署与服务发布
 
 ```sh
-cd ~/codespace/magicTest
+# 在 magicTest 仓库根目录执行
 python3 -B applications/device-management/app_cli.py deploy dry-run --base-url https://panel.example.com --state-dir ~/.local/state/magic-sim
 python3 -B applications/device-management/app_cli.py deploy all --base-url https://panel.example.com --state-dir ~/.local/state/magic-sim --admin-password-file /path/to/admin.password
 ```
@@ -32,7 +32,7 @@ python3 -B applications/device-management/app_cli.py deploy all --base-url https
 ## 4. 功能验证与离线测试
 
 ```sh
-cd ~/codespace/magicTest
+# 在 magicTest 仓库根目录执行
 python3 -B applications/device-management/app_cli.py verify all
 python3 -B run_tests.py --target app-device-management-unit
 ```
@@ -40,7 +40,7 @@ python3 -B run_tests.py --target app-device-management-unit
 ## 5. 配套数据模拟工具（HTTP + MQTT）与 E2E 验证
 
 ```sh
-cd ~/codespace/magicTest
+# 在 magicTest 仓库根目录执行
 # HTTP Gateway + Apps 模拟器（直通 arguments 至 tooling/simulator.py）
 python3 -B applications/device-management/app_cli.py simulate --help
 

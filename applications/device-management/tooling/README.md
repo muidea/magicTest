@@ -5,7 +5,8 @@
 [entity_declaration.py](entity_declaration.py)从独立读取的最新实体与应用生成完整条件版本修改请求，保留 indexes、uniqueConstraints、字段、绑定、写规则及开放声明；遇到未知视图字段、流程字段 patch 或身份不符即拒绝。prepare 后审查输出，通过正式作者 API 保存，再用同文件 verify 函数全量核对独立回读。工具自身不调用 API，不负责自动重试；原现场索引仍待恢复。
 
 ```bash
-python3 ~/codespace/magicTest/applications/device-management/tooling/entity_declaration.py \
+# 在 magicTest 仓库根目录执行
+python3 applications/device-management/tooling/entity_declaration.py \
   --entity /tmp/entity-current.json --application /tmp/application-current.json \
   --patch /tmp/entity-patch.json --output /tmp/entity-save-request-new.json
 ```
@@ -15,7 +16,8 @@ python3 ~/codespace/magicTest/applications/device-management/tooling/entity_decl
 [threshold_plan.py](threshold_plan.py)仅离线生成新隔离部署的 V3 计划：指定精确 deployment ID、全新12位大写十六进制 run ID 和 UTC anchor，生成5条基础档案和10条监测，预期9条派生告警；不创建 alarm 或 maintenance。输出使用独立 schemaVersion 和未就绪状态，不接受旧模拟器执行，不证明真实自动触发／持久化／恢复；本批没有在线 V3 run。
 
 ```bash
-python3 ~/codespace/magicTest/applications/device-management/tooling/threshold_plan.py \
+# 在 magicTest 仓库根目录执行
+python3 applications/device-management/tooling/threshold_plan.py \
   --deployment-id 0123456789abcdef0123456789abcdef \
   --run-id ABCDEF012345 --anchor 2026-10-25T08:00:00Z \
   --output /tmp/threshold-offline-plan-new.json
@@ -28,8 +30,9 @@ python3 ~/codespace/magicTest/applications/device-management/tooling/threshold_p
 [package_tool.py](package_tool.py) 与 [Go 编解码校验模板](package_codec_test.go.txt) 通过 Runner 默认 vendor 模式下的正式 `modelpackage.Build`/`Parse`/`ParseUnpacked`、`applicationpagecapability`、`FreezeApplicationAuthorization`、ORM PostgreSQL builder 及 `scripteffect` 全量检验当前拆分定义与多文件块；[validate_threshold_candidate.py](validate_threshold_candidate.py) 复核服务能力矩阵与 `threshold-v3` 规则一致性。
 
 ```bash
-python3 -B ~/codespace/magicTest/applications/device-management/tooling/package_tool.py check
-python3 -B ~/codespace/magicTest/applications/device-management/tooling/validate_threshold_candidate.py
+# 在 magicTest 仓库根目录执行
+python3 -B applications/device-management/tooling/package_tool.py check
+python3 -B applications/device-management/tooling/validate_threshold_candidate.py
 ```
 
 [新样例](../fixtures/threshold-v3/README.md) 用于 `replay-v3` 阈值回放核对；[simulator.py](simulator.py) 支持 `live-stream-v1` 与 `replay-v3`，并可传入 `--action-url` 与 `--action-token-file` 联跑设备全生命周期及告警动作。
@@ -67,14 +70,15 @@ python3 -B ~/codespace/magicTest/applications/device-management/tooling/validate
 仅模拟器测试：
 
 ```bash
-python3 -I ~/codespace/magicTest/applications/device-management/tooling/test_simulator.py
+# 在 magicTest 仓库根目录执行
+python3 -I applications/device-management/tooling/test_simulator.py
 ```
 
 全部工具回归（使用本地临时 HTTPS 证书，不使用生产密钥；实际数量以运行结果为准）：
 
 ```bash
 python3 -I -m unittest discover \
-  -s ~/codespace/magicTest/applications/device-management/tooling -p 'test_*.py'
+  -s applications/device-management/tooling -p 'test_*.py'
 ```
 
 测试文件与工具相邻保留，便于现有导入和独立运行。正式模型包的来源和更新流程见模型包说明（`magicPlatform/apps/model-apps/device-management/package/README.md`）。

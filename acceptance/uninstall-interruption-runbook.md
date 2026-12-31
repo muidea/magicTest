@@ -18,7 +18,8 @@
 通过 owner API 完整分页读取 assignment，不提交手工挑选的子集；Docker 只做容器/启动合同归属核对。使用现有工具检查 provider 专属范围、代际、mount startup 及所有承载：
 
 ```bash
-python3 ~/codespace/magicTest/tools/runtime_fixture_preflight.py fixtures.json assignment-inventory.json
+# 在 magicTest 仓库根目录执行
+python3 tools/runtime_fixture_preflight.py fixtures.json assignment-inventory.json
 ```
 
 任一 owner 或隔离范围无法核对，保持阻塞。预检是只读结果，不表示故障恢复通过。
@@ -36,7 +37,7 @@ python3 ~/codespace/magicTest/tools/runtime_fixture_preflight.py fixtures.json a
 把 API 实际返回值整理为 `magic.acceptance.uninstall-checkpoint/v1`：包含 environmentFingerprint、installation（含结构化 receipt）、assignment、runtimeReceipt。保留原 HTTP 文件、owner 回查及摘要；这份组合只用于检查，不回写服务器。
 
 ```bash
-python3 ~/codespace/magicTest/tools/runtime_fixture_preflight.py fixtures.json \
+python3 tools/runtime_fixture_preflight.py fixtures.json \
   --uninstall-checkpoint checkpoint.json
 ```
 

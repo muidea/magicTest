@@ -92,7 +92,12 @@ class RegressionInventoryTest(unittest.TestCase):
             self.validate()
 
     def test_reference_cannot_escape_checkout(self):
-        for reference in ("~/codespace/../secret", "/tmp/test.py", "~/codespace//etc/passwd"):
+        for reference in (
+            "~/codespace/../secret",
+            "~/codespace/magicTest/../../secret",
+            "/tmp/test.py",
+            "~/codespace//etc/passwd",
+        ):
             with self.subTest(reference=reference):
                 with self.assertRaises(ValueError):
                     resolve_reference(reference, self.workspace, self.platform)
@@ -155,6 +160,74 @@ class RegressionInventoryTest(unittest.TestCase):
             'limitation': 'must exist',
         })
         (self.workspace / 'magicTest/existing.py').write_text('')
+        with self.assertRaisesRegex(ValueError, '不存在'):
+            validate_inventory(self.inventory, self.catalog, self.workspace, self.platform, skip_missing_sibling_repos=True)
+
+    def test_lowercase_magictest_directory_resolves_catalog_assets_and_enforces_missing(self):
+        import contextlib
+        import io
+        import shutil
+        from regression_inventory import main
+
+        ws = self.root / 'lower_workspace'
+        mt = ws / 'magictest'
+        (mt / 'tools').mkdir(parents=True)
+        (mt / 'acceptance').mkdir(parents=True)
+        (mt / 'applications/device-management').mkdir(parents=True)
+        validator = Path(__file__).resolve().parent / 'tools/platform_acceptance.py'
+        shutil.copy2(validator, mt / 'tools/platform_acceptance.py')
+        catalog_path = mt / 'acceptance/platform-catalog.json'
+        catalog_path.write_text(json.dumps(self.catalog))
+        app_readme = mt / 'applications/device-management/README.md'
+        app_readme.write_text('# dm\n')
+        asset_file = mt / 'sample_test.py'
+        asset_file.write_text('# asset\n')
+        inventory = {
+            'scope': 'platform-basic',
+            'sourceCatalog': '~/codespace/magicTest/acceptance/platform-catalog.json',
+            'applicationSuites': ['~/codespace/magicTest/applications/device-management/README.md'],
+            'assets': [{'id': 'a', 'path': '~/codespace/magicTest/sample_test.py', 'layer': 'api', 'limitation': 'pending'}],
+            'scenarios': [{'id': 'R01', 'title': 'test', 'featureIds': ['F001', 'F002'],
+                           'owners': ['owner'], 'candidateAssets': ['a']}],
+            'caseReviews': [],
+        }
+        inventory_file = self.root / 'lower-inventory.json'
+        inventory_file.write_text(json.dumps(inventory))
+        self.assertEqual(resolve_reference(inventory['sourceCatalog'], ws, self.platform), catalog_path.resolve())
+        self.assertEqual(validate_inventory(inventory, self.catalog, ws, self.platform), [])
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = main([
+                '--inventory', str(inventory_file),
+                '--workspace', str(ws),
+                '--platform-root', str(self.platform),
+                '--check',
+            ])
+        self.assertEqual(code, 0)
+        self.assertIn('结构检查通过', output.getvalue())
+
+        inventory['assets'].append({
+            'id': 'mt-missing',
+            'path': '~/codespace/magicTest/missing.py',
+            'layer': 'tool',
+            'limitation': 'must exist',
+        })
+        with self.assertRaisesRegex(ValueError, '不存在'):
+            validate_inventory(inventory, self.catalog, ws, self.platform, skip_missing_sibling_repos=True)
+
+    def test_lowercase_sibling_repo_is_resolved_and_not_skipped(self):
+        sample_file = self.workspace / 'magicrunner/internal/sample_test.go'
+        sample_file.parent.mkdir(parents=True)
+        sample_file.write_text('package internal\n')
+        self.inventory['assets'].append({
+            'id': 'runner-go',
+            'path': '~/codespace/magicRunner/internal/sample_test.go',
+            'layer': 'source',
+            'limitation': 'lowercase sibling repo',
+        })
+        skipped = validate_inventory(self.inventory, self.catalog, self.workspace, self.platform, skip_missing_sibling_repos=True)
+        self.assertEqual(skipped, [])
+        sample_file.unlink()
         with self.assertRaisesRegex(ValueError, '不存在'):
             validate_inventory(self.inventory, self.catalog, self.workspace, self.platform, skip_missing_sibling_repos=True)
 

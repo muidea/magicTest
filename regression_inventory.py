@@ -18,13 +18,38 @@ ROOT = Path(__file__).resolve().parent
 DEFAULT_INVENTORY = ROOT / "regression" / "inventory.json"
 
 
+def _find_workspace_repo(workspace: Path, repo_name: str) -> Path | None:
+    exact = workspace / repo_name
+    if exact.is_dir():
+        return exact
+    if workspace.is_dir():
+        target = repo_name.lower()
+        for child in sorted(workspace.iterdir()):
+            if child.is_dir() and child.name.lower() == target:
+                return child
+    if repo_name.lower() == "magictest" and workspace.resolve() == ROOT.parent.resolve():
+        return ROOT
+    return None
+
+
 def resolve_reference(reference: str, workspace: Path, platform: Path) -> Path:
     roots = {"~/codespace/": workspace, "~/dataspace/magicPlatform/": platform}
     for prefix, root in roots.items():
         if reference.startswith(prefix):
             suffix = reference[len(prefix):]
-            if not suffix or ".." in PurePosixPath(suffix).parts:
+            suffix_path = PurePosixPath(suffix)
+            if not suffix or ".." in suffix_path.parts or suffix_path.is_absolute():
                 raise ValueError(f"非法仓库引用: {reference}")
+            if prefix == "~/codespace/" and len(suffix_path.parts) > 1:
+                repo_dir = _find_workspace_repo(workspace, suffix_path.parts[0])
+                if repo_dir is not None:
+                    resolved = (repo_dir / PurePosixPath(*suffix_path.parts[1:])).resolve()
+                    if not (
+                        resolved.is_relative_to(workspace.resolve())
+                        and resolved.is_relative_to(repo_dir.resolve())
+                    ):
+                        raise ValueError(f"仓库引用越界: {reference}")
+                    return resolved
             resolved = (root / suffix).resolve()
             if not resolved.is_relative_to(root.resolve()):
                 raise ValueError(f"仓库引用越界: {reference}")
@@ -51,9 +76,11 @@ def validate_inventory(
     skip_missing_sibling_repos: bool = False,
 ) -> list[str]:
     validator = ROOT / 'tools/platform_acceptance.py'
-    candidate_validator = workspace / 'magicTest/tools/platform_acceptance.py'
-    if candidate_validator.is_file():
-        validator = candidate_validator
+    magic_test_dir = _find_workspace_repo(workspace, 'magicTest')
+    if magic_test_dir is not None:
+        candidate_validator = magic_test_dir / 'tools/platform_acceptance.py'
+        if candidate_validator.is_file():
+            validator = candidate_validator
     spec = importlib.util.spec_from_file_location('platform_case_validation', validator)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -97,7 +124,11 @@ def validate_inventory(
         resolved = resolve_reference(reference, workspace, platform)
         if skip_missing_sibling_repos and reference.startswith("~/codespace/"):
             parts = PurePosixPath(reference[len("~/codespace/"):]).parts
-            if len(parts) > 1 and parts[0] != "magicTest" and not (workspace / parts[0]).is_dir():
+            if (
+                len(parts) > 1
+                and parts[0].lower() != "magictest"
+                and _find_workspace_repo(workspace, parts[0]) is None
+            ):
                 skipped_repos.add(parts[0])
                 continue
         if not resolved.is_file():

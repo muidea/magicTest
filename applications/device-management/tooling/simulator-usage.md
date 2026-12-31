@@ -9,18 +9,19 @@
 - **`current-window-v1` / `fixed-history-v1`（扩展 24 设备对比场景）**：保留 24 设备 / 492 条测量的扩展规模基线，同步移除已废弃的直接写 `alarm`、`maintenance.code` 手工传入与改写 `lifecycleStatus` 请求，改为通过合法心跳 `device_update` 保持 18/24 在线基准。
 
 ```bash
+# 在 magicTest 仓库根目录执行
 # 1. 固定基线回归（replay-v3）
-python3 -I ~/codespace/magicTest/applications/device-management/tooling/simulator.py init \
+python3 -I applications/device-management/tooling/simulator.py init \
   --scenario replay-v3 --api-key-file <key> --run-dir <replay-dir>
-python3 -I ~/codespace/magicTest/applications/device-management/tooling/simulator.py replay \
+python3 -I applications/device-management/tooling/simulator.py replay \
   --config <replay-dir>/config.json
 
 # 2. 实时工况接入（live-stream-v1）
-python3 -I ~/codespace/magicTest/applications/device-management/tooling/simulator.py init \
+python3 -I applications/device-management/tooling/simulator.py init \
   --scenario live-stream-v1 --api-key-file <key> --run-dir <live-dir>
-python3 -I ~/codespace/magicTest/applications/device-management/tooling/simulator.py seed \
+python3 -I applications/device-management/tooling/simulator.py seed \
   --config <live-dir>/config.json
-python3 -I ~/codespace/magicTest/applications/device-management/tooling/simulator.py live-stream \
+python3 -I applications/device-management/tooling/simulator.py live-stream \
   --config <live-dir>/config.json --cycles 4
 ```
 
@@ -33,11 +34,11 @@ python3 -I ~/codespace/magicTest/applications/device-management/tooling/simulato
 当前工作机已完成初始化，直接使用原配置继续采集，无需重新init或重新录入档案：
 
 ```bash
-python3 -I ~/codespace/magicTest/applications/device-management/tooling/simulator.py collect \
+python3 -I applications/device-management/tooling/simulator.py collect \
   --config ~/dataspace/device-management-simulator/runs/2026-10-24-reconfigured/config.json \
   --cycles 3
 
-python3 -I ~/codespace/magicTest/applications/device-management/tooling/simulator.py verify \
+python3 -I applications/device-management/tooling/simulator.py verify \
   --config ~/dataspace/device-management-simulator/runs/2026-10-24-reconfigured/config.json
 ```
 
@@ -52,17 +53,17 @@ collect会写入业务数据，`--cycles 3` 表示本次新增3轮，每轮18条
 准备有效订阅ApiKey：保存到本人拥有的普通文件，设置0600权限，不使用软链接，文件只包含密钥。当前工作机文件为 `~/dataspace/device-management-simulator/secrets/device-management-reconfigured-20261024.key`。不要将密钥直接写入命令行、配置内容、模型包或仓库。
 
 ```bash
-python3 -I ~/codespace/magicTest/applications/device-management/tooling/simulator.py init \
+python3 -I applications/device-management/tooling/simulator.py init \
   --api-key-file ~/dataspace/device-management-simulator/secrets/device-management-reconfigured-20261024.key \
   --run-dir ~/dataspace/device-management-simulator/runs/demo-01
 
-python3 -I ~/codespace/magicTest/applications/device-management/tooling/simulator.py plan \
+python3 -I applications/device-management/tooling/simulator.py plan \
   --config ~/dataspace/device-management-simulator/runs/demo-01/config.json
 
-python3 -I ~/codespace/magicTest/applications/device-management/tooling/simulator.py probe \
+python3 -I applications/device-management/tooling/simulator.py probe \
   --config ~/dataspace/device-management/runs/demo-01/config.json
 
-python3 -I ~/codespace/magicTest/applications/device-management/tooling/simulator.py run \
+python3 -I applications/device-management/tooling/simulator.py run \
   --config ~/dataspace/device-management-simulator/runs/demo-01/config.json \
   --cycles 1
 ```
@@ -95,20 +96,20 @@ bootstrap/backfill重复执行会跳过日志中已确认的操作；collect/run
 
 ## 4. 档案条件更新与恢复
 
-更新示例单独放在 `~/codespace/magicTest/applications/device-management/tooling/examples/`，先复制到自己的运行目录，再按需编辑。以下命令沿用当前运行：
+更新示例单独放在 `applications/device-management/tooling/examples/`，先复制到自己的运行目录，再按需编辑。以下命令沿用当前运行：
 
 ```bash
-cp ~/codespace/magicTest/applications/device-management/tooling/examples/category-rename.json \
+cp applications/device-management/tooling/examples/category-rename.json \
   ~/dataspace/device-management-simulator/runs/2026-10-24-reconfigured/category-rename.json
-cp ~/codespace/magicTest/applications/device-management/tooling/examples/category-restore.json \
+cp applications/device-management/tooling/examples/category-restore.json \
   ~/dataspace/device-management-simulator/runs/2026-10-24-reconfigured/category-restore.json
 
-python3 -I ~/codespace/magicTest/applications/device-management/tooling/simulator.py update \
+python3 -I applications/device-management/tooling/simulator.py update \
   --config ~/dataspace/device-management-simulator/runs/2026-10-24-reconfigured/config.json \
   --entity category --logical-code CAT-PUMP \
   --changes ~/dataspace/device-management-simulator/runs/2026-10-24-reconfigured/category-rename.json
 
-python3 -I ~/codespace/magicTest/applications/device-management/tooling/simulator.py update \
+python3 -I applications/device-management/tooling/simulator.py update \
   --config ~/dataspace/device-management-simulator/runs/2026-10-24-reconfigured/config.json \
   --entity category --logical-code CAT-PUMP \
   --changes ~/dataspace/device-management-simulator/runs/2026-10-24-reconfigured/category-restore.json

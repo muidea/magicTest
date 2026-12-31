@@ -3,7 +3,9 @@
   "scope": "platform-basic",
   "applicationSuites": [
     "~/codespace/magicTest/applications/device-management/README.md",
-    "~/codespace/magicTest/applications/chess-room-booking/README.md"
+    "~/codespace/magicTest/applications/chess-room-booking/README.md",
+    "~/codespace/magicTest/applications/vendor-managed-inventory/README.md",
+    "~/codespace/magicTest/applications/member-loyalty/README.md"
   ],
   "assets": [
     {

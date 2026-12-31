@@ -21,12 +21,13 @@
 ## 离线使用
 
 ```bash
-python3 -I ~/codespace/magicTest/applications/device-management/tooling/test_fixture_tools.py
-python3 -I ~/codespace/magicTest/applications/device-management/tooling/fixture_oracle.py \
-  --bundle ~/codespace/magicTest/applications/device-management/fixtures/fixed-v1
+# 在 magicTest 仓库根目录执行
+python3 -I applications/device-management/tooling/test_fixture_tools.py
+python3 -I applications/device-management/tooling/fixture_oracle.py \
+  --bundle applications/device-management/fixtures/fixed-v1
 
 # 仅生成到不存在的新目录；拒绝覆盖已存在目录。
-python3 -I ~/codespace/magicTest/applications/device-management/tooling/generate_fixture.py \
+python3 -I applications/device-management/tooling/generate_fixture.py \
   --output /tmp/device-fixture-new-run
 ```
 
@@ -40,13 +41,14 @@ python3 -I ~/codespace/magicTest/applications/device-management/tooling/generate
 需先取得独立核验的 target，并部署配套 Apps 精确安装读取围栏和 Base 结果保精度/null 修复。target 不从远端快照自动生成。token 仅经指定环境变量读取，不作为命令参数/URL 或输出记录；HTTPS 校验证书，可显式给私有 CA，禁止跳过证书校验和重定向。每次 GET 带完整七字段期望身份，读取前后由 Apps 核对正式绑定及当前请求授权，不因此增加数据权限。原先 vendor 重建拒绝属于历史批次：用户已刷新依赖，Base 结果精度/null 公共文件与 Runner vendor 已核对一致，Runner 全仓 test/vet/build 通过；这不等于实际 Apps 导出已执行。
 
 ```bash
-python3 -I ~/codespace/magicTest/applications/device-management/tooling/test_export_readback.py
+# 在 magicTest 仓库根目录执行
+python3 -I applications/device-management/tooling/test_export_readback.py
 # 以下是获准环境中的只读执行方式，本批未执行；凭据须由操作者安全设置环境变量。
-python3 -I ~/codespace/magicTest/applications/device-management/tooling/export_readback.py \
+python3 -I applications/device-management/tooling/export_readback.py \
   --origin https://authorized.example \
   --token-env MAGIC_DEVICE_READ_TOKEN \
   --target /tmp/device-expected-target.json \
-  --fixture ~/codespace/magicTest/applications/device-management/fixtures/fixed-v1/A.json \
+  --fixture applications/device-management/fixtures/fixed-v1/A.json \
   --output /tmp/device-owner-new-run
 ```
 
@@ -60,10 +62,11 @@ python3 -I ~/codespace/magicTest/applications/device-management/tooling/export_r
 目标集合为 `magic.device-validation-targets/v1`，顶层只允许 `schemaVersion` 和 `targets`；`targets` 必须恰含 A/B/C，每项使用下节 `magic.device-readback-target/v1` 合同，由操作者独立核验。预检要求 A/B 同租户、C 异租户，三者 deployment/runtime 身份均不同且固定候选 artifactDigest 相同，fixtureDigest 分别匹配固定清单。它只验证目标合同，不从快照生成身份，也不能证明真实服务端隔离。
 
 ```bash
-python3 -I ~/codespace/magicTest/applications/device-management/tooling/test_preflight_validation.py
+# 在 magicTest 仓库根目录执行
+python3 -I applications/device-management/tooling/test_preflight_validation.py
 # 仅离线预检已准备的目标，默认不读取任何服务。
-python3 -I ~/codespace/magicTest/applications/device-management/tooling/preflight_validation.py \
-  --bundle ~/codespace/magicTest/applications/device-management/fixtures/fixed-v1 \
+python3 -I applications/device-management/tooling/preflight_validation.py \
+  --bundle applications/device-management/fixtures/fixed-v1 \
   --targets /tmp/device-independent-targets.json
 # 可选：同时提供 --snapshot-a /tmp/A-owner.json \
 #   --snapshot-b /tmp/B-owner.json --snapshot-c /tmp/C-owner.json
@@ -80,12 +83,13 @@ python3 -I ~/codespace/magicTest/applications/device-management/tooling/prefligh
 记录主键及引用主键保留十进制字符串，大整数 JSON number、bool、重复 ID/业务编号/自然键、外来引用、缺失 null 和未声明字段均拒绝。时间只接收有时区 RFC3339 并归一到 UTC，不猜测毫秒/秒；高于微秒精度明确拒绝而非截断。告警主体和资源版本等观察元数据保留于映射，不投影成逻辑样例字段，也不制造主体。
 
 ```bash
-python3 -I ~/codespace/magicTest/applications/device-management/tooling/test_readback_tools.py
-python3 -I ~/codespace/magicTest/applications/device-management/tooling/normalize_readback.py \
+# 在 magicTest 仓库根目录执行
+python3 -I applications/device-management/tooling/test_readback_tools.py
+python3 -I applications/device-management/tooling/normalize_readback.py \
   --snapshot /tmp/device-owner-export.json \
   --target /tmp/device-expected-target.json \
   --output /tmp/device-normalized-new-run
-python3 -I ~/codespace/magicTest/applications/device-management/tooling/fixture_oracle.py \
+python3 -I applications/device-management/tooling/fixture_oracle.py \
   --document /tmp/device-normalized-new-run/logical.json
 ```
 

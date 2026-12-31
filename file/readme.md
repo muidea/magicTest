@@ -220,12 +220,6 @@ python3 run_tests.py --preset file-smoke
 - ✅ 不存在的文件查询 (`test_query_nonexistent_file`)
 - ✅ 不存在的文件删除 (`test_delete_nonexistent_file`)
 
-### 当前回归状态
-
-- 2026-03-22 对 `https://autotest.local.vpc` 的 `python3 -m unittest file.basic_scenario_test -v` 回归中，上传、下载、查看、查询、过滤、浏览和删除相关用例通过
-- 同轮剩余失败点为 `test_commit_file`、`test_update_file`、`test_complete_file_lifecycle`
-- 根因已在本地 `magicFile` 代码中确认并修复：`updateFile` / `commitFile` 成功返回时未清空 `result.Error`，导致已更新的远端服务仍返回“有 value 但 error 非空”的响应
-
 ## 注意事项
 
 1. **认证要求**：所有操作需要先通过 CAS 登录获取认证 token
