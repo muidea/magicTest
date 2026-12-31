@@ -16,6 +16,10 @@
 | `06-cold-tls-compare` | B | `GET /api/v1/web/branding/` 冷 TLS 短连接对比 | `8,16` |
 
 > 默认**不启用** `05b-gateway-device-read-unthrottled`（仅在显式传入 `--include-unthrottled-gateway` 时加入计划，确保默认不改动网关配额）。
+>
+> - **冷 TLS 对照口径**：`run_suite.py` 支持 `--cold-tls-target branding|apps-entity`（默认 `branding`；传入 `apps-entity` 时切换为 `GET /api/v1/apps/entity/values/` + `steady c=8 / 30s` + Bearer 鉴权，用于对齐历史 R18–R21 对比口径）。
+> - **直连与低延迟连接**：`load/apm_client.py` 与 `load/run_load.py` 已默认开启 `TCP_NODELAY=1`（消除冷连接 `chunked` 响应触发的 Nagle + 40ms 延迟 ACK），且 `applications/common/deploy_runtime.py` 的 `HttpSession` 在指定 `target_address` / `MAGICTEST_TARGET_ADDRESS` 时自动旁路环境 `http_proxy` / `https_proxy`。
+> - **汇总统计口径**：`summarize_suite.py` 在输出表格中将限流 `HTTP 429` 与非预期失败拆开统计（展示为 `非预期失败/总请求 (429: N)`）。
 
 ## 标准执行命令
 

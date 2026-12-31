@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import socket
 import ssl
 import stat
 import subprocess
@@ -25,6 +26,7 @@ from urllib.request import (
     HTTPCookieProcessor,
     HTTPRedirectHandler,
     HTTPSHandler,
+    ProxyHandler,
     Request,
     build_opener,
 )
@@ -178,6 +180,10 @@ def _make_https_handler(ssl_context: ssl.SSLContext, target_address: str | None 
 
                 def connect(self):
                     sock = self._create_connection((self.host, self.port), self.timeout, self.source_address)
+                    try:
+                        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    except OSError:
+                        pass
                     if self._tunnel_host:
                         self.sock = sock
                         self._tunnel()
@@ -203,7 +209,10 @@ class HttpSession:
         self.base_url = validate_base_url(base_url)
         self.timeout = timeout
         self.cookie_jar = CookieJar() if use_cookies else None
-        handlers: list[Any] = [_NoRedirectHandler(), _make_https_handler(ssl_context, target_address)]
+        resolved_target = (target_address or os.environ.get("MAGICTEST_TARGET_ADDRESS") or "").strip()
+        handlers: list[Any] = [_NoRedirectHandler(), _make_https_handler(ssl_context, resolved_target or None)]
+        if resolved_target:
+            handlers.insert(0, ProxyHandler({}))
         if self.cookie_jar is not None:
             handlers.append(HTTPCookieProcessor(self.cookie_jar))
         self.opener = build_opener(*handlers)

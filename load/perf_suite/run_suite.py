@@ -24,14 +24,21 @@ def build_suite_plan(
     batch: str = "all",
     skip_gzip: bool = False,
     include_unthrottled_gateway: bool = False,
+    cold_tls_target: str = "branding",
 ) -> list[dict[str, Any]]:
     """Build ordered scenario commands without executing network/SSH calls."""
+    if cold_tls_target not in ("branding", "apps-entity"):
+        raise ValueError(f"Unsupported cold_tls_target: {cold_tls_target!r}")
     base_url = str(meta["baseUrl"]).rstrip("/")
     apm_url = str(meta.get("apmUrl") or "").rstrip("/")
     target = str(meta["targetAddress"])
     ca_file = str(meta.get("caFile") or (state_dir / "secrets/tls.crt"))
     trust_leaf = bool(meta.get("trustLeaf", Path(ca_file).name == "tls.crt"))
     dep_id = str(meta["crbDeploymentId"])
+    entity_url = (
+        f"{base_url}/api/v1/apps/entity/values/"
+        f"?application=chess-room-booking&deploymentId={dep_id}&entity=room&_pageNum=1&_pageSize=20"
+    )
     reports = state_dir / "reports"
     secrets = state_dir / "secrets"
 
@@ -110,10 +117,6 @@ def build_suite_plan(
             })
 
     if batch in ("b", "all"):
-        entity_url = (
-            f"{base_url}/api/v1/apps/entity/values/"
-            f"?application=chess-room-booking&deploymentId={dep_id}&entity=room&_pageNum=1&_pageSize=20"
-        )
         gw_url = f"{base_url}/api/v1/gateway/services/device_management_service/device_query?_pageNum=1&_pageSize=20"
         steps.append({
             "id": "04-apps-entity-read",
@@ -175,20 +178,37 @@ def build_suite_plan(
                     "--output", str(reports / "05b-gateway-device-read-unthrottled"),
                 ],
             })
-        steps.append({
-            "id": "06-cold-tls-compare",
-            "batch": "b",
-            "cmd": [
-                sys.executable, "-B", str(RUN_LOAD),
-                "--url", f"{base_url}/api/v1/web/branding/",
-                "--auth-mode", "public",
-                *_tls_args(),
-                "--mode", "step", "--concurrency", "8,16", "--duration", "20",
-                "--connection-mode", "cold-tls", "--worker-mode", "process",
-                *_apm_args(idle_s=0, settle_s=10),
-                "--output", str(reports / "06-cold-tls-compare"),
-            ],
-        })
+        if cold_tls_target == "apps-entity":
+            steps.append({
+                "id": "06-cold-tls-compare",
+                "batch": "b",
+                "preRefresh": [sys.executable, "-B", str(REFRESH_TOKEN), "--state-dir", str(state_dir)],
+                "cmd": [
+                    sys.executable, "-B", str(RUN_LOAD),
+                    "--url", entity_url,
+                    "--auth-mode", "bearer", "--secret-file", str(secrets / "crb-perf-read.token"),
+                    *_tls_args(),
+                    "--mode", "steady", "--concurrency", "8", "--duration", "30",
+                    "--connection-mode", "cold-tls", "--worker-mode", "process",
+                    *_apm_args(idle_s=0, settle_s=15),
+                    "--output", str(reports / "06-cold-tls-compare"),
+                ],
+            })
+        else:
+            steps.append({
+                "id": "06-cold-tls-compare",
+                "batch": "b",
+                "cmd": [
+                    sys.executable, "-B", str(RUN_LOAD),
+                    "--url", f"{base_url}/api/v1/web/branding/",
+                    "--auth-mode", "public",
+                    *_tls_args(),
+                    "--mode", "step", "--concurrency", "8,16", "--duration", "20",
+                    "--connection-mode", "cold-tls", "--worker-mode", "process",
+                    *_apm_args(idle_s=0, settle_s=10),
+                    "--output", str(reports / "06-cold-tls-compare"),
+                ],
+            })
     return steps
 
 
@@ -203,6 +223,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Include 05b unthrottled gateway step (off by default to keep default quotas untouched)",
     )
+    parser.add_argument(
+        "--cold-tls-target",
+        choices=("branding", "apps-entity"),
+        default="branding",
+        help="Target for 06-cold-tls-compare: branding (default public step c=8,16) or apps-entity (historical R18-R21 steady c=8 bearer comparison)",
+    )
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
 
@@ -215,6 +241,7 @@ def main(argv: list[str] | None = None) -> int:
         batch=args.batch,
         skip_gzip=args.skip_gzip,
         include_unthrottled_gateway=args.include_unthrottled_gateway,
+        cold_tls_target=args.cold_tls_target,
     )
 
     if args.dry_run:

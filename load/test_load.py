@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import socket
 import tempfile
 import threading
 import unittest
@@ -494,6 +495,40 @@ class LoadSuiteTests(unittest.TestCase):
                     ssl_ctx=None,
                     track_windows=False,
                 )
+
+    def test_http_and_sni_https_connections_enable_tcp_nodelay(self):
+        self.assertIs(run_load._SniHTTPSConnection, apm_client._SniHTTPSConnection)
+        target = _MockTargetServer()
+        self.addCleanup(target.close)
+
+        http_conn = apm_client._NoDelayHTTPConnection("127.0.0.1", port=target.server.server_port, timeout=2.0)
+        try:
+            http_conn.connect()
+            self.assertNotEqual(http_conn.sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY), 0)
+        finally:
+            http_conn.close()
+
+        observed = {}
+
+        class _DummySSLContext:
+            def wrap_socket(self, sock, server_hostname=None):
+                observed["nodelay"] = sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY)
+                observed["server_hostname"] = server_hostname
+                return sock
+
+        https_conn = apm_client._SniHTTPSConnection(
+            "127.0.0.1",
+            "panel.example.test",
+            target.server.server_port,
+            context=_DummySSLContext(),
+            timeout=2.0,
+        )
+        try:
+            https_conn.connect()
+            self.assertNotEqual(observed["nodelay"], 0)
+            self.assertEqual(observed["server_hostname"], "panel.example.test")
+        finally:
+            https_conn.close()
 
 
 if __name__ == "__main__":

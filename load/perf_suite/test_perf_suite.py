@@ -24,8 +24,23 @@ from load.perf_suite import refresh_token, run_suite, summarize_suite  # noqa: E
 
 class PerfSuiteAndPgApmTests(unittest.TestCase):
     def test_redact_secrets(self) -> None:
-        raw = "SELECT * FROM t WHERE k='sk_AbCdEf1234567890' AND other='ok'"
-        self.assertEqual(pg_apm_common.redact_secrets(raw), "SELECT * FROM t WHERE k='sk_<REDACTED>' AND other='ok'")
+        raw = (
+            "SELECT * FROM t WHERE k='sk_AbCdEf1234567890' "
+            "AND auth='Bearer eyJhbGciOiJSUzI1NiJ9.payload.sig' "
+            "AND b='Basic dXNlcjpwYXNzMTIz' "
+            "AND other='task_runner'"
+        )
+        redacted = pg_apm_common.redact_secrets(raw)
+        self.assertEqual(
+            redacted,
+            "SELECT * FROM t WHERE k='sk_<REDACTED>' "
+            "AND auth='Bearer <REDACTED>' "
+            "AND b='Basic <REDACTED>' "
+            "AND other='task_runner'",
+        )
+        payload = json.dumps({"node_disk_read_mb_s": 1.2, "node_disk_write_mb_s": 3.4, "job": "task_runner"})
+        parsed = json.loads(pg_apm_common.redact_secrets(payload))
+        self.assertEqual(parsed, {"node_disk_read_mb_s": 1.2, "node_disk_write_mb_s": 3.4, "job": "task_runner"})
 
     def test_diff_pg_snapshots_and_grafana_links(self) -> None:
         before = {
@@ -140,6 +155,24 @@ class PerfSuiteAndPgApmTests(unittest.TestCase):
             self.assertEqual(dry.returncode, 0, msg=dry.stderr)
             self.assertEqual(json.loads(dry.stdout)["spec"]["connectionMode"], "cold-tls")
 
+            plan_entity = run_suite.build_suite_plan(state, meta, cold_tls_target="apps-entity")
+            cold_entity = next(s for s in plan_entity if s["id"] == "06-cold-tls-compare")
+            self.assertIn("preRefresh", cold_entity)
+            ce_cmd = cold_entity["cmd"]
+            self.assertIn("/api/v1/apps/entity/values/", ce_cmd[ce_cmd.index("--url") + 1])
+            self.assertEqual(ce_cmd[ce_cmd.index("--auth-mode") + 1], "bearer")
+            self.assertEqual(ce_cmd[ce_cmd.index("--mode") + 1], "steady")
+            self.assertEqual(ce_cmd[ce_cmd.index("--concurrency") + 1], "8")
+            self.assertEqual(ce_cmd[ce_cmd.index("--connection-mode") + 1], "cold-tls")
+            dry_entity = subprocess.run(
+                [*ce_cmd, "--dry-run"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(dry_entity.returncode, 0, msg=dry_entity.stderr)
+            self.assertEqual(json.loads(dry_entity.stdout)["spec"]["connectionMode"], "cold-tls")
+
     def test_refresh_token_forwards_target_address(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp)
@@ -201,6 +234,40 @@ class PerfSuiteAndPgApmTests(unittest.TestCase):
             md = summarize_suite.render_markdown(summary)
             self.assertIn("1200.50", md)
             self.assertIn("1000.00", md)
+
+            gw_dir = root / "cur" / "05-gateway-device-read"
+            gw_dir.mkdir(parents=True)
+            (gw_dir / "report.json").write_text(
+                json.dumps({
+                    "stages": [{
+                        "concurrency": 4, "qps": 50.0, "totalRequests": 1000, "failedRequests": 900,
+                        "bizErrorCount": 0, "httpStatusCounts": {"200": 100, "429": 900},
+                        "transportErrors": {}, "latencyMs": {"p50": 1.2, "p95": 1.5, "p99": 2.9},
+                    }]
+                }),
+                encoding="utf-8",
+            )
+            err_dir = root / "cur" / "02-public-branding"
+            err_dir.mkdir(parents=True)
+            (err_dir / "report.json").write_text(
+                json.dumps({
+                    "stages": [{
+                        "concurrency": 4, "qps": 100.0, "totalRequests": 100, "failedRequests": 5,
+                        "bizErrorCount": 0, "httpStatusCounts": {"200": 95, "500": 5},
+                        "transportErrors": {}, "latencyMs": {"p50": 2.0, "p95": 4.0, "p99": 8.0},
+                    }]
+                }),
+                encoding="utf-8",
+            )
+            summary2 = summarize_suite.summarize_reports(root / "cur", compare_dirs=[("prev", root / "prev")])
+            by_name = {r["scenario"]: r for r in summary2["scenarios"]}
+            self.assertEqual(by_name["05-gateway-device-read"]["http429Requests"], 900)
+            self.assertEqual(by_name["05-gateway-device-read"]["unexpectedFailures"], 0)
+            self.assertEqual(by_name["02-public-branding"]["unexpectedFailures"], 5)
+            md2 = summarize_suite.render_markdown(summary2)
+            self.assertIn("非预期失败/总请求", md2)
+            self.assertIn("0/1000 (429: 900)", md2)
+            self.assertIn("5/100", md2)
 
     def test_perf_suite_and_pg_apm_no_hardcoded_host_or_secrets(self) -> None:
         banned = re.compile(r"192\.168\.13\.47|yuxiang@123|Supos1304|sk_[A-Za-z0-9]{8,}|/home/fedquery|20261229|20261230|ns_320e00e73a7d24a9")

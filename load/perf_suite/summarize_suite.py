@@ -31,6 +31,11 @@ def _extract_scenario_summary(report_path: Path) -> dict[str, Any] | None:
     if not stages:
         return None
     best = max(stages, key=lambda s: float(s.get("qps") or 0.0))
+    failed_requests = sum(int(s.get("failedRequests") or 0) for s in stages)
+    http_429_requests = sum(int((s.get("httpStatusCounts") or {}).get("429") or 0) for s in stages)
+    biz_errors = sum(int(s.get("bizErrorCount") or 0) for s in stages)
+    transport_errors = sum(sum(int(v) for v in (s.get("transportErrors") or {}).values()) for s in stages)
+    unexpected_failures = max(0, failed_requests - http_429_requests)
     return {
         "scenario": report_path.parent.name,
         "peakQps": float(best.get("qps") or 0.0),
@@ -38,7 +43,11 @@ def _extract_scenario_summary(report_path: Path) -> dict[str, Any] | None:
         "p50Ms": (best.get("latencyMs") or {}).get("p50"),
         "p95Ms": (best.get("latencyMs") or {}).get("p95"),
         "p99Ms": (best.get("latencyMs") or {}).get("p99"),
-        "failedRequests": sum(int(s.get("failedRequests") or 0) for s in stages),
+        "failedRequests": failed_requests,
+        "http429Requests": http_429_requests,
+        "bizErrors": biz_errors,
+        "transportErrors": transport_errors,
+        "unexpectedFailures": unexpected_failures,
         "totalRequests": sum(int(s.get("totalRequests") or 0) for s in stages),
     }
 
@@ -73,16 +82,19 @@ def summarize_reports(
 
 def render_markdown(summary: dict[str, Any], title: str = "短时阶梯性能压测汇总") -> str:
     comp_labels = list((summary.get("comparisons") or {}).keys())
-    header = "| 场景 | 峰值 QPS | 并发 | P50 (ms) | P95 (ms) | P99 (ms) | 失败/总请求 |"
+    header = "| 场景 | 峰值 QPS | 并发 | P50 (ms) | P95 (ms) | P99 (ms) | 非预期失败/总请求 |"
     sep = "| :--- | :---: | :---: | :---: | :---: | :---: | :---: |"
     for lbl in comp_labels:
         header += f" {lbl} 峰值 |"
         sep += " :---: |"
     lines = [f"# {title}", "", header, sep]
     for r in summary.get("scenarios") or []:
+        unexp = r.get("unexpectedFailures", r["failedRequests"])
+        c429 = int(r.get("http429Requests") or 0)
+        fail_cell = f"{unexp}/{r['totalRequests']} (429: {c429})" if c429 > 0 else f"{unexp}/{r['totalRequests']}"
         line = (
             f"| `{r['scenario']}` | {r['peakQps']:.2f} | c={r['peakConcurrency']} | "
-            f"{r['p50Ms']} | {r['p95Ms']} | {r['p99Ms']} | {r['failedRequests']}/{r['totalRequests']} |"
+            f"{r['p50Ms']} | {r['p95Ms']} | {r['p99Ms']} | {fail_cell} |"
         )
         for lbl in comp_labels:
             prev = summary["comparisons"][lbl].get(r["scenario"])

@@ -1835,6 +1835,36 @@ class BootstrapSimulatedAppsTests(unittest.TestCase):
         finally:
             bsa.HttpSession = orig_http_cls  # type: ignore[assignment,misc]
 
+    def test_http_session_bypasses_proxy_when_target_address_set(self):
+        from urllib.request import ProxyHandler
+
+        ssl_ctx = ssl.create_default_context()
+        prev_target = os.environ.pop("MAGICTEST_TARGET_ADDRESS", None)
+        prev_https_proxy = os.environ.get("https_proxy")
+        try:
+            os.environ["https_proxy"] = "http://127.0.0.1:1"
+            sess_default = bsa.HttpSession("https://panel.example.test", ssl_ctx)
+            default_proxies = [h.proxies for h in sess_default.opener.handlers if isinstance(h, ProxyHandler)]
+            self.assertTrue(any(p.get("https") == "http://127.0.0.1:1" for p in default_proxies))
+
+            sess_explicit = bsa.HttpSession("https://panel.example.test", ssl_ctx, target_address="10.0.0.10")
+            explicit_proxies = [h.proxies for h in sess_explicit.opener.handlers if isinstance(h, ProxyHandler)]
+            self.assertEqual(explicit_proxies, [])
+
+            os.environ["MAGICTEST_TARGET_ADDRESS"] = "10.0.0.10"
+            sess_env = bsa.HttpSession("https://panel.example.test", ssl_ctx)
+            env_proxies = [h.proxies for h in sess_env.opener.handlers if isinstance(h, ProxyHandler)]
+            self.assertEqual(env_proxies, [])
+        finally:
+            if prev_target is None:
+                os.environ.pop("MAGICTEST_TARGET_ADDRESS", None)
+            else:
+                os.environ["MAGICTEST_TARGET_ADDRESS"] = prev_target
+            if prev_https_proxy is None:
+                os.environ.pop("https_proxy", None)
+            else:
+                os.environ["https_proxy"] = prev_https_proxy
+
 
 if __name__ == "__main__":
     unittest.main()

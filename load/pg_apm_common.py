@@ -27,12 +27,16 @@ from load.apm_client import (  # noqa: E402
 )
 
 DEFAULT_PLATFORM_DB = "magicplatform_db"
-_SECRET_RE = re.compile(r"sk_[A-Za-z0-9]+")
+_SECRET_RE = re.compile(r"(?<![A-Za-z0-9_])sk_[A-Za-z0-9_-]{8,}")
+_BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9\-._~+/]{8,}=*")
+_BASIC_RE = re.compile(r"(?i)\bBasic\s+[A-Za-z0-9+/]{8,}=*")
 
 
 def redact_secrets(text: str) -> str:
-    """Redact API key tokens before persisting SQL text or logs."""
-    return _SECRET_RE.sub("sk_<REDACTED>", text)
+    """Redact API keys and Bearer/Basic auth headers without mangling snake_case identifiers."""
+    redacted = _SECRET_RE.sub("sk_<REDACTED>", text)
+    redacted = _BEARER_RE.sub("Bearer <REDACTED>", redacted)
+    return _BASIC_RE.sub("Basic <REDACTED>", redacted)
 
 
 def _parse_iso_utc(value: str) -> datetime:

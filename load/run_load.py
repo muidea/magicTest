@@ -25,20 +25,14 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from load.apm_client import PrometheusClient, build_ssl_context, collect_window_metrics, read_private_secret
-
-
-class _SniHTTPSConnection(http.client.HTTPSConnection):
-    def __init__(self, connect_host: str, sni_host: str, port: int, *, context: ssl.SSLContext, timeout: float):
-        super().__init__(connect_host, port=port, context=context, timeout=timeout)
-        self._sni_host = sni_host
-
-    def connect(self) -> None:
-        sock = self._create_connection((self.host, self.port), self.timeout, self.source_address)
-        if self._tunnel_host:
-            self.sock = sock
-            self._tunnel()
-        self.sock = self._context.wrap_socket(sock, server_hostname=self._sni_host)
+from load.apm_client import (
+    PrometheusClient,
+    _NoDelayHTTPConnection,
+    _SniHTTPSConnection,
+    build_ssl_context,
+    collect_window_metrics,
+    read_private_secret,
+)
 
 
 def _percentile(sorted_vals: List[float], pct: float) -> Optional[float]:
@@ -292,7 +286,7 @@ def _open_connection(spec: Dict[str, Any], parsed, ssl_ctx: Optional[ssl.SSLCont
     if parsed.scheme == "https":
         assert ssl_ctx is not None
         return _SniHTTPSConnection(connect_host, parsed.hostname, port, context=ssl_ctx, timeout=spec["timeoutSeconds"])
-    return http.client.HTTPConnection(connect_host, port=port, timeout=spec["timeoutSeconds"])
+    return _NoDelayHTTPConnection(connect_host, port=port, timeout=spec["timeoutSeconds"])
 
 
 def _extract_biz_error(raw: bytes, mode: str = "auto") -> Optional[str]:

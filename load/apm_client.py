@@ -7,10 +7,28 @@ import http.client
 import json
 import os
 from pathlib import Path
+import socket
 import ssl
 import stat
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlencode, urlsplit
+
+
+def _enable_tcp_nodelay(sock: Optional[socket.socket]) -> None:
+    if sock is None:
+        return
+    try:
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    except OSError:
+        pass
+
+
+class _NoDelayHTTPConnection(http.client.HTTPConnection):
+    """HTTP connection with TCP_NODELAY enabled to avoid Nagle/delayed-ACK stalls."""
+
+    def connect(self) -> None:
+        super().connect()
+        _enable_tcp_nodelay(self.sock)
 
 
 class _SniHTTPSConnection(http.client.HTTPSConnection):
@@ -22,6 +40,7 @@ class _SniHTTPSConnection(http.client.HTTPSConnection):
 
     def connect(self) -> None:
         sock = self._create_connection((self.host, self.port), self.timeout, self.source_address)
+        _enable_tcp_nodelay(sock)
         if self._tunnel_host:
             self.sock = sock
             self._tunnel()
@@ -103,7 +122,7 @@ class PrometheusClient:
                 self._connect_host, self._parsed.hostname, self._port, context=self._ssl_ctx, timeout=self._timeout
             )
         else:
-            conn = http.client.HTTPConnection(self._connect_host, port=self._port, timeout=self._timeout)
+            conn = _NoDelayHTTPConnection(self._connect_host, port=self._port, timeout=self._timeout)
         try:
             conn.request("GET", path, headers=headers)
             resp = conn.getresponse()
