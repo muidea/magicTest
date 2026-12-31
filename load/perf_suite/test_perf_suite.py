@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.dont_write_bytecode = True
 
@@ -17,7 +19,7 @@ if str(MAGICTEST_DIR) not in sys.path:
     sys.path.insert(0, str(MAGICTEST_DIR))
 
 from load import pg_apm_common  # noqa: E402
-from load.perf_suite import run_suite, summarize_suite  # noqa: E402
+from load.perf_suite import refresh_token, run_suite, summarize_suite  # noqa: E402
 
 
 class PerfSuiteAndPgApmTests(unittest.TestCase):
@@ -120,6 +122,65 @@ class PerfSuiteAndPgApmTests(unittest.TestCase):
 
             plan_opt = run_suite.build_suite_plan(state, meta, include_unthrottled_gateway=True)
             self.assertIn("05b-gateway-device-read-unthrottled", [s["id"] for s in plan_opt])
+
+            for step in plan_opt:
+                cmd = step["cmd"]
+                if "--connection-mode" in cmd:
+                    mode = cmd[cmd.index("--connection-mode") + 1]
+                    self.assertIn(mode, {"keep-alive", "cold-tls"}, msg=f"Invalid mode in {step['id']}: {mode}")
+
+            cold_step = next(s for s in plan_opt if s["id"] == "06-cold-tls-compare")
+            self.assertEqual(cold_step["cmd"][cold_step["cmd"].index("--connection-mode") + 1], "cold-tls")
+            dry = subprocess.run(
+                [*cold_step["cmd"], "--dry-run"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(dry.returncode, 0, msg=dry.stderr)
+            self.assertEqual(json.loads(dry.stdout)["spec"]["connectionMode"], "cold-tls")
+
+    def test_refresh_token_forwards_target_address(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            (state / "runs").mkdir()
+            secrets = state / "secrets"
+            secrets.mkdir(mode=0o700)
+            pw_file = secrets / "perf-reader.password"
+            pw_file.write_text("dummy-pass\n", encoding="utf-8")
+            pw_file.chmod(0o600)
+            meta = {
+                "baseUrl": "https://panel.example.test",
+                "targetAddress": "10.0.0.25",
+                "namespace": "panel",
+                "operatorAccount": "perf-reader",
+                "crbClientId": "client-1",
+                "crbScopes": "openid profile",
+                "trustLeaf": False,
+            }
+            (state / "runs/meta.json").write_text(json.dumps(meta), encoding="utf-8")
+
+            seen_env: dict[str, str | None] = {}
+
+            def fake_acquire(*_args, **_kwargs) -> str:
+                seen_env["target"] = os.environ.get("MAGICTEST_TARGET_ADDRESS")
+                return "tok-value"
+
+            prev = os.environ.pop("MAGICTEST_TARGET_ADDRESS", None)
+            try:
+                with (
+                    patch.object(refresh_token, "make_ssl_context", return_value=object()),
+                    patch.object(refresh_token, "acquire_pkce_access_token", side_effect=fake_acquire),
+                ):
+                    rc = refresh_token.main(["--state-dir", str(state)])
+                self.assertEqual(rc, 0)
+                self.assertEqual(seen_env["target"], "10.0.0.25")
+                self.assertTrue((secrets / "crb-perf-read.token").is_file())
+            finally:
+                if prev is None:
+                    os.environ.pop("MAGICTEST_TARGET_ADDRESS", None)
+                else:
+                    os.environ["MAGICTEST_TARGET_ADDRESS"] = prev
 
     def test_summarize_suite_and_comparison(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -184,7 +184,7 @@ def build_suite_plan(
                 "--auth-mode", "public",
                 *_tls_args(),
                 "--mode", "step", "--concurrency", "8,16", "--duration", "20",
-                "--connection-mode", "close", "--worker-mode", "process",
+                "--connection-mode", "cold-tls", "--worker-mode", "process",
                 *_apm_args(idle_s=0, settle_s=10),
                 "--output", str(reports / "06-cold-tls-compare"),
             ],

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -29,6 +30,8 @@ def main(argv: list[str] | None = None) -> int:
     state_dir = args.state_dir.expanduser().resolve()
     secrets_dir = state_dir / "secrets"
     meta = json.loads((state_dir / "runs/meta.json").read_text(encoding="utf-8"))
+    if meta.get("targetAddress"):
+        os.environ["MAGICTEST_TARGET_ADDRESS"] = str(meta["targetAddress"])
     base_url = str(meta["baseUrl"]).rstrip("/")
     ca_file = Path(meta["caFile"]) if meta.get("caFile") else (secrets_dir / "tls.crt")
     trust_leaf = bool(meta.get("trustLeaf", ca_file.name == "tls.crt"))
