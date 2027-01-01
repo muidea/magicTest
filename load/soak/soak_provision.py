@@ -16,9 +16,14 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 
-MAGICTEST_APPS_ROOT = Path(__file__).resolve().parents[2] / "applications"
+MAGICTEST_DIR = Path(__file__).resolve().parents[2]
+MAGICTEST_APPS_ROOT = MAGICTEST_DIR / "applications"
+if str(MAGICTEST_DIR) not in sys.path:
+    sys.path.insert(0, str(MAGICTEST_DIR))
 if str(MAGICTEST_APPS_ROOT) not in sys.path:
     sys.path.insert(0, str(MAGICTEST_APPS_ROOT))
+
+from load.soak import soak_common as sc  # noqa: E402
 
 SOAK_OPERATORS: dict[str, dict[str, str]] = {
     "device-management": {
@@ -60,6 +65,23 @@ GATEWAY_SERVICE_TO_APP: dict[str, str] = {
 DEFAULT_SUBSCRIBER_ACCOUNT = "soak-gw-subscriber"
 DEFAULT_ROLE_TEMPLATES = ("builtin-portal-base", "builtin-portal-services")
 DEFAULT_LEASE_TERM_DAYS = 30
+DEFAULT_BASE_URL = "https://panel.local.vpc"
+DEFAULT_APM_URL = "https://apm.local.vpc"
+DEFAULT_NAMESPACE = "panel"
+
+
+def resolve_target_context(
+    *,
+    base_url: str | None,
+    apm_url: str | None,
+    namespace: str | None,
+    cached: dict[str, Any] | None = None,
+) -> tuple[str, str, str]:
+    src = cached if isinstance(cached, dict) else {}
+    resolved_base = (base_url or src.get("baseUrl") or DEFAULT_BASE_URL).strip().rstrip("/")
+    resolved_apm = (apm_url or src.get("apmUrl") or DEFAULT_APM_URL).strip().rstrip("/")
+    resolved_ns = (namespace or src.get("namespace") or DEFAULT_NAMESPACE).strip()
+    return resolved_base, resolved_apm, resolved_ns
 DESIRED_SCOPES = (
     "openid profile "
     "magicrunner.usage.apps.runtime.read "
@@ -345,9 +367,21 @@ def main(argv: list[str] | None = None) -> int:
         default=Path(os.environ["MAGIC_SOAK_STATE_DIR"]) if os.environ.get("MAGIC_SOAK_STATE_DIR") else None,
         required=not bool(os.environ.get("MAGIC_SOAK_STATE_DIR")),
     )
-    parser.add_argument("--base-url", default="https://panel.local.vpc")
-    parser.add_argument("--apm-url", default="https://apm.local.vpc")
-    parser.add_argument("--namespace", default="panel")
+    parser.add_argument(
+        "--base-url",
+        default=None,
+        help="Base panel URL (default: https://panel.local.vpc, or cached baseUrl in --refresh-only)",
+    )
+    parser.add_argument(
+        "--apm-url",
+        default=None,
+        help="Base APM URL (default: https://apm.local.vpc, or cached apmUrl in --refresh-only)",
+    )
+    parser.add_argument(
+        "--namespace",
+        default=None,
+        help="Target namespace (default: panel, or cached namespace in --refresh-only)",
+    )
     parser.add_argument("--admin-account", default="platform-admin")
     parser.add_argument("--target-address", required=True, help="Target platform IP/host for SNI direct connect")
     parser.add_argument("--subscriber-account", default=DEFAULT_SUBSCRIBER_ACCOUNT)
@@ -379,14 +413,21 @@ def main(argv: list[str] | None = None) -> int:
     secrets_dir = state_dir / "secrets"
     summary_path = state_dir / "bootstrap/soak-provision-summary.json"
 
-    tls_cert = secrets_dir / "tls.crt"
-    admin_pw_file = secrets_dir / "admin-password"
-    ssl_ctx = dr.make_ssl_context(tls_cert, trust_leaf=True)
-    base_url = args.base_url.rstrip("/")
-    redirect_uri = f"{base_url}/oauth/callback"
-
+    cached: dict[str, Any] | None = None
     if args.refresh_only and summary_path.is_file():
         cached = json.loads(summary_path.read_text(encoding="utf-8"))
+    base_url, apm_url, namespace = resolve_target_context(
+        base_url=args.base_url,
+        apm_url=args.apm_url,
+        namespace=args.namespace,
+        cached=cached,
+    )
+    ca_file, trust_leaf = sc.resolve_tls_ca(state_dir)
+    admin_pw_file = secrets_dir / "admin-password"
+    ssl_ctx = dr.make_ssl_context(ca_file, trust_leaf=trust_leaf)
+    redirect_uri = f"{base_url}/oauth/callback"
+
+    if args.refresh_only and cached is not None:
         refreshed: dict[str, Any] = {}
         min_ttl: int | None = None
         for app_key, op_cfg in SOAK_OPERATORS.items():
@@ -400,7 +441,7 @@ def main(argv: list[str] | None = None) -> int:
             token = dr.acquire_pkce_access_token(
                 base_url,
                 ssl_ctx,
-                namespace=args.namespace,
+                namespace=namespace,
                 account=op_cfg["account"],
                 password=op_pw,
                 client_id=client_id,
@@ -428,7 +469,7 @@ def main(argv: list[str] | None = None) -> int:
 
     admin_pw = dr.read_secret_file(admin_pw_file, label="admin password")
     admin_session = dr.HttpSession(base_url, ssl_ctx, use_cookies=True, timeout=args.timeout)
-    dr.authenticate_bff_session(admin_session, namespace=args.namespace, account=args.admin_account, password=admin_pw)
+    dr.authenticate_bff_session(admin_session, namespace=namespace, account=args.admin_account, password=admin_pw)
 
     apps = list(SOAK_OPERATORS.keys())
     resolved = dr._resolve_ready_installations(admin_session, apps, None)
@@ -438,7 +479,7 @@ def main(argv: list[str] | None = None) -> int:
         admin_session,
         base_url=base_url,
         ssl_ctx=ssl_ctx,
-        namespace=args.namespace,
+        namespace=namespace,
         secrets_dir=secrets_dir,
         resolved_installations=resolved,
         timeout=args.timeout,
@@ -447,7 +488,7 @@ def main(argv: list[str] | None = None) -> int:
         lease_term_days=args.lease_term_days,
     )
 
-    existing_clients = dr._list_all_pages(admin_session, f"/api/v1/web/proxy/cas/namespaces/{args.namespace}/oauth/clients/")
+    existing_clients = dr._list_all_pages(admin_session, f"/api/v1/web/proxy/cas/namespaces/{namespace}/oauth/clients/")
     desired_scope_set = set(DESIRED_SCOPES.split())
 
     operators_summary: dict[str, Any] = {}
@@ -473,13 +514,13 @@ def main(argv: list[str] | None = None) -> int:
         if client_obj is None:
             admin_session.proxy_json(
                 "POST",
-                f"/api/v1/web/proxy/cas/namespaces/{args.namespace}/oauth/clients/",
+                f"/api/v1/web/proxy/cas/namespaces/{namespace}/oauth/clients/",
                 payload={
                     "name": client_name,
                     "developerName": "magicSoak",
                     "clientType": "public",
                     "partyType": "third_party",
-                    "authenticationNamespaces": [args.namespace],
+                    "authenticationNamespaces": [namespace],
                     "redirectUris": [redirect_uri],
                     "grantTypes": ["authorization_code"],
                     "allowedScopes": DESIRED_SCOPES,
@@ -496,12 +537,12 @@ def main(argv: list[str] | None = None) -> int:
             if not desired_scope_set.issubset(cur_scopes) or client_obj.get("audience") != "api://magicrunner":
                 admin_session.proxy_json(
                     "PUT",
-                    f"/api/v1/web/proxy/cas/namespaces/{args.namespace}/oauth/clients/{client_obj['clientId']}",
+                    f"/api/v1/web/proxy/cas/namespaces/{namespace}/oauth/clients/{client_obj['clientId']}",
                     payload={
                         "expectedVersion": int(client_obj.get("version") or 1),
                         "name": client_obj.get("name") or client_name,
                         "developerName": client_obj.get("developerName") or "magicSoak",
-                        "authenticationNamespaces": client_obj.get("authenticationNamespaces") or [args.namespace],
+                        "authenticationNamespaces": client_obj.get("authenticationNamespaces") or [namespace],
                         "redirectUris": client_obj.get("redirectUris") or [redirect_uri],
                         "grantTypes": client_obj.get("grantTypes") or ["authorization_code"],
                         "allowedScopes": DESIRED_SCOPES,
@@ -518,7 +559,7 @@ def main(argv: list[str] | None = None) -> int:
             admin_session,
             secrets_dir,
             app_key=app_key,
-            namespace=args.namespace,
+            namespace=namespace,
             deployment_id=resolved[app_key]["deploymentId"],
             operator_account=op_cfg["account"],
             operator_password=op_pw,
@@ -540,7 +581,7 @@ def main(argv: list[str] | None = None) -> int:
         token_text = dr.acquire_pkce_access_token(
             base_url,
             ssl_ctx,
-            namespace=args.namespace,
+            namespace=namespace,
             account=op_cfg["account"],
             password=dr.read_secret_file(pw_path, label=f"{app_key} soak operator password"),
             client_id=res["clientId"],
@@ -574,9 +615,9 @@ def main(argv: list[str] | None = None) -> int:
     summary = {
         "schemaVersion": "magic-soak.provision-summary/v1",
         "baseUrl": base_url,
-        "apmUrl": args.apm_url.rstrip("/"),
+        "apmUrl": apm_url,
         "targetAddress": args.target_address,
-        "namespace": args.namespace,
+        "namespace": namespace,
         "subscriberAccount": args.subscriber_account,
         "roleTemplates": [x.strip() for x in args.role_templates.split(",") if x.strip()],
         "requestedLeaseTermDays": int(args.lease_term_days),

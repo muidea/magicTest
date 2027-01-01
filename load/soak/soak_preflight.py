@@ -13,11 +13,11 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 
-SCRIPTS_DIR = Path(__file__).resolve().parent
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
+MAGICTEST_DIR = Path(__file__).resolve().parents[2]
+if str(MAGICTEST_DIR) not in sys.path:
+    sys.path.insert(0, str(MAGICTEST_DIR))
 
-import soak_common as sc  # noqa: E402
+from load.soak import soak_common as sc  # noqa: E402
 
 
 def _req(ok: bool, msg: str) -> None:
@@ -71,10 +71,10 @@ def main(argv: list[str] | None = None) -> int:
 
     base_url = prov["baseUrl"]
     target_ip = prov["targetAddress"]
-    ca_file = state_dir / "secrets/tls.crt"
+    ca_file, trust_leaf = sc.resolve_tls_ca(state_dir)
 
     secrets_cache = sc.SecretCache()
-    client = sc.KeepAliveClient(base_url=base_url, target_address=target_ip, ca_file=ca_file, timeout=20.0)
+    client = sc.KeepAliveClient(base_url=base_url, target_address=target_ip, ca_file=ca_file, trust_leaf=trust_leaf, timeout=20.0)
     try:
         tokens = {app: secrets_cache.get(cfg["actionTokenFile"]) for app, cfg in prov["operators"].items()}
         api_keys = {svc: secrets_cache.get(cfg["apiKeyFile"]) for svc, cfg in prov["gatewayServices"].items()}

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
@@ -13,18 +14,92 @@ from urllib.parse import quote
 
 sys.dont_write_bytecode = True
 
-SCRIPTS_DIR = Path(__file__).resolve().parent
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
+MAGICTEST_DIR = Path(__file__).resolve().parents[2]
+if str(MAGICTEST_DIR) not in sys.path:
+    sys.path.insert(0, str(MAGICTEST_DIR))
 
-import soak_common as sc  # noqa: E402
+from load.soak import soak_common as sc  # noqa: E402
 
 RAW_PHONE_RE = re.compile(r"^1[3-9]\d{9}$")
 DESC_SORT = quote(json.dumps({"fieldName": "id", "ascFlag": False}, separators=(",", ":")), safe="")
+DM_TS_TOLERANCE_S = 15.0
+VMI_TS_TOLERANCE_S = 15.0
+
+
+def _parse_record_ts(raw: Any) -> float | None:
+    if isinstance(raw, bool) or raw is None:
+        return None
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+        if val <= 0:
+            return None
+        return val / 1000.0 if val >= 1e11 else val
+    s = str(raw).strip()
+    if not s:
+        return None
+    try:
+        val = float(s)
+        if val <= 0:
+            return None
+        return val / 1000.0 if val >= 1e11 else val
+    except ValueError:
+        pass
+    norm = sc.normalize_api_ts(s)
+    if norm.endswith("Z"):
+        norm = norm[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(norm)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).timestamp()
+
+
+def _record_activity_ts(row: dict[str, Any], fields: tuple[str, ...]) -> float | None:
+    best: float | None = None
+    for f in fields:
+        ts = _parse_record_ts(row.get(f))
+        if ts is not None and (best is None or ts > best):
+            best = ts
+    return best
+
+
+def _is_dm_alarm_fresh(alarm: dict[str, Any], latest_breach_ts: float, prev_max_id: int) -> bool:
+    # Do NOT include updatedAt: reconciler acknowledge/resolve bumps updatedAt and would mask a dead CreateEffect.
+    ts_val = _record_activity_ts(alarm, ("lastSampledAt", "occurredAt", "createdAt"))
+    if ts_val is not None:
+        return ts_val >= (latest_breach_ts - DM_TS_TOLERANCE_S)
+    aid = int(alarm.get("id") or 0)
+    return prev_max_id > 0 and aid > prev_max_id
+
+
+def _is_vmi_mv_alert_fresh(alert: dict[str, Any], item_ts: float, prev_max_id: int) -> bool:
+    ts_val = _record_activity_ts(alert, ("lastOccurredAt", "createdAt"))
+    if ts_val is not None:
+        return ts_val >= (item_ts - VMI_TS_TOLERANCE_S)
+    aid = int(alert.get("id") or 0)
+    return prev_max_id > 0 and aid > prev_max_id
 
 
 def _is_concurrent_version_conflict(app_error: Any) -> bool:
-    return isinstance(app_error, dict) and int(app_error.get("code") or 0) == 19 and "动作资源并发版本冲突" in str(app_error.get("message") or "")
+    if not app_error:
+        return False
+    if isinstance(app_error, dict):
+        try:
+            code = int(app_error.get("code") or 0)
+        except (TypeError, ValueError):
+            code = 0
+        return code == 19 and "动作资源并发版本冲突" in str(app_error.get("message") or "")
+    s = str(app_error).strip()
+    if s.startswith("{"):
+        try:
+            parsed = json.loads(s)
+        except Exception:
+            parsed = None
+        if isinstance(parsed, dict):
+            return _is_concurrent_version_conflict(parsed)
+    return "动作资源并发版本冲突" in s and bool(sc._CODE_19_RE.search(s))
 
 
 def _gw_desc(client: sc.KeepAliveClient, svc: str, entity: str, api_key: str, page_size: int = 50) -> list[dict[str, Any]]:
@@ -41,11 +116,18 @@ def reconcile_once(state_dir: Path, min_age_seconds: float = 20.0) -> dict[str, 
     cursor_path = state_dir / "telemetry/reconcile_cursor.json"
 
     offset = 0
+    prev_dm_max_id = 0
+    prev_vmi_mv_max_id = 0
     if cursor_path.is_file():
         try:
-            offset = int(json.loads(cursor_path.read_text(encoding="utf-8")).get("byteOffset") or 0)
+            cursor_data = json.loads(cursor_path.read_text(encoding="utf-8"))
+            offset = int(cursor_data.get("byteOffset") or 0)
+            prev_dm_max_id = int(cursor_data.get("dmMaxAlarmId") or 0)
+            prev_vmi_mv_max_id = int(cursor_data.get("vmiMvMaxAlertId") or 0)
         except Exception:
             offset = 0
+            prev_dm_max_id = 0
+            prev_vmi_mv_max_id = 0
 
     now_ts = time.time()
     mature_items: list[dict[str, Any]] = []
@@ -74,10 +156,12 @@ def reconcile_once(state_dir: Path, min_age_seconds: float = 20.0) -> dict[str, 
                 new_offset = fh.tell()
 
     secrets_cache = sc.SecretCache()
+    ca_file, trust_leaf = sc.resolve_tls_ca(state_dir)
     client = sc.KeepAliveClient(
         base_url=manifest["baseUrl"],
         target_address=manifest["targetAddress"],
-        ca_file=state_dir / "secrets/tls.crt",
+        ca_file=ca_file,
+        trust_leaf=trust_leaf,
         timeout=20.0,
     )
     try:
@@ -106,16 +190,18 @@ def reconcile_once(state_dir: Path, min_age_seconds: float = 20.0) -> dict[str, 
         dm_closed = 0
         dm_ssi_retries = 0
         dm_concurrent_skips = 0
+        next_dm_max_id = max([prev_dm_max_id] + [int(a.get("id") or 0) for a in dm_alarms if str(a.get("code") or "").startswith("DTA-")])
         if dm_items:
             latest_breach_ts = max(float(it["ts"]) for it in dm_items)
             dev_id = int(dm_items[-1]["deviceId"])
             matched = [a for a in dm_alarms if int((a.get("device") or {}).get("id") or 0) == dev_id and str(a.get("code") or "").startswith("DTA-")]
+            fresh_matched = [a for a in matched if _is_dm_alarm_fresh(a, latest_breach_ts, prev_dm_max_id)]
             dm_checked = len(dm_items)
-            if matched:
+            if fresh_matched:
                 dm_passed = dm_checked
                 # Close up to 2 open soak alarms so open backlog stays small
                 dm_rt = runtimes["device-management"]
-                for a in matched:
+                for a in fresh_matched:
                     if a.get("status") == "open" and dm_closed < 2:
                         aid = int(a["id"])
                         ver = int(a.get("version") or 1)
@@ -150,7 +236,7 @@ def reconcile_once(state_dir: Path, min_age_seconds: float = 20.0) -> dict[str, 
                                 break
                             assert ar is not None
                             if ar["status"] != 200 or ar["appError"]:
-                                if ar["status"] == 200 and _is_concurrent_version_conflict(ar["appError"]):
+                                if ar["status"] == 200 and _is_concurrent_version_conflict(ar.get("appErrorObj") if ar.get("appErrorObj") is not None else ar["appError"]):
                                     latest_alarms = _gw_desc(client, "device_management_service", "alarm", api_keys["device_management_service"], 50)
                                     latest_alarm = next((row for row in latest_alarms if int(row.get("id") or 0) == aid), None)
                                     latest_status = str((latest_alarm or {}).get("status") or "")
@@ -168,7 +254,7 @@ def reconcile_once(state_dir: Path, min_age_seconds: float = 20.0) -> dict[str, 
                         if closed_ok:
                             dm_closed += 1
             else:
-                failures.append(f"dm_alarm_missing:dev={dev_id}:breach_ts={latest_breach_ts}")
+                failures.append(f"dm_alarm_stale_or_missing:dev={dev_id}:breach_ts={latest_breach_ts}:matched={len(matched)}")
         checks["dm"] = {"checked": dm_checked, "passed": dm_passed, "alarmsClosed": dm_closed, "ssiRetries": dm_ssi_retries, "concurrentSkips": dm_concurrent_skips}
 
         # 2. CRB dual CreateEffect (roomOccupancy + orderEvent) + CustomerProfile masking
@@ -195,21 +281,35 @@ def reconcile_once(state_dir: Path, min_age_seconds: float = 20.0) -> dict[str, 
         checks["crb"] = {"checked": len(crb_items), "passed": crb_passed, "maskingOk": crb_mask_ok}
 
         # 3. VMI movement-alert & line-alert CreateEffect + 4-domain negative isolation probe
-        vmi_alerts = _gw_desc(client, "store_inventory_service", "inventoryAlert", api_keys["store_inventory_service"], 50)
+        vmi_alerts = _gw_desc(client, "store_inventory_service", "inventoryAlert", api_keys["store_inventory_service"], 100)
+        vmi_dep_id = str((runtimes.get("vendor-managed-inventory") or {}).get("deploymentId") or "")
+        mv_alerts = [
+            a for a in vmi_alerts
+            if str(a.get("alertCode") or "").startswith("VMI-MV-")
+            or str(a.get("createdBy") or "") == "scripteffect:stockMovement.alert"
+        ]
+        next_vmi_mv_max_id = max([prev_vmi_mv_max_id] + [int(a.get("id") or 0) for a in mv_alerts])
         vmi_checked = len(vmi_mv_items) + len(vmi_rl_items)
         vmi_passed = 0
         if vmi_checked > 0:
-            # Verify recent movement / replenishment alerts exist (code starts with IA- or source matches)
+            alert_codes = {str(a.get("alertCode") or "") for a in vmi_alerts}
             alert_texts = [json.dumps(a, ensure_ascii=False) for a in vmi_alerts]
             for it in vmi_mv_items:
                 lno = str(it["lineNo"])
-                if any(lno in txt for txt in alert_texts) or len(vmi_alerts) >= 2:
+                item_ts = float(it.get("ts") or 0.0)
+                derived_mv = sc.derived_effect_identity("VMI-MV-", [vmi_dep_id, lno]) if vmi_dep_id else ""
+                if (
+                    (derived_mv and derived_mv in alert_codes)
+                    or any(lno in txt for txt in alert_texts)
+                    or any(_is_vmi_mv_alert_fresh(a, item_ts, prev_vmi_mv_max_id) for a in mv_alerts)
+                ):
                     vmi_passed += 1
                 else:
                     failures.append(f"vmi_movement_alert_missing:{lno}")
             for it in vmi_rl_items:
                 icode = str(it["itemCode"])
-                if any(icode in txt for txt in alert_texts) or len(vmi_alerts) >= 2:
+                derived_rl = sc.derived_effect_identity("VMI-RL-", [vmi_dep_id, icode]) if vmi_dep_id else ""
+                if (derived_rl and derived_rl in alert_codes) or any(icode in txt for txt in alert_texts):
                     vmi_passed += 1
                 else:
                     failures.append(f"vmi_repl_alert_missing:{icode}")
@@ -269,7 +369,7 @@ def reconcile_once(state_dir: Path, min_age_seconds: float = 20.0) -> dict[str, 
                         break
                     assert ir is not None
                     if ir["status"] != 200 or ir["appError"]:
-                        if ir["status"] == 200 and _is_concurrent_version_conflict(ir["appError"]):
+                        if ir["status"] == 200 and _is_concurrent_version_conflict(ir.get("appErrorObj") if ir.get("appErrorObj") is not None else ir["appError"]):
                             latest_rewards = _gw_desc(client, "member_loyalty_service", "creditReward", api_keys["member_loyalty_service"], 50)
                             latest_reward = next((row for row in latest_rewards if int(row.get("id") or 0) == rid), None)
                             if latest_reward is not None and str(latest_reward.get("status") or "") != "pending":
@@ -292,7 +392,15 @@ def reconcile_once(state_dir: Path, min_age_seconds: float = 20.0) -> dict[str, 
         checks["ml"] = {"checked": len(ml_expected), "passed": ml_passed, "rewardsTriaged": ml_triaged, "ssiRetries": ml_ssi_retries, "concurrentSkips": ml_concurrent_skips, "maskingOk": ml_mask_ok}
 
         cursor_path.parent.mkdir(parents=True, exist_ok=True)
-        cursor_path.write_text(json.dumps({"byteOffset": new_offset, "updatedUtc": sc.utc_iso()}) + "\n", encoding="utf-8")
+        cursor_path.write_text(
+            json.dumps({
+                "byteOffset": new_offset,
+                "dmMaxAlarmId": next_dm_max_id,
+                "vmiMvMaxAlertId": next_vmi_mv_max_id,
+                "updatedUtc": sc.utc_iso(),
+            }) + "\n",
+            encoding="utf-8",
+        )
 
         report = {
             "ts": round(now_ts, 3),

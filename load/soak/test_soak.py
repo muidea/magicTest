@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -10,6 +11,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -19,7 +21,8 @@ MAGICTEST_DIR = Path(__file__).resolve().parents[2]
 if str(MAGICTEST_DIR) not in sys.path:
     sys.path.insert(0, str(MAGICTEST_DIR))
 
-from load.soak import check_telemetry, soak_common, soak_observer, soak_provision, soak_report, soak_runner  # noqa: E402
+from load import pg_apm_common  # noqa: E402
+from load.soak import check_telemetry, soak_common, soak_observer, soak_provision, soak_reconciler, soak_report, soak_runner  # noqa: E402
 
 
 class SoakSuiteTests(unittest.TestCase):
@@ -488,6 +491,465 @@ class SoakSuiteTests(unittest.TestCase):
             m = banned.search(text)
             if m is not None:
                 self.fail(f"Hardcoded value {m.group(0)!r} found in {py.name}")
+
+    def _write_private_file(self, path: Path, text: str) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        os.chmod(path, 0o600)
+        return path
+
+    def _build_reconcile_state(self, state: Path, pending_items: list[dict]) -> None:
+        secrets_dir = state / "secrets"
+        self._write_private_file(secrets_dir / "ca.crt", "dummy-ca")
+        gw_svcs = {}
+        for svc_key in soak_provision.GATEWAY_SERVICE_TO_APP:
+            f = self._write_private_file(secrets_dir / f"{svc_key}.key", "dummy-key")
+            gw_svcs[svc_key] = {"apiKeyFile": str(f)}
+        ops = {}
+        for app_key in soak_provision.SOAK_OPERATORS:
+            f = self._write_private_file(secrets_dir / f"{app_key}.tok", "dummy-tok")
+            ops[app_key] = {"actionTokenFile": str(f)}
+        manifest = {
+            "baseUrl": "https://panel.example.test",
+            "targetAddress": "10.0.0.10",
+            "gatewayServices": gw_svcs,
+            "operators": ops,
+            "runtimes": {
+                "device-management": {"deploymentId": "dep-dm", "readIdentity": {"app": "dm"}},
+                "chess-room-booking": {"deploymentId": "dep-crb", "readIdentity": {"app": "crb"}},
+                "vendor-managed-inventory": {"deploymentId": "dep-vmi", "readIdentity": {"app": "vmi"}},
+                "member-loyalty": {"deploymentId": "dep-ml", "readIdentity": {"app": "ml"}},
+            },
+        }
+        (state / "bootstrap").mkdir(parents=True, exist_ok=True)
+        (state / "bootstrap/preflight_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        (state / "telemetry").mkdir(parents=True, exist_ok=True)
+        (state / "telemetry/pending_reconcile.jsonl").write_text(
+            "\n".join(json.dumps(it, ensure_ascii=False) for it in pending_items) + "\n",
+            encoding="utf-8",
+        )
+
+    def test_f01_error_serialization_and_conflict_detection(self) -> None:
+        # 1) KeepAliveClient.request serializes dict error as JSON and returns structured appErrorObj
+        err_payload = {"code": 19, "message": "动作资源并发版本冲突"}
+        raw_body = json.dumps({"error": err_payload}, ensure_ascii=False).encode("utf-8")
+
+        class FakeResp:
+            status = 200
+
+            def read(self):
+                return raw_body
+
+            def getheader(self, name, default=""):
+                return default
+
+        class FakeConn:
+            def request(self, *args, **kwargs):
+                return None
+
+            def getresponse(self):
+                return FakeResp()
+
+            def close(self):
+                return None
+
+        with mock.patch.object(soak_common, "build_ssl_context", return_value=None):
+            cli = soak_common.KeepAliveClient(
+                base_url="https://panel.example.test",
+                target_address="10.0.0.10",
+                ca_file="/tmp/nonexistent-ca.crt",
+                trust_leaf=False,
+            )
+        with mock.patch.object(cli, "_ensure_conn", return_value=FakeConn()):
+            res = cli.request("POST", "/test", parse_json=True)
+        self.assertEqual(res["appErrorObj"], err_payload)
+        self.assertEqual(json.loads(res["appError"]), err_payload)
+        self.assertNotIn("'", res["appError"])
+
+        # 2) is_ssi_error_text matches dict, double-quoted, single-quoted, code:19, and avoids code:190
+        for truthy in (
+            {"code": 19, "message": "conflict"},
+            '{"code":19,"message":"动作资源并发版本冲突"}',
+            '{"code": 19, "message": "conflict"}',
+            "{'code': 19, 'message': '动作资源并发版本冲突'}",
+            "{'code':19}",
+            "rpc error code:19",
+            "could not serialize access due to concurrent update",
+        ):
+            self.assertTrue(soak_common.is_ssi_error_text(truthy), msg=f"expected True for {truthy!r}")
+        for falsy in (None, "", '{"code":190}', '{"code":20}', {"code": 20, "message": "other"}):
+            self.assertFalse(soak_common.is_ssi_error_text(falsy), msg=f"expected False for {falsy!r}")
+
+        # 3) _is_concurrent_version_conflict supports dict, JSON string, and legacy single-quoted string
+        for truthy in (
+            err_payload,
+            json.dumps(err_payload, ensure_ascii=False),
+            str(err_payload),
+        ):
+            self.assertTrue(soak_reconciler._is_concurrent_version_conflict(truthy), msg=f"expected conflict for {truthy!r}")
+        for falsy in (
+            None,
+            "",
+            {"code": 20, "message": "动作资源并发版本冲突"},
+            '{"code":19,"message":"other error"}',
+            "{'code': 190, 'message': '动作资源并发版本冲突'}",
+        ):
+            self.assertFalse(soak_reconciler._is_concurrent_version_conflict(falsy), msg=f"expected non-conflict for {falsy!r}")
+
+        # 4) End-to-end reconcile_once skips concurrent DM/ML conflicts when appError is stringified JSON
+        now = time.time()
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            self._build_reconcile_state(state, [
+                {"type": "dm_telemetry_breach", "ts": now - 30.0, "deviceId": 7},
+                {"type": "ml_order_sync", "ts": now - 30.0, "externalOrderNo": "EXT-1", "expectedReward": True},
+            ])
+            dm_reads = {"n": 0}
+            ml_reads = {"n": 0}
+            seen_trust_leaf: list[bool] = []
+
+            class FakeClient:
+                def __init__(self, *, trust_leaf=True, **kwargs):
+                    seen_trust_leaf.append(trust_leaf)
+
+                def close(self):
+                    return None
+
+                def request(self, method, path, **kwargs):
+                    if method == "GET" and "device_management_service/alarm_query" in path:
+                        dm_reads["n"] += 1
+                        status = "open" if dm_reads["n"] == 1 else "acknowledged"
+                        return {
+                            "status": 200,
+                            "appError": None,
+                            "appErrorObj": None,
+                            "exc": None,
+                            "json": {"values": [{"id": 101, "code": "DTA-1", "device": {"id": 7}, "status": status, "version": 1, "lastSampledAt": now - 25.0}]},
+                        }
+                    if method == "POST" and "device-management" in path:
+                        return {
+                            "status": 200,
+                            "appError": json.dumps(err_payload, ensure_ascii=False, separators=(",", ":")),
+                            "appErrorObj": None,
+                            "exc": None,
+                            "json": {"error": err_payload},
+                        }
+                    if method == "GET" and "member_loyalty_service/creditReward_query" in path:
+                        ml_reads["n"] += 1
+                        status = "pending" if ml_reads["n"] == 1 else "issued"
+                        return {
+                            "status": 200,
+                            "appError": None,
+                            "appErrorObj": None,
+                            "exc": None,
+                            "json": {"values": [{"id": 201, "externalOrderNo": "EXT-1", "status": status, "version": 1}]},
+                        }
+                    if method == "POST" and "member-loyalty" in path:
+                        return {
+                            "status": 200,
+                            "appError": json.dumps(err_payload, ensure_ascii=False, separators=(",", ":")),
+                            "appErrorObj": None,
+                            "exc": None,
+                            "json": {"error": err_payload},
+                        }
+                    if method == "GET" and "inventory_catalog_service/storeInventory_query" in path:
+                        return {"status": 403, "appError": None, "appErrorObj": None, "exc": None, "json": {}}
+                    return {"status": 200, "appError": None, "appErrorObj": None, "exc": None, "json": {"values": []}}
+
+            with mock.patch.object(soak_reconciler.sc, "KeepAliveClient", FakeClient):
+                rep = soak_reconciler.reconcile_once(state, min_age_seconds=5.0)
+            self.assertEqual(seen_trust_leaf, [False])
+            self.assertTrue(rep["allPassed"], msg=rep["failures"])
+            self.assertEqual(rep["checks"]["dm"]["concurrentSkips"], 1)
+            self.assertEqual(rep["checks"]["ml"]["concurrentSkips"], 1)
+
+    def test_f02_record_event_status_classification_matrix(self) -> None:
+        agg = soak_runner.new_event_agg(include_latencies=True)
+        events = [
+            ("A", 0, 200, 0, 5.0, 0, None),
+            ("B", 0, 200, 0, 6.0, 1, "biz error"),
+            ("C2", 0, 200, 0, 7.0, 1, '{"code":19,"message":"ssi"}'),
+            ("C2", 0, 409, 0, 8.0, 1, "{'code': 19, 'message': 'conflict'}"),
+            ("D_BURST", 1, 429, 1, 9.0, 0, None),
+            ("A", 0, 400, 0, 10.0, 0, "bad req"),
+            ("A", 0, 401, 0, 10.0, 1, "unauth"),
+            ("A", 0, 403, 0, 10.0, 0, "forbidden"),
+            ("A", 0, 404, 0, 10.0, 1, "not found"),
+            ("C2", 0, 409, 0, 10.0, 1, "non-ssi conflict"),
+            ("D_READ", 0, 429, 0, 10.0, 0, "unexp 429"),
+            ("A", 0, 500, 0, 11.0, 1, "server err"),
+            ("C2", 0, 503, 0, 12.0, 1, "could not serialize access"),
+            ("A", 0, 0, 0, 13.0, 1, "timeout"),
+            ("A", 0, 100, 0, 14.0, 0, None),
+            ("A", 0, 302, 0, 15.0, 0, None),
+        ]
+        for ev in events:
+            soak_runner.classify_and_record_event(agg, ev, keep_lat=True)
+
+        self.assertEqual(agg["total"], len(events))
+        self.assertEqual(agg["ok"], 1)
+        self.assertEqual(agg["s429Expected"], 1)
+        self.assertEqual(agg["s4xxUnexpected"], 6)
+        self.assertEqual(agg["s5xxUnexpected"], 2)
+        self.assertEqual(agg["s5xxSsiCascade"], 1)
+        self.assertEqual(agg["transportErr"], 1)
+        self.assertEqual(agg["ssiConflicts"], 2)
+        self.assertEqual(agg["nonSsiAppErrors"], 3)
+        self.assertEqual(agg["appErrors"], 5)
+        self.assertEqual(len(agg["latencies"]), len(events))
+        for grp, g in agg["byGroup"].items():
+            self.assertEqual(
+                g["total"],
+                g["ok"] + g["s429Exp"] + g["s4xxUnexp"] + g["s5xxUnexp"] + g["err"],
+                msg=f"group invariant broken for {grp}: {g}",
+            )
+
+    def test_f03_provision_refresh_only_uses_cached_env_and_ca_override(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            secrets_dir = state / "secrets"
+            self._write_private_file(secrets_dir / "ca.crt", "dummy-ca")
+            ops_cache = {}
+            for app_key, op_cfg in soak_provision.SOAK_OPERATORS.items():
+                self._write_private_file(secrets_dir / op_cfg["passwordFile"], "dummy-pw")
+                ops_cache[app_key] = {"clientId": f"cid-{app_key}"}
+            (state / "bootstrap").mkdir(parents=True, exist_ok=True)
+            (state / "bootstrap/soak-provision-summary.json").write_text(
+                json.dumps({
+                    "baseUrl": "https://custom.tenant.test",
+                    "apmUrl": "https://apm.tenant.test",
+                    "namespace": "tenant-a",
+                    "operators": ops_cache,
+                }),
+                encoding="utf-8",
+            )
+
+            import common.deploy_runtime as dr
+
+            seen_ssl: list[tuple[Path, bool]] = []
+            seen_pkce: list[tuple[str, str, str]] = []
+
+            def fake_ssl(ca_file, trust_leaf=False):
+                seen_ssl.append((Path(ca_file), trust_leaf))
+                return object()
+
+            def fake_pkce(base_url, ssl_ctx, *, namespace, redirect_uri, **kwargs):
+                seen_pkce.append((base_url, namespace, redirect_uri))
+                return "hdr.eyJpYXQiOjEwMCwiZXhwIjozNzAwfQ.sig"
+
+            with mock.patch.object(dr, "make_ssl_context", side_effect=fake_ssl), \
+                 mock.patch.object(dr, "acquire_pkce_access_token", side_effect=fake_pkce):
+                rc = soak_provision.main(["--state-dir", str(state), "--target-address", "10.0.0.10", "--refresh-only"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(seen_ssl, [(secrets_dir / "ca.crt", False)])
+            self.assertEqual(len(seen_pkce), len(soak_provision.SOAK_OPERATORS))
+            self.assertEqual(
+                set(seen_pkce),
+                {("https://custom.tenant.test", "tenant-a", "https://custom.tenant.test/oauth/callback")},
+            )
+
+            # Explicit CLI flags override cached values
+            seen_pkce.clear()
+            with mock.patch.object(dr, "make_ssl_context", side_effect=fake_ssl), \
+                 mock.patch.object(dr, "acquire_pkce_access_token", side_effect=fake_pkce):
+                rc2 = soak_provision.main([
+                    "--state-dir", str(state),
+                    "--target-address", "10.0.0.10",
+                    "--base-url", "https://override.tenant.test",
+                    "--namespace", "tenant-b",
+                    "--refresh-only",
+                ])
+            self.assertEqual(rc2, 0)
+            self.assertEqual(
+                set(seen_pkce),
+                {("https://override.tenant.test", "tenant-b", "https://override.tenant.test/oauth/callback")},
+            )
+
+    def test_f04_reconciler_blocks_stale_dm_and_vmi_short_circuit(self) -> None:
+        now = time.time()
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            self._build_reconcile_state(state, [
+                {"type": "dm_telemetry_breach", "ts": now - 30.0, "deviceId": 7},
+                {"type": "vmi_stock_movement", "ts": now - 30.0, "lineNo": "VMI-MV-NEW-1"},
+                {"type": "vmi_repl_line", "ts": now - 30.0, "itemCode": "VMI-RL-NEW-1"},
+            ])
+            derived_rl = soak_common.derived_effect_identity("VMI-RL-", ["dep-vmi", "VMI-RL-NEW-1"])
+
+            dm_payload = {"values": [{
+                "id": 10,
+                "code": "DTA-OLD",
+                "device": {"id": 7},
+                "status": "resolved",
+                "lastSampledAt": now - 3600.0,
+                "occurredAt": now - 3600.0,
+                "createdAt": now - 3600.0,
+                "updatedAt": now - 5.0,  # bumped by reconciler, MUST NOT fake CreateEffect freshness
+            }]}
+            vmi_payload = {"values": [
+                {"id": 20, "alertCode": "VMI-MV-OLD-1", "message": "old movement 1", "lastOccurredAt": now - 3600.0, "createdAt": now - 3600.0},
+                {"id": 21, "alertCode": "VMI-RL-OLD-1", "message": "old repl 1", "lastOccurredAt": now - 3600.0, "createdAt": now - 3600.0},
+            ]}
+
+            class FakeClient:
+                def __init__(self, **kwargs):
+                    return None
+
+                def close(self):
+                    return None
+
+                def request(self, method, path, **kwargs):
+                    if "device_management_service/alarm_query" in path:
+                        return {"status": 200, "appError": None, "appErrorObj": None, "exc": None, "json": dm_payload}
+                    if "store_inventory_service/inventoryAlert_query" in path:
+                        return {"status": 200, "appError": None, "appErrorObj": None, "exc": None, "json": vmi_payload}
+                    if "inventory_catalog_service/storeInventory_query" in path:
+                        return {"status": 403, "appError": None, "appErrorObj": None, "exc": None, "json": {}}
+                    return {"status": 200, "appError": None, "appErrorObj": None, "exc": None, "json": {"values": []}}
+
+            # Round 1: stale DM alarm (even with fresh updatedAt) + 2 historical VMI alerts MUST FAIL
+            with mock.patch.object(soak_reconciler.sc, "KeepAliveClient", FakeClient):
+                rep1 = soak_reconciler.reconcile_once(state, min_age_seconds=5.0)
+            self.assertFalse(rep1["allPassed"])
+            joined = " | ".join(rep1["failures"])
+            self.assertIn("dm_alarm_stale_or_missing", joined)
+            self.assertIn("vmi_movement_alert_missing:VMI-MV-NEW-1", joined)
+            self.assertIn("vmi_repl_alert_missing:VMI-RL-NEW-1", joined)
+
+            # Round 2: fresh converged DM alarm + fresh converged VMI-MV (message overwritten by resolve) + derived VMI-RL MUST PASS
+            (state / "telemetry/pending_reconcile.jsonl").write_text(
+                "\n".join(json.dumps(it) for it in [
+                    {"type": "dm_telemetry_breach", "ts": now - 25.0, "deviceId": 7},
+                    {"type": "vmi_stock_movement", "ts": now - 25.0, "lineNo": "VMI-MV-NEW-2"},
+                    {"type": "vmi_repl_line", "ts": now - 25.0, "itemCode": "VMI-RL-NEW-1"},
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            (state / "telemetry/reconcile_cursor.json").unlink(missing_ok=True)
+            dm_payload["values"] = [{
+                "id": 12,
+                "code": "DTA-FRESH",
+                "device": {"id": 7},
+                "status": "resolved",
+                "lastSampledAt": now - 20.0,
+            }]
+            vmi_payload["values"] = [
+                {"id": 25, "alertCode": "VMI-MV-CONVERGED", "createdBy": "scripteffect:stockMovement.alert", "message": "恢复平稳", "lastOccurredAt": now - 20.0},
+                {"id": 26, "alertCode": derived_rl, "message": "repl alert"},
+            ]
+            with mock.patch.object(soak_reconciler.sc, "KeepAliveClient", FakeClient):
+                rep2 = soak_reconciler.reconcile_once(state, min_age_seconds=5.0)
+            self.assertTrue(rep2["allPassed"], msg=rep2["failures"])
+            cursor = json.loads((state / "telemetry/reconcile_cursor.json").read_text(encoding="utf-8"))
+            self.assertEqual(cursor["dmMaxAlarmId"], 12)
+            self.assertEqual(cursor["vmiMvMaxAlertId"], 25)
+
+            # Round 3: CreateEffect stalls (no new IDs, timestamps older than new breaches) MUST FAIL
+            with (state / "telemetry/pending_reconcile.jsonl").open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"type": "dm_telemetry_breach", "ts": now + 60.0, "deviceId": 7}) + "\n")
+                fh.write(json.dumps({"type": "vmi_stock_movement", "ts": now + 60.0, "lineNo": "VMI-MV-NEW-3"}) + "\n")
+                fh.write(json.dumps({"type": "vmi_repl_line", "ts": now + 60.0, "itemCode": "VMI-RL-NEW-3"}) + "\n")
+            with mock.patch.object(soak_reconciler.sc, "KeepAliveClient", FakeClient), \
+                 mock.patch.object(soak_reconciler.time, "time", return_value=now + 120.0):
+                rep3 = soak_reconciler.reconcile_once(state, min_age_seconds=5.0)
+            self.assertFalse(rep3["allPassed"])
+            joined3 = " | ".join(rep3["failures"])
+            self.assertIn("dm_alarm_stale_or_missing", joined3)
+            self.assertIn("vmi_movement_alert_missing:VMI-MV-NEW-3", joined3)
+            self.assertIn("vmi_repl_alert_missing:VMI-RL-NEW-3", joined3)
+
+    def test_f05_ssh_telemetry_uses_run_remote_bash_and_disables_pubkey(self) -> None:
+        calls = {"n": 0}
+
+        def fake_run(host, pw, script, *, user="root", timeout=60):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("transient ssh error")
+            return 'noise\n{"rootFreeBytes": 123456}\n'
+
+        with mock.patch.object(soak_observer, "run_remote_bash", side_effect=fake_run), \
+             mock.patch.object(soak_observer.time, "sleep", return_value=None):
+            data = soak_observer._collect_ssh_telemetry("10.0.0.10", "dummy-pw", ssh_user="ops")
+        self.assertEqual(calls["n"], 2)
+        self.assertEqual(data["rootFreeBytes"], 123456)
+
+        spawned: dict[str, object] = {}
+
+        class FakeChild:
+            def __init__(self, program, args, **kwargs):
+                spawned["program"] = program
+                spawned["args"] = args
+                spawned["force_closed"] = False
+                self.before = ""
+                self.exitstatus = 0
+
+            def expect(self, patterns):
+                return 2  # TIMEOUT
+
+            def close(self, force=False):
+                if force:
+                    spawned["force_closed"] = True
+
+        fake_pexpect = types.SimpleNamespace(spawn=FakeChild, EOF=object(), TIMEOUT=object())
+        with mock.patch.dict(sys.modules, {"pexpect": fake_pexpect}):
+            with self.assertRaises(RuntimeError):
+                pg_apm_common.run_remote_bash("10.0.0.10", "dummy-pw", "echo ok", user="ops", timeout=15)
+        self.assertEqual(spawned["program"], "ssh")
+        args = list(spawned["args"])  # type: ignore[arg-type]
+        self.assertIn("PubkeyAuthentication=no", args)
+        self.assertIn("base64 -d | bash", args[-1])
+        self.assertTrue(spawned["force_closed"])
+
+    def test_f06_resolve_tls_ca_and_trust_leaf_propagation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            with self.assertRaises(FileNotFoundError):
+                soak_common.resolve_tls_ca(state)
+
+            tls_path = self._write_private_file(state / "secrets/tls.crt", "leaf")
+            self.assertEqual(soak_common.resolve_tls_ca(state), (tls_path, True))
+
+            ca_path = self._write_private_file(state / "secrets/ca.crt", "ca")
+            self.assertEqual(soak_common.resolve_tls_ca(state), (ca_path, False))
+
+            tls_path.unlink()
+            self.assertEqual(soak_common.resolve_tls_ca(state), (ca_path, False))
+
+            with mock.patch.object(soak_common, "build_ssl_context", return_value=None) as mock_ctx:
+                soak_common.KeepAliveClient(
+                    base_url="https://panel.example.test",
+                    target_address="10.0.0.10",
+                    ca_file=ca_path,
+                    trust_leaf=False,
+                )
+            mock_ctx.assert_called_once_with(ca_file=str(ca_path), trust_leaf=False)
+
+            # soak_observer.collect_sample accepts ca.crt only (no tls.crt) and sets trust_leaf=False
+            self._write_private_file(state / "secrets/ssh-password", "dummy-ssh")
+            (state / "bootstrap").mkdir(parents=True, exist_ok=True)
+            (state / "bootstrap/soak-provision-summary.json").write_text(
+                json.dumps({"targetAddress": "10.0.0.10", "apmUrl": "https://apm.example.test"}),
+                encoding="utf-8",
+            )
+            prom_kwargs: dict[str, object] = {}
+
+            class FakeProm:
+                def __init__(self, url, **kwargs):
+                    prom_kwargs.update(kwargs)
+
+                def query(self, expr, at_ts=None):
+                    return {"result": []}
+
+            with mock.patch.object(soak_observer, "PrometheusClient", FakeProm), \
+                 mock.patch.object(soak_observer, "_collect_ssh_telemetry", return_value={
+                     "rootFreeBytes": 20 * 1024**3,
+                     "pgDataFreeBytes": 20 * 1024**3,
+                     "containers": {"magicbase": {"running": True, "restartCount": 0, "oomKilled": False}},
+                 }):
+                sample = soak_observer.collect_sample(state)
+            self.assertFalse(sample["circuitBreaker"]["abort"])
+            self.assertEqual(prom_kwargs["ca_file"], str(ca_path))
+            self.assertFalse(prom_kwargs["trust_leaf"])
 
 
 if __name__ == "__main__":

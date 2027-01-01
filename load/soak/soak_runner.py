@@ -19,12 +19,11 @@ from typing import Any
 sys.dont_write_bytecode = True
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
+MAGICTEST_DIR = SCRIPTS_DIR.parents[1]
+if str(MAGICTEST_DIR) not in sys.path:
+    sys.path.insert(0, str(MAGICTEST_DIR))
 
-import soak_common as sc  # noqa: E402
-import soak_observer  # noqa: E402
-import soak_reconciler  # noqa: E402
+from load.soak import soak_common as sc, soak_observer, soak_reconciler  # noqa: E402
 
 GW_SERVICES_ORDER = (
     "device_management_service",
@@ -47,6 +46,81 @@ def _merge_abort_reason(existing: str | None, addition: str) -> str:
             if s and s not in parts:
                 parts.append(s)
     return ",".join(parts)
+
+
+def new_event_agg(*, include_latencies: bool = True) -> dict[str, Any]:
+    agg: dict[str, Any] = {
+        "total": 0,
+        "ok": 0,
+        "s429Expected": 0,
+        "s4xxUnexpected": 0,
+        "s5xxUnexpected": 0,
+        "s5xxSsiCascade": 0,
+        "transportErr": 0,
+        "appErrors": 0,
+        "ssiConflicts": 0,
+        "nonSsiAppErrors": 0,
+        "readCount": 0,
+        "writeCount": 0,
+        "byGroup": {},
+        "byStatus": Counter(),
+    }
+    if include_latencies:
+        agg["pulseCount"] = 0
+        agg["latencies"] = []
+    return agg
+
+
+def classify_and_record_event(agg: dict[str, Any], ev: tuple, *, keep_lat: bool = True) -> None:
+    grp, is_pulse, status, exp_429, lat_ms, is_err = ev[:6]
+    err_txt = ev[6] if len(ev) > 6 else None
+    agg["total"] += 1
+    agg["byStatus"][str(status)] += 1
+    g = agg["byGroup"].setdefault(
+        grp,
+        {"total": 0, "ok": 0, "s429Exp": 0, "s4xxUnexp": 0, "s5xxUnexp": 0, "err": 0, "ssi": 0},
+    )
+    g["total"] += 1
+    if grp in ("A", "B", "D_READ", "D_BURST"):
+        agg["readCount"] += 1
+    else:
+        agg["writeCount"] += 1
+    if is_pulse and "pulseCount" in agg:
+        agg["pulseCount"] += 1
+    is_ssi = sc.is_ssi_error_text(err_txt)
+    if 200 <= status < 300 and not is_err:
+        agg["ok"] += 1
+        g["ok"] += 1
+    elif status == 429 and exp_429:
+        agg["s429Expected"] += 1
+        g["s429Exp"] += 1
+    elif 500 <= status < 600:
+        agg["s5xxUnexpected"] += 1
+        if is_ssi:
+            agg["s5xxSsiCascade"] += 1
+        g["s5xxUnexp"] += 1
+    elif status == 0:
+        agg["transportErr"] += 1
+        g["err"] += 1
+    elif is_ssi:
+        agg["ssiConflicts"] += 1
+        agg["appErrors"] += 1
+        g["ssi"] += 1
+        g["err"] += 1
+    elif 400 <= status < 500:
+        agg["s4xxUnexpected"] += 1
+        g["s4xxUnexp"] += 1
+    elif is_err:
+        agg["nonSsiAppErrors"] += 1
+        agg["appErrors"] += 1
+        g["err"] += 1
+    else:
+        # Unexpected 1xx / 3xx / >=600: NOT 4xx; count as non-SSI error so gates catch it.
+        agg["nonSsiAppErrors"] += 1
+        agg["appErrors"] += 1
+        g["err"] += 1
+    if keep_lat:
+        agg["latencies"].append(lat_ms)
 
 
 def _append_reconcile_failure(state_dir: Path, reason: str) -> dict[str, Any]:
@@ -188,6 +262,7 @@ def _panel_worker_proc(
     stop_evt,
     pulse_flag,
     out_queue,
+    trust_leaf: bool = True,
 ) -> None:
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     secrets_cache = sc.SecretCache(check_interval_s=2.0)
@@ -230,6 +305,7 @@ def _panel_worker_proc(
             base_url=manifest["baseUrl"],
             target_address=manifest["targetAddress"],
             ca_file=ca_file,
+            trust_leaf=trust_leaf,
             timeout=15.0,
         )
         pacer = sc.RatePacer(steady_rps_per_thread)
@@ -314,6 +390,7 @@ def _c2_worker_proc(
     stop_evt,
     pulse_flag,
     out_queue,
+    trust_leaf: bool = True,
 ) -> None:
     """Strictly 1 serialized thread per appKey (eliminates intra-schema SERIALIZABLE SSI conflicts)."""
     signal.signal(signal.SIGINT, signal.SIG_IGN)
@@ -329,6 +406,7 @@ def _c2_worker_proc(
             base_url=manifest["baseUrl"],
             target_address=manifest["targetAddress"],
             ca_file=ca_file,
+            trust_leaf=trust_leaf,
             timeout=15.0,
         )
         pacer = sc.RatePacer(per_app_rps)
@@ -423,6 +501,7 @@ def _gateway_worker_proc(
     pulse_flag,
     pulse_svc_idx,
     out_queue,
+    trust_leaf: bool = True,
 ) -> None:
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     secrets_cache = sc.SecretCache(check_interval_s=2.0)
@@ -452,6 +531,7 @@ def _gateway_worker_proc(
         base_url=manifest["baseUrl"],
         target_address=manifest["targetAddress"],
         ca_file=ca_file,
+        trust_leaf=trust_leaf,
         timeout=15.0,
     )
     try:
@@ -491,6 +571,7 @@ def _gateway_worker_proc(
             base_url=manifest["baseUrl"],
             target_address=manifest["targetAddress"],
             ca_file=ca_file,
+            trust_leaf=trust_leaf,
             timeout=15.0,
         )
         pacer = sc.RatePacer(per_svc_rps)
@@ -714,6 +795,7 @@ def _gateway_worker_proc(
             base_url=manifest["baseUrl"],
             target_address=manifest["targetAddress"],
             ca_file=ca_file,
+            trust_leaf=trust_leaf,
             timeout=15.0,
         )
         per_burst_rps = pulse_gw_qps / 4.0
@@ -803,7 +885,8 @@ def main(argv: list[str] | None = None) -> int:
     tel_dir = state_dir / "telemetry"
     tel_dir.mkdir(parents=True, exist_ok=True)
     manifest = json.loads((state_dir / "bootstrap/preflight_manifest.json").read_text(encoding="utf-8"))
-    ca_file = str(state_dir / "secrets/tls.crt")
+    ca_path, trust_leaf = sc.resolve_tls_ca(state_dir)
+    ca_file = str(ca_path)
     pending_reconcile_path = tel_dir / "pending_reconcile.jsonl"
     subwin_path = tel_dir / "subwindows_10s.jsonl"
     buckets_path = tel_dir / "buckets.jsonl"
@@ -841,7 +924,7 @@ def main(argv: list[str] | None = None) -> int:
     for p_idx in range(args.panel_procs):
         p = mp.Process(
             target=_panel_worker_proc,
-            args=(p_idx, args.panel_threads_per_proc, steady_panel_per_thread, args.pulse_panel_mult, manifest, ca_file, stop_evt, pulse_flag, out_queue),
+            args=(p_idx, args.panel_threads_per_proc, steady_panel_per_thread, args.pulse_panel_mult, manifest, ca_file, stop_evt, pulse_flag, out_queue, trust_leaf),
             daemon=True,
         )
         p.start()
@@ -849,7 +932,7 @@ def main(argv: list[str] | None = None) -> int:
 
     c2_proc = mp.Process(
         target=_c2_worker_proc,
-        args=(c2_rps, manifest, ca_file, stop_evt, pulse_flag, out_queue),
+        args=(c2_rps, manifest, ca_file, stop_evt, pulse_flag, out_queue, trust_leaf),
         daemon=True,
     )
     c2_proc.start()
@@ -857,7 +940,7 @@ def main(argv: list[str] | None = None) -> int:
 
     gw_proc = mp.Process(
         target=_gateway_worker_proc,
-        args=(gw_per_svc_rps, args.pulse_gw_qps, manifest, ca_file, pending_reconcile_path, stop_evt, pulse_flag, pulse_svc_idx, out_queue),
+        args=(gw_per_svc_rps, args.pulse_gw_qps, manifest, ca_file, pending_reconcile_path, stop_evt, pulse_flag, pulse_svc_idx, out_queue, trust_leaf),
         daemon=True,
     )
     gw_proc.start()
@@ -878,43 +961,11 @@ def main(argv: list[str] | None = None) -> int:
     bkt_start = start_mono
 
     def new_agg() -> dict[str, Any]:
-        return {
-            "total": 0,
-            "ok": 0,
-            "s429Expected": 0,
-            "s4xxUnexpected": 0,
-            "s5xxUnexpected": 0,
-            "s5xxSsiCascade": 0,
-            "transportErr": 0,
-            "appErrors": 0,
-            "ssiConflicts": 0,
-            "nonSsiAppErrors": 0,
-            "readCount": 0,
-            "writeCount": 0,
-            "pulseCount": 0,
-            "byGroup": {},
-            "byStatus": Counter(),
-            "latencies": [],
-        }
+        return new_event_agg(include_latencies=True)
 
     sub_agg = new_agg()
     bkt_agg = new_agg()
-    total_agg = {
-        "total": 0,
-        "ok": 0,
-        "s429Expected": 0,
-        "s4xxUnexpected": 0,
-        "s5xxUnexpected": 0,
-        "s5xxSsiCascade": 0,
-        "transportErr": 0,
-        "appErrors": 0,
-        "ssiConflicts": 0,
-        "nonSsiAppErrors": 0,
-        "readCount": 0,
-        "writeCount": 0,
-        "byGroup": {},
-        "byStatus": Counter(),
-    }
+    total_agg = new_event_agg(include_latencies=False)
     abort_reason: str | None = None
     token_refreshes = 0
     token_refresh_failures = 0
@@ -958,51 +1009,13 @@ def main(argv: list[str] | None = None) -> int:
 
     def record_event(agg: dict[str, Any], ev: tuple, keep_lat: bool = True) -> None:
         nonlocal error_samples_count
-        grp, is_pulse, status, exp_429, lat_ms, is_err = ev[:6]
+        grp, _, status = ev[:3]
         err_txt = ev[6] if len(ev) > 6 else None
         if not keep_lat and err_txt and error_samples_count < 1000:
             error_samples_count += 1
             with error_samples_path.open("a", encoding="utf-8") as efh:
                 efh.write(json.dumps({"utc": sc.utc_iso(), "grp": grp, "status": status, "err": err_txt}, ensure_ascii=False) + "\n")
-        agg["total"] += 1
-        agg["byStatus"][str(status)] += 1
-        g = agg["byGroup"].setdefault(grp, {"total": 0, "ok": 0, "s429Exp": 0, "s4xxUnexp": 0, "s5xxUnexp": 0, "err": 0, "ssi": 0})
-        g["total"] += 1
-        if grp in ("A", "B", "D_READ", "D_BURST"):
-            agg["readCount"] += 1
-        else:
-            agg["writeCount"] += 1
-        if is_pulse and "pulseCount" in agg:
-            agg["pulseCount"] += 1
-        is_ssi = sc.is_ssi_error_text(err_txt)
-        if 200 <= status < 300 and not is_err:
-            agg["ok"] += 1
-            g["ok"] += 1
-        elif status == 429 and exp_429:
-            agg["s429Expected"] += 1
-            g["s429Exp"] += 1
-        elif 500 <= status < 600:
-            agg["s5xxUnexpected"] += 1
-            if is_ssi:
-                agg["s5xxSsiCascade"] += 1
-            g["s5xxUnexp"] += 1
-        elif status == 0:
-            agg["transportErr"] += 1
-            g["err"] += 1
-        elif is_ssi:
-            agg["ssiConflicts"] += 1
-            agg["appErrors"] += 1
-            g["ssi"] += 1
-            g["err"] += 1
-        elif is_err or status >= 400:
-            agg["nonSsiAppErrors"] += 1
-            agg["appErrors"] += 1
-            g["err"] += 1
-        else:
-            agg["s4xxUnexpected"] += 1
-            g["s4xxUnexp"] += 1
-        if keep_lat:
-            agg["latencies"].append(lat_ms)
+        classify_and_record_event(agg, ev, keep_lat=keep_lat)
 
     def flush_subwindow(now_m: float) -> None:
         nonlocal sub_agg, sub_start

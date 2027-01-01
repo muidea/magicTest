@@ -11,6 +11,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import secrets
 import ssl
 import sys
@@ -25,6 +26,8 @@ if str(MAGICTEST_LOAD_DIR) not in sys.path:
     sys.path.insert(0, str(MAGICTEST_LOAD_DIR))
 
 from load.apm_client import _SniHTTPSConnection, build_ssl_context, read_private_secret  # noqa: E402
+
+_CODE_19_RE = re.compile(r"""(?:code:|["']code["']\s*:\s*)19\b""")
 
 APP_PKG_PREFIX: dict[str, str] = {
     "device-management": "deviceManagement",
@@ -148,6 +151,18 @@ class SecretCache:
         return val
 
 
+def resolve_tls_ca(state_dir: Path) -> tuple[Path, bool]:
+    """Resolve TLS CA certificate preferring ca.crt (trust_leaf=False) over tls.crt (trust_leaf=True)."""
+    secrets_dir = state_dir / "secrets"
+    ca_crt = secrets_dir / "ca.crt"
+    if ca_crt.is_file():
+        return ca_crt, False
+    tls_crt = secrets_dir / "tls.crt"
+    if tls_crt.is_file():
+        return tls_crt, True
+    raise FileNotFoundError(f"Missing TLS certificate: expected {ca_crt} or {tls_crt}")
+
+
 class KeepAliveClient:
     """Reusable HTTPS keep-alive connection bound to target IP with SNI."""
 
@@ -157,6 +172,7 @@ class KeepAliveClient:
         base_url: str,
         target_address: str,
         ca_file: str | Path,
+        trust_leaf: bool = True,
         timeout: float = 15.0,
         max_idle_refresh_s: float = 45.0,
     ) -> None:
@@ -168,7 +184,7 @@ class KeepAliveClient:
         self.target_address = target_address
         self.timeout = timeout
         self.max_idle_refresh_s = max_idle_refresh_s
-        self._ssl_ctx = build_ssl_context(ca_file=str(ca_file), trust_leaf=True)
+        self._ssl_ctx = build_ssl_context(ca_file=str(ca_file), trust_leaf=trust_leaf)
         self._conn: http.client.HTTPSConnection | None = None
         self._last_used = 0.0
         self.reconnects = 0
@@ -229,11 +245,16 @@ class KeepAliveClient:
                         pass
                 doc = None
                 err_msg = None
+                err_obj: Any = None
                 if parse_json and raw:
                     try:
                         doc = json.loads(raw.decode("utf-8"))
                         if isinstance(doc, dict) and doc.get("error"):
-                            err_msg = str(doc.get("error"))
+                            err_obj = doc.get("error")
+                            if isinstance(err_obj, (dict, list)):
+                                err_msg = json.dumps(err_obj, ensure_ascii=False, separators=(",", ":"))
+                            else:
+                                err_msg = str(err_obj)
                     except (UnicodeError, json.JSONDecodeError) as exc:
                         err_msg = f"json:{exc}"
                 return {
@@ -242,6 +263,7 @@ class KeepAliveClient:
                     "bytes": len(raw),
                     "json": doc,
                     "appError": err_msg,
+                    "appErrorObj": err_obj,
                     "exc": None,
                 }
             except (http.client.HTTPException, OSError, ssl.SSLError, TimeoutError) as exc:
@@ -257,6 +279,7 @@ class KeepAliveClient:
             "bytes": 0,
             "json": None,
             "appError": None,
+            "appErrorObj": None,
             "exc": f"{type(last_exc).__name__}: {last_exc}" if last_exc else "transport_error",
         }
 
@@ -342,21 +365,32 @@ def normalize_api_ts(ts_val: str) -> str:
     return s
 
 
+def derived_effect_identity(prefix: str, parts: list[str]) -> str:
+    raw = json.dumps(parts, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return prefix + base64.b32encode(hashlib.sha256(raw).digest()).decode("ascii").rstrip("=")
+
+
 def crb_derived_intake_key(deployment_id: str, intake_key: str) -> str:
-    raw = json.dumps([deployment_id, intake_key], ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    return "CRB-I-" + base64.b32encode(hashlib.sha256(raw).digest()).decode("ascii").rstrip("=")
+    return derived_effect_identity("CRB-I-", [deployment_id, intake_key])
 
 
-def is_ssi_error_text(text: str | None) -> bool:
+def is_ssi_error_text(text: Any) -> bool:
     if not text:
         return False
+    if isinstance(text, dict):
+        try:
+            if int(text.get("code") or 0) == 19:
+                return True
+        except (TypeError, ValueError):
+            pass
+        s = json.dumps(text, ensure_ascii=False, separators=(",", ":"))
+    else:
+        s = str(text)
     return (
-        "could not serialize access" in text
-        or "current transaction is aborted" in text
-        or "并发来源结果尚未确认" in text
-        or "code:19" in text
-        or '"code": 19' in text
-        or '"code":19' in text
+        "could not serialize access" in s
+        or "current transaction is aborted" in s
+        or "并发来源结果尚未确认" in s
+        or bool(_CODE_19_RE.search(s))
     )
 
 

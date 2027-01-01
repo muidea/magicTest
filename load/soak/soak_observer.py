@@ -16,6 +16,8 @@ if str(MAGICTEST_DIR) not in sys.path:
     sys.path.insert(0, str(MAGICTEST_DIR))
 
 from load.apm_client import PrometheusClient, _scalar_value, _vector_map, read_private_secret  # noqa: E402
+from load.pg_apm_common import run_remote_bash  # noqa: E402
+from load.soak import soak_common as sc  # noqa: E402
 
 CONTAINERS = (
     "traefik",
@@ -130,33 +132,21 @@ def _collect_ssh_telemetry(
     ssh_user: str = "root",
     apps_db: str | None = None,
 ) -> dict[str, Any]:
-    import pexpect  # lazy import so offline unit tests work without pexpect
-    cmd = f"ssh -o StrictHostKeyChecking=no -o ConnectTimeout=10 {ssh_user}@{host} bash -s"
+    script = _build_remote_inspect_sh(apps_db=apps_db)
     last_exc: Exception | None = None
     for attempt in range(2):
-        child = pexpect.spawn(cmd, timeout=45, encoding="utf-8")
         try:
-            idx = child.expect([r"[Pp]assword:", pexpect.EOF, pexpect.TIMEOUT])
-            if idx == 0:
-                child.sendline(pw)
-                child.send(_build_remote_inspect_sh(apps_db=apps_db))
-                child.sendeof()
-                child.expect(pexpect.EOF)
-            elif idx == 2:
-                raise RuntimeError("SSH telemetry timed out waiting for password prompt")
-            raw = child.before or ""
+            raw = run_remote_bash(host, pw, script, user=ssh_user, timeout=45)
             for line in reversed(raw.splitlines()):
                 s = line.strip()
                 if s.startswith("{") and s.endswith("}"):
                     return json.loads(s)
             raise RuntimeError(f"Failed to parse SSH telemetry JSON (tail={raw[-300:]!r})")
-        except (pexpect.TIMEOUT, pexpect.EOF, RuntimeError) as exc:
+        except Exception as exc:
             last_exc = exc
             if attempt == 0:
                 time.sleep(2.0)
                 continue
-        finally:
-            child.close()
     assert last_exc is not None
     raise last_exc
 
@@ -232,8 +222,7 @@ def collect_sample(
     resolved_apm = (apm_url or prov.get("apmUrl") or "https://apm.local.vpc").rstrip("/")
     ssh_pw = read_private_secret(secrets_dir / "ssh-password", label="ssh password")
 
-    ca_path = secrets_dir / "ca.crt" if (secrets_dir / "ca.crt").is_file() else secrets_dir / "tls.crt"
-    trust_leaf = ca_path.name == "tls.crt"
+    ca_path, trust_leaf = sc.resolve_tls_ca(state_dir)
     prom = PrometheusClient(
         f"{resolved_apm}/prometheus/",
         target_address=target_ip,
